@@ -1,0 +1,14 @@
+name: lint-docs
+
+# The Krateo Documentation Standard, enforced by the org-wide reusable workflow.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-docs:
+    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@705b79c738b9ccb78b5070abfe344d3b18850e44 # main 2026-11-23

@@ -1,0 +1,87 @@
+# Build and publish the controller image on a bare-semver tag.
+#
+# The same pipeline as identity-lifecycle and access-review. There, a chart once pinned an image that had never
+# been published because the repo had no pipeline; the chart failed at provisioning as an
+# ImagePullBackOff long after install appeared to work.
+#
+# Fires on the SAME tag as release-tag.yaml, so chart version and image tag are one number
+# by construction rather than two fields someone has to remember to keep equal.
+
+name: release-image
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/cmp-usage-collector
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.0.0-dev" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: VERSION=${{ env.VERSION }}
+          provenance: false
+
+      - name: Verify the binary actually runs
+        run: |
+          set -euo pipefail
+          # A controller image that pushes but cannot exec its manager fails at provisioning
+          # instead of here. --help exits non-zero on some flag libraries, so accept any exit
+          # code and assert on output: what is being tested is that the binary loads at all.
+          out=$(docker run --rm --entrypoint /bin/manager "${IMAGE}:${VERSION}" --help 2>&1 || true)
+          if [ -z "$out" ]; then
+            echo "::error::/bin/manager produced no output -- image cannot start"
+            exit 1
+          fi
+          echo "manager starts OK"
+
+      - name: Verify anonymous pullability
+        run: |
+          set -euo pipefail
+          # GHCR creates new packages PRIVATE and they do not inherit org visibility. A child
+          # kubelet and core-provider pull WITHOUT credentials, so a private package fails
+          # provisioning exactly like a missing one -- and 403 is indistinguishable from 404.
+          repo="${{ github.repository_owner }}/cmp-usage-collector"
+          # No -f, and every failure is swallowed: this step REPORTS, it must never fail the
+          # release. A private package makes the anonymous token request itself return 401,
+          # and with `curl -f` under `set -e` that aborted the job -- turning the warning
+          # into exactly the hard failure it was written to avoid.
+          tok=$(curl -sSL "https://ghcr.io/token?scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p' || true)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${tok}" \
+                 -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json" \
+                 "https://ghcr.io/v2/${repo}/manifests/${VERSION}" || echo 000)
+          if [ "$code" != "200" ]; then
+            echo "::warning::${repo}:${VERSION} is not anonymously pullable (HTTP ${code}). Set the package to public in its GHCR settings, or the chart will ImagePullBackOff on a cluster that pulls without credentials."
+          else
+            echo "anonymously pullable"
+          fi

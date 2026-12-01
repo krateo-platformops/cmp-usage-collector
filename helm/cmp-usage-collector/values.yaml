@@ -1,0 +1,233 @@
+image:
+  repository: ghcr.io/krateo-platformops/cmp-usage-collector
+  # Stamped from the release tag with the chart version (release-tag.yaml).
+  tag: "CHART_VERSION"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: cmp-usage-collector
+
+# The showback engine (krateo-platformops/showback) the records are posted to. Required.
+# Its ingress NetworkPolicy must admit this collector's pods (label
+# app.kubernetes.io/name: cmp-usage-collector): see docs/configuration.md.
+showback:
+  url: ""
+
+# What every record is stamped with.
+record:
+  # UsageRecord.org. showback requires a non-empty org.
+  org: default
+  # UsageRecord.service: the OpenStack chart's serviceContract.service.name; the price list is
+  # keyed on it.
+  service: openstack
+  # UsageRecord.source: tells these records apart from any other producer.
+  source: cmp-usage-collector
+
+collection:
+  # The usage window. MUST equal the OpenStack chart's serviceContract.usage.interval (5m at
+  # the version the CMP catalog pins): the price list prices one sample per window, so a
+  # different window silently scales every cost.
+  interval: 5m
+  # How often the current window is attempted, for installs that have not completed it.
+  # A complete window is not collected again.
+  tick: 30s
+  perChildTimeout: 90s
+  httpTimeout: 15s
+  # Capacity rows (vcpu/ram/storage capacity, priced 0): `tenant` writes them with the child's
+  # tenant, resource "<vcluster>/<namespace>/hypervisors|cinder-pools"; `off` drops them.
+  # showback refuses an empty tenant, so the emitter's org-level form (tenant "") cannot be
+  # sent through its API.
+  capacity: tenant
+
+# How a child and its OpenStack are found and reached.
+child:
+  # Child Service that marks an OpenStack installation (OpenStack-Helm keystone).
+  keystoneService: keystone-api
+  # OpenStack-Helm admin openrc Secret, in the installation's child namespace. Read ONLY to
+  # bootstrap or rotate the reader below, never to collect.
+  openrcSecret: keystone-keystone-admin
+  # The kubeconfig vcluster writes in the host namespace: Secret <prefix><vcluster>, key <key>.
+  kubeconfigSecretPrefix: vc-
+  kubeconfigSecretKey: config
+  # Cluster domain inside the children (vcluster default).
+  clusterDomain: cluster.local
+  # Catalog interface to use: internal (OpenStack-Helm's in-cluster endpoints).
+  openstackInterface: internal
+
+# Cluster domain of the parent.
+hostClusterDomain: cluster.local
+
+# The read-only Keystone user the collector creates in every installation and collects with
+# (docs/design.md, "The reader credential").
+reader:
+  username: krateo-usage-reader
+  # Domain id the user lives in (OpenStack-Helm: default).
+  domainId: default
+  # Keystone's default reader role, granted on every domain inherited to all its projects.
+  role: reader
+  # Rotate the password when the stored credential is older than this. Each rotation also
+  # re-grants every domain, so a domain created since the last one is covered within a day.
+  # "0s": rotate only when missing or refused. (decided 2026-11-16: daily.)
+  rotationPeriod: 24h
+  # Where the reader credentials live: one Secret per installation in this PARENT namespace,
+  # which must hold nothing else (the collector gets create/update on Secrets there). Routine
+  # collections read only it; a child's kubeconfig is read only to bootstrap or rotate. Never the
+  # release namespace (refused).
+  store:
+    namespace: cmp-usage-readers
+    # Create the namespace with the release. false: it must already exist.
+    createNamespace: true
+
+# Host-side integrity cross-check (docs/design.md, "Integrity cross-check"). A flag, never a
+# billing change. Every threshold is explicit here.
+integrity:
+  enabled: true
+  # Label selectors of a child's compute pods on the host (any matches), ';'-separated.
+  # OpenStack-Helm: nova-compute and libvirt.
+  computeSelectors: "application=nova,component=compute;application=libvirt"
+  # Label selector of the PVCs that back the child's block storage. Empty disables the storage
+  # check: the capacity of every PVC a child runs says nothing about Cinder.
+  storageSelector: ""
+  # instances_zero_compute_busy: 0 instances reported while the compute pods use >= busyCores.
+  busyCores: 1.0
+  # vcpu_underreported: host CPU > vcpu.used x cpuRatio + cpuSlackCores.
+  cpuRatio: 1.5
+  cpuSlackCores: 1.0
+  # ram_underreported: host memory > ram.used x memRatio + memSlackMiB.
+  memRatio: 1.5
+  memSlackMiB: 2048
+  # storage_exceeds_backing: storage.used > backing PVC capacity x (1 + storageTolerance).
+  storageTolerance: 0.1
+  # Flag only after this many consecutive implausible windows (3 x 5m = 15 minutes).
+  consecutiveWindows: 3
+
+# The platform Alert (alert-provider, observability.krateo.io/v1alpha1) on flagged checks.
+# It counts the collector's flag log lines ("cmp.integrity.flagged ...") over `interval`.
+# A persisting flag logs once per window (12 per hour at 5m), so threshold 6 means a check
+# stayed flagged for at least 30 minutes of the hour after its own 15-minute debounce: one
+# flagged window never pages anyone. Requires the alert-provider CRDs.
+alert:
+  enabled: true
+  namespace: krateo-system
+  # The ServiceName the platform's log pipeline gives this collector's log rows.
+  serviceName: cmp-usage-collector
+  interval: 1h
+  threshold: 6
+
+# The service contract's HEALTH rows (docs/design.md, "Health"): every minute, per tenant child
+# OpenStack, one row per catalog component (an unauthenticated GET of its endpoint mapped onto
+# OK | Warning | Critical | Unknown, exactly as the OpenStack blueprint's contract emitter did)
+# plus a "_service" row, the worst of them, stamped with the CMP tenant. Written to ClickHouse
+# with the collector's OWN user. ClickHouse missing or refusing is a FAILURE (metric, /status,
+# error log, the Alert below), never skipped.
+health:
+  enabled: true
+  # The OpenStack chart's serviceContract.health.interval (1m).
+  interval: 1m
+  # How often a window not yet written is attempted (a failed write is retried this often).
+  tick: 15s
+  perChildTimeout: 30s
+  # Per-operation timeout of each endpoint probe (the emitter's 5s).
+  probeTimeout: 5s
+  # Installs evaluated at once.
+  concurrency: 8
+  # Components every installation is expected to serve, keyed by catalog type ("a|b": either
+  # type satisfies it), valued by the child Service (in the installation's namespace) whose
+  # presence makes it expected; "" = always expected. An expected component absent from the
+  # catalog is a Critical row and counts in "_service".
+  expectedComponents:
+    identity: keystone-api
+    image: glance-api
+    compute: nova-api
+    placement: placement-api
+    network: neutron-server
+    "volumev3|block-storage": cinder-api
+    orchestration: heat-api
+  clickhouse:
+    # The platform ClickHouse's HTTP interface (headless Service, as the blueprint's emitter used).
+    url: http://krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:8123
+    # A dedicated database for the service contract's tables, created by krateo-observability
+    # together with this collector's ClickHouse principal (2026-11-16), so the collector never
+    # needs CREATE DATABASE.
+    database: cmp
+    table: health_records
+    # Create the table when missing (the emitter's bootstrapHealthTable). Needs CREATE TABLE on
+    # the table; CREATE DATABASE only if the database does not exist.
+    bootstrapTable: true
+    # The collector's OWN ClickHouse user (never `default`): krateo-observability provisions it
+    # and generates this Secret in-cluster (Helm-owned; never pre-create it). Grants, per table:
+    #   GRANT INSERT, CREATE TABLE ON cmp.health_records TO usage_collector
+    # Its `password_sha256_hex` key is ClickHouse's own and is never read here.
+    existingSecret: clickhouse-usage-collector-credentials
+    usernameKey: username
+    passwordKey: password
+  # The platform Alert on failed health writes: it counts the "cmp.health.write_failed" error
+  # lines (one per failed attempt, every `tick`). 5 in 15m = more than a minute of failure.
+  alert:
+    enabled: true
+    interval: 15m
+    threshold: 5
+
+rbac:
+  # Reading a child's kubeconfig (Secret vc-<vcluster> in its host namespace, at bootstrap and
+  # rotation only) is granted per tenant, never cluster-wide (decided 2026-11-16):
+  #   kyverno: a Kyverno ClusterPolicy generates, for every child (its trigger object below, in a
+  #            namespace labelled krateo.io/tenant=true), a Role allowing `get` on exactly that
+  #            child's kubeconfig Secret (resourceNames) and a RoleBinding to this ServiceAccount.
+  #   none:    nothing is granted; bind it yourself, or no child can be bootstrapped.
+  # There is deliberately no cluster-wide option.
+  secretAccess: kyverno
+  kyverno:
+    # The object that marks one child: the Vcluster composition the SelfserviceKrateo renders
+    # in its host namespace, named after the vcluster (krateo-selfservice-blueprint
+    # chart/templates/vcluster.yaml). Matched at every API version of the group.
+    trigger:
+      apiGroup: composition.krateo.io
+      kind: Vcluster
+      resource: vclusters
+    # Aggregate the permissions the generation needs into Kyverno's background controller
+    # (ClusterRole label rbac.kyverno.io/aggregate-to-background-controller): read the trigger,
+    # manage Roles/RoleBindings, and `get` Secrets, which RBAC requires of whoever grants it.
+    # false: Kyverno's own values must grant them.
+    aggregateToBackgroundController: true
+
+controller:
+  debug: false
+  leaderElection: true
+
+replicaCount: 1
+
+# Extra env, e.g. OTEL_* settings.
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+podLabels: {}
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  # Numeric: with runAsNonRoot the kubelet can only verify a numeric UID.
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

@@ -1,0 +1,430 @@
+{
+ "cases": [
+  {
+   "auth_url": "http://keystone-api.openstack.svc.cluster.local:5000/v3",
+   "catalog": [
+    {
+     "endpoints": [
+      {
+       "interface": "public",
+       "region": "RegionOne",
+       "url": "http://public.example/v3"
+      },
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://keystone-api.openstack.svc.cluster.local:5000/v3"
+      }
+     ],
+     "name": "keystone",
+     "type": "identity"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://glance-api.openstack.svc.cluster.local:9292"
+      }
+     ],
+     "name": "glance",
+     "type": "image"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://nova-api.openstack.svc.cluster.local:8774/v2.1/%(tenant_id)s"
+      }
+     ],
+     "name": "nova",
+     "type": "compute"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://placement-api.openstack.svc.cluster.local:8778"
+      }
+     ],
+     "name": "placement",
+     "type": "placement"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://neutron-server.openstack.svc.cluster.local:9696"
+      }
+     ],
+     "name": "neutron",
+     "type": "network"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://cinder-api.openstack.svc.cluster.local:8776/v3/%(tenant_id)s"
+      }
+     ],
+     "name": "cinderv3",
+     "type": "volumev3"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://heat-api.openstack.svc.cluster.local:8004/v1/%(tenant_id)s"
+      }
+     ],
+     "name": "heat",
+     "type": "orchestration"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://barbican-api.openstack.svc.cluster.local:9311"
+      }
+     ],
+     "name": "barbican",
+     "type": "key-manager"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://designate-api.openstack.svc.cluster.local:9001"
+      }
+     ],
+     "name": "designate",
+     "type": "dns"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "public",
+       "region": "RegionOne",
+       "url": "http://octavia-api.openstack.example/"
+      }
+     ],
+     "name": "octavia",
+     "type": "load-balancer"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://typeless.openstack.svc.cluster.local:1"
+      }
+     ],
+     "name": "typeless"
+    }
+   ],
+   "name": "every outcome",
+   "outcomes": {
+    "http://barbican-api.openstack.svc.cluster.local:9311": "URLError",
+    "http://cinder-api.openstack.svc.cluster.local:8776/v3/%(tenant_id)s": 503,
+    "http://designate-api.openstack.svc.cluster.local:9001": "RemoteDisconnected",
+    "http://glance-api.openstack.svc.cluster.local:9292": 300,
+    "http://heat-api.openstack.svc.cluster.local:8004/v1/%(tenant_id)s": "timeout",
+    "http://keystone-api.openstack.svc.cluster.local:5000/v3": 200,
+    "http://neutron-server.openstack.svc.cluster.local:9696": 404,
+    "http://nova-api.openstack.svc.cluster.local:8774/v2.1/%(tenant_id)s": 401,
+    "http://placement-api.openstack.svc.cluster.local:8778": 403,
+    "http://typeless.openstack.svc.cluster.local:1": 200
+   },
+   "rows": [
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "identity",
+     "org": "default",
+     "reason": "http 200",
+     "record_id": "bf5f8f5c43890596e3059d17fef83a0b",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "image",
+     "org": "default",
+     "reason": "http 300",
+     "record_id": "01c3d8c01d1f225e3c5a1121134554d6",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "compute",
+     "org": "default",
+     "reason": "http 401",
+     "record_id": "7f51ac6c675b39dbb38300f181d9ab80",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "placement",
+     "org": "default",
+     "reason": "http 403",
+     "record_id": "3b3a5615657bcf26cde063661d2658be",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "network",
+     "org": "default",
+     "reason": "http 404",
+     "record_id": "dc51b4eb81d7cc5e0dbfbbf028493f9e",
+     "service": "openstack",
+     "status": "Warning",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "volumev3",
+     "org": "default",
+     "reason": "http 503",
+     "record_id": "184800be1d2673848e9ee9722ec93c4b",
+     "service": "openstack",
+     "status": "Critical",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "orchestration",
+     "org": "default",
+     "reason": "timeout",
+     "record_id": "7628cd3a1789b0b1e1e5b169f2cdd67b",
+     "service": "openstack",
+     "status": "Unknown",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "key-manager",
+     "org": "default",
+     "reason": "URLError",
+     "record_id": "44803e71211a6b6db85ca1bfb1cbc981",
+     "service": "openstack",
+     "status": "Critical",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "dns",
+     "org": "default",
+     "reason": "RemoteDisconnected",
+     "record_id": "a6323cf8bb7f0352879750ada75f2428",
+     "service": "openstack",
+     "status": "Critical",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "typeless",
+     "org": "default",
+     "reason": "http 200",
+     "record_id": "481b91b6309d4366f09065a1947e4f4a",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "_service",
+     "org": "default",
+     "reason": "worst of components",
+     "record_id": "175b4433880cc8d4b92237319310cb9f",
+     "service": "openstack",
+     "status": "Critical",
+     "tenant": ""
+    }
+   ]
+  },
+  {
+   "auth_url": "http://keystone-api.openstack.svc.cluster.local:5000/v3",
+   "catalog": [
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://keystone-api.openstack.svc.cluster.local:5000/v3"
+      }
+     ],
+     "type": "identity"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://glance-api.openstack.svc.cluster.local:9292"
+      }
+     ],
+     "type": "image"
+    }
+   ],
+   "name": "healthy",
+   "outcomes": {
+    "http://glance-api.openstack.svc.cluster.local:9292": 300,
+    "http://keystone-api.openstack.svc.cluster.local:5000/v3": 200
+   },
+   "rows": [
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "identity",
+     "org": "default",
+     "reason": "http 200",
+     "record_id": "bf5f8f5c43890596e3059d17fef83a0b",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "image",
+     "org": "default",
+     "reason": "http 300",
+     "record_id": "01c3d8c01d1f225e3c5a1121134554d6",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "_service",
+     "org": "default",
+     "reason": "worst of components",
+     "record_id": "175b4433880cc8d4b92237319310cb9f",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    }
+   ]
+  },
+  {
+   "auth_url": "http://keystone-api.openstack.svc.cluster.local:5000/v3",
+   "catalog": [
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://keystone-api.openstack.svc.cluster.local:5000/v3"
+      }
+     ],
+     "type": "identity"
+    },
+    {
+     "endpoints": [
+      {
+       "interface": "internal",
+       "region": "RegionOne",
+       "url": "http://neutron-server.openstack.svc.cluster.local:9696"
+      }
+     ],
+     "type": "network"
+    }
+   ],
+   "name": "warning only",
+   "outcomes": {
+    "http://keystone-api.openstack.svc.cluster.local:5000/v3": 200,
+    "http://neutron-server.openstack.svc.cluster.local:9696": 400
+   },
+   "rows": [
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "identity",
+     "org": "default",
+     "reason": "http 200",
+     "record_id": "bf5f8f5c43890596e3059d17fef83a0b",
+     "service": "openstack",
+     "status": "OK",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "network",
+     "org": "default",
+     "reason": "http 400",
+     "record_id": "dc51b4eb81d7cc5e0dbfbbf028493f9e",
+     "service": "openstack",
+     "status": "Warning",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "_service",
+     "org": "default",
+     "reason": "worst of components",
+     "record_id": "175b4433880cc8d4b92237319310cb9f",
+     "service": "openstack",
+     "status": "Warning",
+     "tenant": ""
+    }
+   ]
+  },
+  {
+   "auth_url": "http://keystone-api.openstack.svc.cluster.local:5000/v3",
+   "catalog": [
+    {
+     "endpoints": [
+      {
+       "interface": "public",
+       "region": "RegionOne",
+       "url": "http://public.example/v3"
+      }
+     ],
+     "type": "identity"
+    }
+   ],
+   "name": "no internal endpoint: the auth URL is probed as identity",
+   "outcomes": {
+    "http://keystone-api.openstack.svc.cluster.local:5000/v3": 500
+   },
+   "rows": [
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "identity",
+     "org": "default",
+     "reason": "http 500",
+     "record_id": "bf5f8f5c43890596e3059d17fef83a0b",
+     "service": "openstack",
+     "status": "Critical",
+     "tenant": ""
+    },
+    {
+     "checked_at": "2026-11-01 11:05:25",
+     "component": "_service",
+     "org": "default",
+     "reason": "worst of components",
+     "record_id": "175b4433880cc8d4b92237319310cb9f",
+     "service": "openstack",
+     "status": "Critical",
+     "tenant": ""
+    }
+   ]
+  }
+ ],
+ "emitter": "krateo-blueprints/krateo-openstack-blueprint blueprints/openstack/chart/files/contract-emitter.py@584d9ff8b37ab3b6ef52e4c4e0c76b80c4c5d521",
+ "interface": "internal",
+ "interval": "1m",
+ "now": 1793531125,
+ "org": "default",
+ "service": "openstack"
+}

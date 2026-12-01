@@ -1,0 +1,92 @@
+name: test
+
+# Unit tests under -race (fake OpenStack, fake showback, fake child API), the chart, and the
+# documentation standard. Runs on tags too, so a release tag carries a test check-run of its own.
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: image runs as a numeric non-root user
+        # With runAsNonRoot the kubelet can only verify a NUMERIC UID; an image whose USER is a
+        # name (distroless "nonroot") is refused with CreateContainerConfigError.
+        run: |
+          set -euo pipefail
+          user=$(grep -E '^USER ' Dockerfile | tail -1 | awk '{print $2}')
+          echo "USER $user"
+          echo "$user" | grep -Eq '^[0-9]+(:[0-9]+)?$' || { echo "::error::Dockerfile USER '$user' is not numeric"; exit 1; }
+          [ "${user%%:*}" != 0 ] || { echo "::error::Dockerfile USER is root"; exit 1; }
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: vet
+        run: go vet ./...
+      - name: unit
+        run: go test -race -count=1 ./...
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.19.0
+      # `! cmd` never fails a step under bash -e (a negated command is exempt from errexit), so
+      # every refusal below is an explicit if/exit.
+      - name: lint, render and refusals
+        run: |
+          set -euo pipefail
+          c=helm/cmp-usage-collector
+          sed -i 's/CHART_VERSION/0.0.0/g' $c/Chart.yaml $c/values.yaml
+          refuse() { if helm template t $c "$@" >/dev/null 2>&1; then echo "::error::accepted: $*"; exit 1; fi; echo "refused: $*"; }
+          absent() { if echo "$1" | grep -q -- "$2"; then echo "::error::rendered '$2'"; exit 1; fi; }
+          # The collector's own ClickHouse user, required while health is on (the default).
+          H="--set health.clickhouse.existingSecret=clickhouse-usage-collector-credentials"
+          helm lint $c --set showback.url=http://showback.krateo-system.svc:8080 $H
+          out=$(helm template t $c --set showback.url=http://showback.krateo-system.svc:8080 $H)
+          echo "$out" | grep -q 'thresholdType: above'
+          # Secrets: never list or watch, anywhere. The collector's own grants are the reader store
+          # (get/create/update, in its dedicated namespace) and, through Kyverno, `get` on one
+          # child kubeconfig by name; nothing cluster-wide.
+          absent "$(echo "$out" | grep -A3 'resources: \[secrets\]')" 'list'
+          absent "$(echo "$out" | grep -A3 'resources: \[secrets\]')" 'watch'
+          echo "$out" | grep -B10 'verbs: \[get, create, update\]' | grep -q 'namespace: cmp-usage-readers'
+          echo "$out" | grep -q 'kind: ClusterPolicy'
+          echo "$out" | grep -A2 'resources: \[secrets\]' | grep -q 'resourceNames: \["vc-{{request.object.metadata.name}}"\]'
+          [ "$(echo "$out" | grep -c '^kind: ClusterRoleBinding')" = 1 ]   # discovery only, read-only, no Secret
+          absent "$(helm template t $c --set showback.url=http://x $H --set rbac.secretAccess=none)" 'kind: ClusterPolicy'
+          refuse --set showback.url=http://x $H --set rbac.secretAccess=cluster      # no cluster-wide Secret access
+          # helm's reserved `global`, injected at install time (the installer's chart-inspector does):
+          # the closed schema must accept it, while still refusing any other unknown top-level key.
+          helm template t $c --set showback.url=http://x $H --set global.imageRegistry=r >/dev/null
+          refuse --set showback.url=http://x $H --set notAKey=1
+          refuse --set showback.url=http://x $H --namespace krateo-system --set reader.store.namespace=krateo-system
+          absent "$(helm template t $c --set showback.url=http://x $H --set integrity.enabled=false --set alert.enabled=false)" 'metrics.k8s.io'
+          refuse                                                   # no showback URL
+          refuse --set showback.url=http://x $H --set collection.capacity=zero
+          refuse --set showback.url=http://x $H --set bogus=1
+          refuse --set showback.url=http://x $H --set alert.threshold=0   # "above 0" fires on every evaluation
+          refuse --set showback.url=http://x $H --set integrity.enabled=false   # the Alert counts the cross-check
+          refuse --set showback.url=http://x $H --set-json integrity.cpuRatio=0.5
+          refuse --set showback.url=http://x $H --set-json integrity.consecutiveWindows=0
+          # Health: the ClickHouse credential is a Secret reference, required, never a value.
+          echo "$out" | grep -A3 'CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_PASSWORD' | grep -q 'secretKeyRef'
+          echo "$out" | grep -q "Body LIKE '%cmp.health.write_failed%'"
+          absent "$(helm template t $c --set showback.url=http://x --set health.enabled=false)" 'CMP_USAGE_COLLECTOR_HEALTH_'
+          refuse --set showback.url=http://x --set health.clickhouse.existingSecret=   # health on, Secret emptied (the default is the platform-provisioned one)
+          refuse --set showback.url=http://x $H --set 'health.clickhouse.database=a;b'
+          refuse --set showback.url=http://x $H --set health.alert.threshold=0
+          refuse --set showback.url=http://x $H --set 'health.clickhouse.table=a;b'
+          refuse --set showback.url=http://x $H --set health.clickhouse.password=x

@@ -1,0 +1,163 @@
+package collector
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+// Metrics are the collector's counters, registered on the controller-runtime metrics
+// registry (served at :8080/metrics).
+type Metrics struct {
+	Collections     *prometheus.CounterVec
+	Failures        *prometheus.CounterVec
+	Records         *prometheus.CounterVec
+	Gaps            *prometheus.CounterVec
+	LastSuccess     *prometheus.GaugeVec
+	Skipped         *prometheus.CounterVec
+	DiscoveryErrors prometheus.Counter
+
+	CredentialMode  *prometheus.GaugeVec
+	AdminReads      *prometheus.CounterVec
+	KubeconfigReads *prometheus.CounterVec
+	Bootstraps      *prometheus.CounterVec
+	ReaderCall      *prometheus.GaugeVec
+	Forbidden       *prometheus.CounterVec
+
+	HostSignal      *prometheus.GaugeVec
+	Reported        *prometheus.GaugeVec
+	IntegrityFlag   *prometheus.GaugeVec
+	Implausible     *prometheus.CounterVec
+	IntegrityErrors *prometheus.CounterVec
+
+	HealthWrites    *prometheus.CounterVec
+	HealthRows      prometheus.Counter
+	HealthLastWrite prometheus.Gauge
+	HealthGaps      prometheus.Counter
+	HealthStatus    *prometheus.GaugeVec
+	HealthCatalog   *prometheus.CounterVec
+}
+
+// NewMetrics creates and registers the metrics.
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	l := []string{"tenant", "namespace", "vcluster"}
+	m := &Metrics{
+		Collections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_collections_total",
+			Help: "Collection attempts per child, by result (success, partial, failed).",
+		}, append(l, "result")),
+		Failures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_failures_total",
+			Help: "Failed or partial collection attempts per child, by reason.",
+		}, append(l, "reason")),
+		Records: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_records_posted_total",
+			Help: "Usage records accepted by showback, per child (re-sent records count again; showback deduplicates them).",
+		}, l),
+		Gaps: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_window_gaps_total",
+			Help: "Usage windows that ended without a complete collection, per child: missed (nothing written) or partial (some metrics missing).",
+		}, append(l, "kind")),
+		LastSuccess: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_last_success_timestamp_seconds",
+			Help: "Unix time of the last complete collection per child.",
+		}, l),
+		Skipped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_namespaces_skipped_total",
+			Help: "Tenant namespaces skipped by discovery, by reason.",
+		}, []string{"namespace", "reason"}),
+		DiscoveryErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_discovery_errors_total",
+			Help: "Ticks on which discovery failed (nothing collected).",
+		}),
+		CredentialMode: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_credential_mode",
+			Help: "1 for the credential mode of a child's last attempt: reader, admin-bootstrap (the admin openrc was read to (re)create the reader) or failed.",
+		}, append(l, "mode")),
+		AdminReads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_admin_credential_reads_total",
+			Help: "Times the child's admin openrc was read, by cause (missing, invalid, rotation). Zero in steady state.",
+		}, append(l, "cause")),
+		KubeconfigReads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_kubeconfig_reads_total",
+			Help: "Times the child's vcluster kubeconfig was read (the child opened), by cause (missing, invalid, rotation). Zero in steady state: the reader credential lives in the parent.",
+		}, append(l, "cause")),
+		Bootstraps: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_reader_bootstraps_total",
+			Help: "Successful reader (re)creations, by cause (missing, invalid, rotation).",
+		}, append(l, "cause")),
+		ReaderCall: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_reader_call_allowed",
+			Help: "The reader's call matrix, probed after each bootstrap: 1 allowed, 0 refused.",
+		}, append(l, "call")),
+		Forbidden: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_reader_forbidden_total",
+			Help: "Calls refused to the reader by policy during collection (the admin-only capacity calls): those rows are not written.",
+		}, append(l, "call")),
+		HostSignal: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_integrity_host",
+			Help: "Host-side signals of a child (what the tenant cannot alter): compute pods, their CPU/memory, backing PVC capacity.",
+		}, append(l, "signal")),
+		Reported: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_integrity_reported",
+			Help: "What the child's OpenStack reported in the last cross-checked window (sums over projects).",
+		}, append(l, "metric")),
+		IntegrityFlag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_integrity_flagged",
+			Help: "1 when a check has been implausible for integrity.consecutiveWindows windows in a row. A flag, never a billing change.",
+		}, append(l, "check")),
+		Implausible: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_integrity_implausible_windows_total",
+			Help: "Windows in which a check was implausible (before debouncing).",
+		}, append(l, "check")),
+		IntegrityErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_integrity_errors_total",
+			Help: "Windows in which the host-side signals could not be read.",
+		}, l),
+		HealthWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_health_writes_total",
+			Help: "Health window writes to ClickHouse, by result (success, failed) and failure reason (clickhouse_unreachable, clickhouse_refused, clickhouse_bootstrap, discovery_failed).",
+		}, []string{"result", "reason"}),
+		HealthRows: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_health_rows_written_total",
+			Help: "Health rows accepted by ClickHouse.",
+		}),
+		HealthLastWrite: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_health_last_write_timestamp_seconds",
+			Help: "Unix time of the last successful health write.",
+		}),
+		HealthGaps: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_health_window_gaps_total",
+			Help: "Health windows that ended without a successful write.",
+		}),
+		HealthStatus: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_health_status",
+			Help: "1 for each tenant component's status in the last written health window (component _service is the worst of them).",
+		}, []string{"tenant", "component", "status"}),
+		HealthCatalog: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_health_catalog_unavailable_total",
+			Help: "Health evaluations of an install whose catalog could not be read (its expected components are written Unknown), by reason.",
+		}, append(l, "reason")),
+	}
+	if reg != nil {
+		reg.MustRegister(m.Collections, m.Failures, m.Records, m.Gaps, m.LastSuccess, m.Skipped, m.DiscoveryErrors,
+			m.CredentialMode, m.AdminReads, m.KubeconfigReads, m.Bootstraps, m.ReaderCall, m.Forbidden,
+			m.HostSignal, m.Reported, m.IntegrityFlag, m.Implausible, m.IntegrityErrors,
+			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog)
+	}
+	return m
+}
+
+// StatusHandler serves the per-install state as JSON. It carries no credential and no usage
+// value, only what was attempted and how it ended.
+func (c *Collector) StatusHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		out := map[string]any{"installs": c.Status()}
+		if hs := c.HealthStatus(); hs != nil {
+			out["health"] = hs
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	})
+}

@@ -1,0 +1,80 @@
+# Publish the chart on a bare-semver tag.
+#
+# Standard (installer#52): charts live at helm/<chart-name>/, release tags are bare semver,
+# and every version in the repo is stamped from the tag rather than hand-maintained. A
+# hand-maintained version is how this repo's chart came to pin an image tag that had never
+# been published anywhere.
+
+name: release-tag
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  OCI_REPO: oci://ghcr.io/${{ github.repository_owner }}/charts
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.19.0
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Resolve version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.0.0-dev" >> "$GITHUB_ENV"
+          fi
+
+      # Charts are pushed through the organisation's chart-push action.
+      # Its push.sh retries GHCR's tag read-after-write race (an accepted manifest PUT, then "sha256:<digest>: not
+      # found" on the tag step), and only that, onto the same digest, and sends the read-back's credentials on curl's
+      # stdin, never its command line. Locate mode: the action outputs push.sh's path, and the push runs it once per
+      # chart, after the registry login above.
+      - name: Locate the shared chart push
+        id: chart-push
+        uses: krateo-platformops/.github/.github/actions/chart-push@705b79c738b9ccb78b5070abfe344d3b18850e44 # 2.2.0
+
+      - name: Stamp, package and push every chart
+        env:
+          CHART_PUSH: ${{ steps.chart-push.outputs.path }}
+          # push.sh reads each manifest back with these (on curl's stdin), after the registry login above.
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/pkg
+          find helm -mindepth 2 -maxdepth 2 -name Chart.yaml -exec dirname {} \; | while read -r dir; do
+            [ -z "$dir" ] && continue
+            cf="$dir/Chart.yaml"
+            name=$(grep -E '^name:' "$cf" | head -1 | awk '{print $2}')
+            # The chart name is the public contract; the directory must match it so a reader
+            # can find the source of oci://.../charts/<name> without grepping.
+            [ "$name" = "$(basename "$dir")" ] || {
+              echo "::error::${cf}: name '${name}' != directory '$(basename "$dir")'"; exit 1; }
+
+            sed -i "s/CHART_VERSION/${VERSION}/g" "$cf"
+            # values.yaml too: the chart pins its own image tag there, and leaving that by
+            # hand is exactly how it came to reference a version that did not exist.
+            if [ -f "$dir/values.yaml" ]; then
+              sed -i "s/CHART_VERSION/${VERSION}/g" "$dir/values.yaml"
+            fi
+
+            helm package "$dir" --version "${VERSION}" --destination /tmp/pkg
+            bash "${CHART_PUSH}" "/tmp/pkg/${name}-${VERSION}.tgz" "${OCI_REPO}"
+            echo "pushed ${name}:${VERSION}"
+          done

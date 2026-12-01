@@ -1,0 +1,125 @@
+{{- /*
+What the collector may do in the parent, and nothing else (docs/design.md, "RBAC").
+
+1. Discovery, cluster-wide and read-only: tenant Namespaces (to read krateo.io/tenant-user)
+   and Services (the vcluster-synced copies of child Services). No Secret, no write.
+   With integrity.enabled, also read-only: Pods, PersistentVolumeClaims and pod metrics
+   (metrics.k8s.io) of the child's host namespace, the host-side signals of the cross-check.
+2. The reader credentials: get, create and update on Secrets in reader.store.namespace, a
+   namespace that holds nothing else (created here unless reader.store.createNamespace=false).
+   No list, no watch, no delete. `create` cannot be limited by name in Kubernetes RBAC, and the
+   names are per installation, so the namespace IS the boundary: never the release namespace.
+3. A child's kubeconfig (vc-<vcluster>): NOT granted here. Per child, by the Kyverno policy in
+   kyverno-kubeconfig-grant.yaml (rbac.secretAccess=kyverno), `get` by resourceNames only.
+4. Leader election in its own namespace.
+*/ -}}
+{{- $fn := include "cmp-usage-collector.fullname" . }}
+{{- $sa := include "cmp-usage-collector.serviceAccountName" . }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-discovery
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, services]
+    verbs: [get, list, watch]
+  {{- if .Values.integrity.enabled }}
+  - apiGroups: [""]
+    resources: [pods, persistentvolumeclaims]
+    verbs: [get, list]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fn }}-discovery
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fn }}-discovery
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- $store := .Values.reader.store.namespace }}
+{{- if eq $store .Release.Namespace }}
+{{- fail (printf "reader.store.namespace %q is the release namespace: the collector gets create/update on every Secret of that namespace, so it must be one that holds nothing but the reader credentials" $store) }}
+{{- end }}
+{{- if .Values.reader.store.createNamespace }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $store }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-reader-store
+  namespace: {{ $store }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-reader-store
+  namespace: {{ $store }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-reader-store
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.controller.leaderElection }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

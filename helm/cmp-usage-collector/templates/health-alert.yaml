@@ -1,0 +1,30 @@
+{{- /*
+The platform Alert on failed health writes (alert-provider, HyperDX log alert).
+
+The OpenStack blueprint's emitter ran health as a CronJob whose Job went Failed when ClickHouse
+was absent or refused it: the failure was visible. The collector keeps that: a failed write is
+an error log line carrying the fixed marker "cmp.health.write_failed" (internal/collector/
+health.go), the cmp_usage_collector_health_writes_total{result="failed"} metric and /status, and
+this Alert counts the marker. A failed window is retried every health.tick, so `threshold` lines
+per `interval` means the failure lasted about threshold x tick, never one blip.
+*/ -}}
+{{- if and .Values.health.enabled .Values.health.alert.enabled }}
+{{- $t := int .Values.health.alert.threshold }}
+{{- if lt $t 1 }}{{ fail "health.alert.threshold must be at least 1 (above 0 fires on every evaluation)" }}{{ end }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-health-writes
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+spec:
+  displayName: "OpenStack health rows are not reaching ClickHouse"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND Body LIKE '%cmp.health.write_failed%'
+  interval: {{ .Values.health.alert.interval }}
+  threshold: {{ $t }}
+  thresholdType: above
+  message: {{ printf "The CMP collector failed to write the OpenStack health rows to ClickHouse %d or more times in %s: tenants' service health is going stale. Read the collector's /status (health.lastReason, lastError): clickhouse_unreachable, clickhouse_refused (user/grants) or clickhouse_bootstrap." $t .Values.health.alert.interval | quote }}
+{{- end }}

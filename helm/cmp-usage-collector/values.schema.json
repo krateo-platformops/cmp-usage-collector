@@ -1,0 +1,497 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "image",
+    "showback",
+    "record",
+    "collection",
+    "child",
+    "rbac",
+    "reader",
+    "integrity",
+    "alert"
+  ],
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Helm's reserved key. Declared because the schema is closed and helm (and the installer's chart-inspector) inject it at install time; nothing in this chart reads it."
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "tag"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "showback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "showback base URL, e.g. http://showback.krateo-system.svc:8080. Required at install (the Deployment template fails without it).",
+          "pattern": "^(https?://.+)?$"
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "org",
+        "service",
+        "source"
+      ],
+      "properties": {
+        "org": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interval",
+        "capacity"
+      ],
+      "properties": {
+        "interval": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m|h)$",
+          "description": "Must equal the OpenStack chart's serviceContract.usage.interval."
+        },
+        "tick": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m)$"
+        },
+        "perChildTimeout": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m)$"
+        },
+        "httpTimeout": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m)$"
+        },
+        "capacity": {
+          "type": "string",
+          "enum": [
+            "tenant",
+            "off"
+          ]
+        }
+      }
+    },
+    "child": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keystoneService": {
+          "type": "string",
+          "minLength": 1
+        },
+        "openrcSecret": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kubeconfigSecretPrefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kubeconfigSecretKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clusterDomain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "openstackInterface": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "public",
+            "admin"
+          ]
+        }
+      }
+    },
+    "hostClusterDomain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "secretAccess"
+      ],
+      "properties": {
+        "secretAccess": {
+          "type": "string",
+          "enum": [
+            "kyverno",
+            "none"
+          ]
+        },
+        "kyverno": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trigger",
+            "aggregateToBackgroundController"
+          ],
+          "properties": {
+            "trigger": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "apiGroup",
+                "kind",
+                "resource"
+              ],
+              "properties": {
+                "apiGroup": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "pattern": "^[A-Z][A-Za-z0-9]*$"
+                },
+                "resource": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]+$"
+                }
+              }
+            },
+            "aggregateToBackgroundController": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "controller": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "debug": {
+          "type": "boolean"
+        },
+        "leaderElection": {
+          "type": "boolean"
+        }
+      }
+    },
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "resources": {
+      "type": "object"
+    },
+    "podLabels": {
+      "type": "object"
+    },
+    "podAnnotations": {
+      "type": "object"
+    },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array"
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "securityContext": {
+      "type": "object"
+    },
+    "reader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "username",
+        "domainId",
+        "role",
+        "rotationPeriod",
+        "store"
+      ],
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 1
+        },
+        "domainId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rotationPeriod": {
+          "type": "string",
+          "pattern": "^([0-9]+(h|m|s))+$"
+        },
+        "store": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "createNamespace"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "maxLength": 63
+            },
+            "createNamespace": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "computeSelectors": {
+          "type": "string"
+        },
+        "storageSelector": {
+          "type": "string"
+        },
+        "busyCores": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cpuRatio": {
+          "type": "number",
+          "minimum": 1
+        },
+        "cpuSlackCores": {
+          "type": "number",
+          "minimum": 0
+        },
+        "memRatio": {
+          "type": "number",
+          "minimum": 1
+        },
+        "memSlackMiB": {
+          "type": "number",
+          "minimum": 0
+        },
+        "storageTolerance": {
+          "type": "number",
+          "minimum": 0
+        },
+        "consecutiveWindows": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "serviceName": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "interval": {
+          "type": "string",
+          "enum": [
+            "5m",
+            "15m",
+            "30m",
+            "1h",
+            "6h",
+            "12h",
+            "1d"
+          ]
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Flag log lines per interval at or above which the Alert fires (thresholdType above = >=). Never 0: a 0 threshold fires on every evaluation."
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The service contract's health rows (docs/design.md, Health).",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))+$",
+          "description": "The OpenStack chart's serviceContract.health.interval; whole seconds, at least 10s."
+        },
+        "tick": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))+$"
+        },
+        "perChildTimeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))+$"
+        },
+        "probeTimeout": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h))+$"
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expectedComponents": {
+          "type": "object",
+          "description": "catalog type(s) 'a|b' -> child marker Service ('' = always expected).",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9-]+(\\|[A-Za-z0-9-]+)*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+          }
+        },
+        "clickhouse": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string",
+              "pattern": "^https?://"
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "table": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "bootstrapTable": {
+              "type": "boolean"
+            },
+            "existingSecret": {
+              "type": "string",
+              "description": "Secret with the collector's OWN ClickHouse user (required when enabled)."
+            },
+            "usernameKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "passwordKey": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "alert": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "enum": [
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "6h",
+                "12h",
+                "1d"
+              ]
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

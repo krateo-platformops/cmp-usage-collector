@@ -1,0 +1,38 @@
+{{- /*
+The platform Alert on the integrity cross-check (alert-provider, HyperDX log alert).
+
+It counts the collector's flag lines: one per flagged check, child and window, whose message
+carries the fixed marker "cmp.integrity.flagged check=" (internal/collector/collector.go,
+crossCheck). Matched anywhere in Body, with no quote in the pattern, so it holds whether the log
+pipeline keeps the message or the whole JSON line (the collector logs OTel-shaped JSON on stderr,
+where the message's own quotes are escaped). A check is flagged only after integrity.consecutiveWindows implausible windows in
+a row, and keeps logging once per window while it stays flagged, so `threshold` lines per
+`interval` means "stayed flagged for threshold windows of the interval", never one blip.
+
+thresholdType above is ">= threshold" (alert-provider): a threshold of 0 would fire on every
+evaluation, so the schema and this template refuse anything below 1.
+
+A flag is for a platform admin to look at, never a billing change: the usage records are
+written exactly as the tenant's OpenStack reported them.
+*/ -}}
+{{- if .Values.alert.enabled }}
+{{- $t := int .Values.alert.threshold }}
+{{- if lt $t 1 }}{{ fail "alert.threshold must be at least 1 (above 0 fires on every evaluation)" }}{{ end }}
+{{- if not .Values.integrity.enabled }}{{ fail "alert.enabled needs integrity.enabled: the Alert counts the cross-check's flag lines" }}{{ end }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-integrity
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+spec:
+  displayName: "OpenStack usage implausible against host resource use"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND Body LIKE '%cmp.integrity.flagged check=%'
+  interval: {{ .Values.alert.interval }}
+  threshold: {{ $t }}
+  thresholdType: above
+  message: {{ printf "A tenant child's OpenStack has reported usage implausible against what the host sees it use, for %d or more flagged windows in %s. A flag, not a billing change: read the collector's /status (integrity) and the flag lines for the tenant and check." $t .Values.alert.interval | quote }}
+{{- end }}

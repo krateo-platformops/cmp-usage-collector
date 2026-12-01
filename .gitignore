@@ -1,0 +1,17 @@
+# Binaries
+/bin/
+/manager
+*.exe
+*.test
+*.out
+coverage.*
+
+# Local kind proofs (kubeconfigs, logs): never committed
+/hack/.work/
+*.kubeconfig
+kubeconfig
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store

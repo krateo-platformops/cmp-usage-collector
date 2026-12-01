@@ -1,0 +1,34 @@
+# cmp-usage-collector — LLM doc index
+# One line per file. The chart version is stamped from the release tag; read files at that tag.
+docs/index.md: the map of the bundle and the repository layout
+docs/overview.md: how it works: parent-only discovery, the window loop, the URL boundary, never writing the unmeasured
+docs/design.md: the design with file:line evidence: discovery, the reader credential and its call matrix, RBAC, network path, recordId/idempotency, failure modes, integrity cross-check, health (the emitter's semantics, expected components, ClickHouse user, failure), open decisions
+docs/usage.md: prerequisites, install in krateo-system, the assembly-repository changes around it, watching gaps
+docs/configuration.md: every chart value and environment variable
+docs/api.md: what it reads, the UsageRecord it writes, /metrics and /status
+docs/examples.md: index of the runnable examples
+docs/release.md: how a bare-semver tag ships the image and the chart
+docs/log.md: history and decisions
+examples/platform/README.md: install for a CMP parent and read /status
+examples/platform/values.yaml: the values for a CMP parent
+# Source:
+README.md: the six-section overview
+main.go: manager wiring, flags/env, cache restrictions (no Secret cache)
+internal/discovery/discovery.go: tenant namespaces, children, installs, the URL Mapper
+internal/child/child.go: the vcluster kubeconfig, the child Secrets read and the reader Secret written
+internal/openstack/openstack.go: the measurements with the reader (per-project tokens) and their failure rules
+internal/openstack/bootstrap.go: the reader bootstrap (admin, once), the password generator and the call-matrix probe
+internal/openstack/openstacktest/fake.go: the role-enforcing fake OpenStack (2025.1 default policies) used by the tests and the kind proof
+internal/integrity/integrity.go: host-side signals and the integrity checks
+helm/cmp-usage-collector/templates/alert.yaml: the platform Alert on flagged checks
+internal/showback/showback.go: UsageRecord, RecordID, the client
+internal/collector/collector.go: the window loop, record stamping, gaps
+internal/collector/health.go: the health loop: per-install evaluation with the reader, per-tenant rows, write failures surfaced
+internal/health/health.go: the emitter's health semantics: Classify, Evaluate, expected components, _service, record_id
+internal/health/probe.go: the unauthenticated endpoint probe, urllib-equivalent outcomes, redirects through the Mapper
+internal/health/clickhouse.go: the health table DDL, bootstrap and JSONEachRow insert with the collector's own user
+internal/health/testdata/upstream_golden.json: the emitter's own rows for fixed inputs (hack/health-golden/gen.py)
+helm/cmp-usage-collector/templates/health-alert.yaml: the platform Alert on failed health writes
+helm/cmp-usage-collector/values.yaml: every value with its reason
+helm/cmp-usage-collector/templates/rbac.yaml: the RBAC and why
+hack/kind/e2e-kind.sh: the kind proof

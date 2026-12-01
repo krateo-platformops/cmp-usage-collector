@@ -1,0 +1,22 @@
+apiVersion: v2
+name: cmp-usage-collector
+description: |
+  The CMP's parent-side usage collector. Reads each tenant child's OpenStack usage from the
+  parent cluster (through the child's vcluster) and writes it to the showback engine
+  (POST /v1/usage), stamped with the tenant the parent knows: the krateo.io/tenant-user label
+  of the child's host namespace.
+type: application
+# Both stamped from the release tag (release-tag.yaml): never hand-maintained.
+version: CHART_VERSION
+appVersion: "CHART_VERSION"
+keywords:
+  - krateo
+  - cmp
+  - showback
+  - openstack
+  - vcluster
+home: https://github.com/krateo-platformops/cmp-usage-collector
+# Where this chart's appVersion is tagged. The installer's pin gate resolves a pin by matching
+# appVersion against tags in these repos; without it the pin is unresolvable and refused.
+sources:
+  - https://github.com/krateo-platformops/cmp-usage-collector

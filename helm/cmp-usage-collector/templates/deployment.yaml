@@ -1,0 +1,179 @@
+{{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cmp-usage-collector.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "cmp-usage-collector.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: collector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CMP_USAGE_COLLECTOR_SHOWBACK_URL
+              value: {{ $url | quote }}
+            - name: CMP_USAGE_COLLECTOR_ORG
+              value: {{ .Values.record.org | quote }}
+            - name: CMP_USAGE_COLLECTOR_SERVICE
+              value: {{ .Values.record.service | quote }}
+            - name: CMP_USAGE_COLLECTOR_SOURCE
+              value: {{ .Values.record.source | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTERVAL
+              value: {{ .Values.collection.interval | quote }}
+            - name: CMP_USAGE_COLLECTOR_TICK
+              value: {{ .Values.collection.tick | quote }}
+            - name: CMP_USAGE_COLLECTOR_PER_CHILD_TIMEOUT
+              value: {{ .Values.collection.perChildTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
+              value: {{ .Values.collection.httpTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_CAPACITY
+              value: {{ .Values.collection.capacity | quote }}
+            - name: CMP_USAGE_COLLECTOR_KEYSTONE_SERVICE
+              value: {{ .Values.child.keystoneService | quote }}
+            - name: CMP_USAGE_COLLECTOR_OPENRC_SECRET
+              value: {{ .Values.child.openrcSecret | quote }}
+            - name: CMP_USAGE_COLLECTOR_KUBECONFIG_SECRET_PREFIX
+              value: {{ .Values.child.kubeconfigSecretPrefix | quote }}
+            - name: CMP_USAGE_COLLECTOR_KUBECONFIG_SECRET_KEY
+              value: {{ .Values.child.kubeconfigSecretKey | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_CLUSTER_DOMAIN
+              value: {{ .Values.child.clusterDomain | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_CLUSTER_DOMAIN
+              value: {{ .Values.hostClusterDomain | quote }}
+            - name: CMP_USAGE_COLLECTOR_OPENSTACK_INTERFACE
+              value: {{ .Values.child.openstackInterface | quote }}
+            - name: CMP_USAGE_COLLECTOR_READER_USERNAME
+              value: {{ .Values.reader.username | quote }}
+            - name: CMP_USAGE_COLLECTOR_READER_DOMAIN_ID
+              value: {{ .Values.reader.domainId | quote }}
+            - name: CMP_USAGE_COLLECTOR_READER_ROLE
+              value: {{ .Values.reader.role | quote }}
+            - name: CMP_USAGE_COLLECTOR_READER_STORE_NAMESPACE
+              value: {{ .Values.reader.store.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_READER_ROTATION_PERIOD
+              value: {{ .Values.reader.rotationPeriod | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY
+              value: {{ .Values.integrity.enabled | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_COMPUTE_SELECTORS
+              value: {{ .Values.integrity.computeSelectors | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_STORAGE_SELECTOR
+              value: {{ .Values.integrity.storageSelector | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_BUSY_CORES
+              value: {{ .Values.integrity.busyCores | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_CPU_RATIO
+              value: {{ .Values.integrity.cpuRatio | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_CPU_SLACK_CORES
+              value: {{ .Values.integrity.cpuSlackCores | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_MEM_RATIO
+              value: {{ .Values.integrity.memRatio | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_MEM_SLACK_MIB
+              value: {{ .Values.integrity.memSlackMiB | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_STORAGE_TOLERANCE
+              value: {{ .Values.integrity.storageTolerance | quote }}
+            - name: CMP_USAGE_COLLECTOR_INTEGRITY_CONSECUTIVE_WINDOWS
+              value: {{ .Values.integrity.consecutiveWindows | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH
+              value: {{ .Values.health.enabled | quote }}
+            {{- if .Values.health.enabled }}
+            {{- $hc := .Values.health.clickhouse }}
+            {{- $secret := required "health.clickhouse.existingSecret is required when health.enabled (the collector's OWN ClickHouse user; docs/configuration.md)" $hc.existingSecret }}
+            {{- $exp := list }}
+            {{- range $types, $marker := .Values.health.expectedComponents }}
+            {{- $exp = append $exp (printf "%s=%s" $types $marker) }}
+            {{- end }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_INTERVAL
+              value: {{ .Values.health.interval | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_TICK
+              value: {{ .Values.health.tick | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_PER_CHILD_TIMEOUT
+              value: {{ .Values.health.perChildTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_PROBE_TIMEOUT
+              value: {{ .Values.health.probeTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CONCURRENCY
+              value: {{ .Values.health.concurrency | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_EXPECTED
+              value: {{ join "," $exp | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_URL
+              value: {{ $hc.url | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_DATABASE
+              value: {{ $hc.database | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_TABLE
+              value: {{ $hc.table | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_BOOTSTRAP
+              value: {{ $hc.bootstrapTable | quote }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ $hc.usernameKey }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ $hc.passwordKey }}
+            {{- end }}
+            - name: CMP_USAGE_COLLECTOR_DEBUG
+              value: {{ .Values.controller.debug | quote }}
+            - name: CMP_USAGE_COLLECTOR_LEADER_ELECTION
+              value: {{ .Values.controller.leaderElection | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

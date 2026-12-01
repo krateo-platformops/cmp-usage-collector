@@ -1,0 +1,17 @@
+# A CMP parent: the collector in krateo-system, showback in krateo-system.
+showback:
+  url: http://showback.krateo-system.svc:8080
+record:
+  # The org every record is stamped with; budgets with scope org sum it.
+  org: default
+collection:
+  # Equal to the OpenStack chart's serviceContract.usage.interval (the price list's unit).
+  interval: 5m
+  capacity: tenant
+health:
+  # The service contract's health rows, replacing the OpenStack blueprint's emitter.
+  interval: 1m
+  clickhouse:
+    # A Secret (keys username, password) with the collector's OWN ClickHouse user, granted
+    # INSERT, CREATE TABLE ON cmp.health_records (docs/configuration.md).
+    existingSecret: clickhouse-usage-collector-credentials
