@@ -9,6 +9,26 @@ timestamp: 2026-11-14T00:00:00Z
 
 # Log
 
+## 2026-12-05 — `service` becomes `blueprint` (breaking)
+
+The value the collector stamps on usage and health rows was always the blueprint's name
+(`openstack`), so the field is renamed, with no alias:
+- Config: `record.service` / `CMP_USAGE_COLLECTOR_SERVICE` / `-service` become `record.blueprint` /
+  `CMP_USAGE_COLLECTOR_BLUEPRINT` / `-blueprint`. The chart schema refuses the old value key.
+- Usage: `UsageRecord.blueprint` in the `POST /v1/usage` body. This needs a showback that accepts
+  it (a showback with the rename refuses `service`), so showback is upgraded first or together.
+- Health: `cmp.health_records.blueprint`, in the table and in its sorting key. The table is rebuilt
+  on the first bootstrap that finds the old column: a copy is created from `health.TableDDL`, filled,
+  row counts compared, swapped with `EXCHANGE TABLES`, and the old copy dropped only once the new
+  table holds at least its rows. A table that is new, empty or already migrated is not touched.
+  The migration needs `SELECT, INSERT, CREATE TABLE, DROP TABLE` on `cmp.health_records` and its copy
+  `cmp.health_records__blueprint_mig` (measured on ClickHouse 26.8: `INSERT, CREATE TABLE` alone is refused
+  at the copy; `EXCHANGE TABLES` and the system-table reads need nothing more), more than the
+  `INSERT, CREATE TABLE` the collector normally holds; without them the bootstrap fails as
+  `clickhouse_bootstrap` and ClickHouse names the refused grant.
+- `record_id` is unchanged for both: the hash inputs and byte layout are the same, only the
+  variables are renamed, and a test pins known values. The `_service` component name is unchanged.
+
 ## 2026-11-16 — health rows go to `cmp.health_records`, through a platform-provisioned principal
 
 Agreed with observability, who owns the platform ClickHouse principals:

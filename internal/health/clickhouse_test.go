@@ -33,6 +33,11 @@ func newFakeCH(t *testing.T) *fakeCH {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		q := r.URL.Query().Get("query")
+		if strings.HasPrefix(q, "SELECT count() FROM system.") {
+			// The migration's probes (no legacy table here): not part of the statements asserted below.
+			_, _ = io.WriteString(w, "0\n")
+			return
+		}
 		f.queries = append(f.queries, q)
 		f.users = append(f.users, r.Header.Get("X-ClickHouse-User"))
 		f.databases = append(f.databases, r.URL.Query().Get("database"))

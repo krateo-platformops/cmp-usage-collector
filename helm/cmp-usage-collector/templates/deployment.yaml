@@ -45,8 +45,8 @@ spec:
               value: {{ $url | quote }}
             - name: CMP_USAGE_COLLECTOR_ORG
               value: {{ .Values.record.org | quote }}
-            - name: CMP_USAGE_COLLECTOR_SERVICE
-              value: {{ .Values.record.service | quote }}
+            - name: CMP_USAGE_COLLECTOR_BLUEPRINT
+              value: {{ .Values.record.blueprint | quote }}
             - name: CMP_USAGE_COLLECTOR_SOURCE
               value: {{ .Values.record.source | quote }}
             - name: CMP_USAGE_COLLECTOR_INTERVAL

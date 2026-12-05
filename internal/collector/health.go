@@ -196,7 +196,7 @@ func (c *Collector) HealthTick(ctx context.Context) {
 	var th []TenantHealth
 	for _, t := range tenants {
 		comps := health.MergeTenant(byTenant[t])
-		rows = append(rows, health.Rows(c.Cfg.Org, t, c.Cfg.Service, ws, now, comps)...)
+		rows = append(rows, health.Rows(c.Cfg.Org, t, c.Cfg.Blueprint, ws, now, comps)...)
 		var labels []string
 		for _, s := range byTenant[t] {
 			labels = append(labels, s.Label)

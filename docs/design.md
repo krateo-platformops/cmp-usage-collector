@@ -298,7 +298,7 @@ will fail unless its certificate chains to them.
   (`contract-emitter.py:160-163`). `interval` must equal the chart's `serviceContract.usage.interval`
   (5m, `blueprints/openstack/chart/values.yaml:328-329`), because the price list prices one
   sample per window (assembly repository `assembly/showback/README.md:126-129`).
-- **recordId** = showback's `deterministicID(org, tenant, service, resourceId, metric,
+- **recordId** = showback's `deterministicID(org, tenant, blueprint, resourceId, metric,
   windowStart)`: sha256 over NUL-terminated parts, first 32 hex, window start as UTC RFC3339Nano
   (showback `internal/store/types.go:49-63`, the emitter `contract-emitter.py:63-72`). The
   collector sends it explicitly; unit test vectors were computed with the emitter's algorithm.
@@ -433,14 +433,14 @@ Line numbers below are of that file. `internal/health` is the implementation.
 
 | | The emitter | The collector |
 |---|---|---|
-| table | `cmp.health_records` (`CH_HEALTH_DATABASE` / `CH_HEALTH_TABLE`): `record_id, org, tenant, service, component, status, reason, checked_at` | the same columns, JSONEachRow over the HTTP interface (`health.Record`) |
-| bootstrap | `CREATE DATABASE IF NOT EXISTS`, then the `CREATE TABLE IF NOT EXISTS … ReplacingMergeTree(checked_at) … ORDER BY (org, tenant, service, component, record_id)` DDL, on every run (`:355-376`, `bootstrapHealthTable: true`) | the same DDL verbatim (`health.TableDDL`), once per process and again whenever an insert finds the table missing; `CREATE DATABASE` only when ClickHouse answers that the database does not exist (see the grants below) |
+| table | `cmp.health_records` (`CH_HEALTH_DATABASE` / `CH_HEALTH_TABLE`): `record_id, org, tenant, blueprint, component, status, reason, checked_at` | the same columns, JSONEachRow over the HTTP interface (`health.Record`) |
+| bootstrap | `CREATE DATABASE IF NOT EXISTS`, then the `CREATE TABLE IF NOT EXISTS … ReplacingMergeTree(checked_at) … ORDER BY (org, tenant, blueprint, component, record_id)` DDL, on every run (`:355-376`, `bootstrapHealthTable: true`) | the same DDL verbatim (`health.TableDDL`), once per process and again whenever an insert finds the table missing; `CREATE DATABASE` only when ClickHouse answers that the database does not exist (see the grants below) |
 | interval | `serviceContract.health.interval: 1m` | `health.interval: 1m` |
 | components | every catalog service with an endpoint of `OS_INTERFACE` (first such endpoint), named by its `type` (else `name`, else `unknown`) (`:280-300`) | the same, from the catalog of a reader token |
 | fallback | no catalog service had such an endpoint: the auth URL is probed as `identity` (`:301-304`) | the same |
 | probe | an unauthenticated `GET` of the endpoint URL as advertised (an unsubstituted `%(tenant_id)s` is sent as is), timeout 5s per operation, redirects followed (urllib: 301/302/303/307/308, at most 10) (`:247-260`) | the same (`health.Prober`), through the child's Mapper (below) |
 | `_service` | the worst component, `OK` < `Warning` < `Unknown` < `Critical` (`RANK`, `:244`), reason `worst of components` (`:305`) | the same |
-| `record_id` | `deterministic_id(org, "", service, component, window start RFC3339)`: sha256 over NUL-terminated parts, first 32 hex (`:274`) | the same function, with the CMP tenant in place of `""` |
+| `record_id` | `deterministic_id(org, "", blueprint, component, window start RFC3339)` (the emitter's `service`): sha256 over NUL-terminated parts, first 32 hex (`:274`) | the same function, with the CMP tenant in place of `""` |
 | `checked_at` | `%Y-%m-%d %H:%M:%S` UTC of the run's start, one value for all its rows (`:267`) | the evaluation's start, one value for all rows of a write |
 
 The golden test `internal/health/golden_test.go` runs on `testdata/upstream_golden.json`, which
@@ -479,7 +479,7 @@ on port 80, not 8080, should a probe ever be added). Probes carry no credential 
 
 - **The tenant.** Rows carry the CMP tenant the parent knows (the host namespace's
   `krateo.io/tenant-user`, as usage), never `""` and never anything read inside the child; `org`
-  is `record.org`; `service` is `record.service`.
+  is `record.org`; `blueprint` is `record.blueprint` (the emitter called the column `service`).
 - **Expected components.** The emitter reports what the catalog lists, so a service that is
   deployed but missing from the catalog simply has no row and drops out of `_service`. The
   collector also has an explicit expected set (`health.expectedComponents`): catalog type(s) →

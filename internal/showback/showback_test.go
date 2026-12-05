@@ -17,7 +17,7 @@ import (
 // deterministicID byte for byte), so the three implementations agree.
 func TestRecordIDMatchesShowbackAndEmitter(t *testing.T) {
 	cases := []struct {
-		org, tenant, service, resource, metric, window, want string
+		org, tenant, blueprint, resource, metric, window, want string
 	}{
 		{"org-a", "tenant-1", "compute", "vm-42", "cpu_core_hours", "2026-01-10T10:00:00Z", "a77e129f9ba0865595cf2191ad449fe0"},
 		{"default", "alice", "openstack", "p-1", "vcpu.used", "2026-11-01T10:05:00Z", "8a16f70d1a594a062f8b06c22ebe99e4"},
@@ -27,11 +27,11 @@ func TestRecordIDMatchesShowbackAndEmitter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := RecordID(c.org, c.tenant, c.service, c.resource, c.metric, ws); got != c.want {
+		if got := RecordID(c.org, c.tenant, c.blueprint, c.resource, c.metric, ws); got != c.want {
 			t.Errorf("RecordID(%s,%s,...) = %s, want %s", c.org, c.tenant, got, c.want)
 		}
 		// Same instant in another zone: showback renders the window in UTC before hashing.
-		if got := RecordID(c.org, c.tenant, c.service, c.resource, c.metric, ws.In(time.FixedZone("x", 3600))); got != c.want {
+		if got := RecordID(c.org, c.tenant, c.blueprint, c.resource, c.metric, ws.In(time.FixedZone("x", 3600))); got != c.want {
 			t.Errorf("RecordID not zone independent: %s", got)
 		}
 	}
@@ -52,7 +52,7 @@ func record() UsageRecord {
 	ws := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	return UsageRecord{
 		RecordID: RecordID("default", "alice", "openstack", "p", "vcpu.used", ws),
-		Org:      "default", Tenant: "alice", Service: "openstack", ResourceID: "p",
+		Org:      "default", Tenant: "alice", Blueprint: "openstack", ResourceID: "p",
 		Metric: "vcpu.used", Quantity: 2, Unit: "cores",
 		WindowStart: ws, WindowEnd: ws.Add(5 * time.Minute), Source: "cmp-usage-collector",
 	}

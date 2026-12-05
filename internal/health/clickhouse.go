@@ -10,25 +10,26 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
 
-// TableDDL is the emitter's ch_bootstrap_health_table statement, verbatim (database and table
-// substituted).
+// TableDDL is the emitter's ch_bootstrap_health_table statement (database and table substituted),
+// with the emitter's `service` column named `blueprint`: it has always held the blueprint name.
 func TableDDL(database, table string) string {
 	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s.%s ("+
 		" record_id String,"+
 		" org LowCardinality(String),"+
 		" tenant LowCardinality(String),"+
-		" service LowCardinality(String),"+
+		" blueprint LowCardinality(String),"+
 		" component LowCardinality(String),"+
 		" status Enum8('OK' = 1, 'Warning' = 2, 'Critical' = 3, 'Unknown' = 4),"+
 		" reason String,"+
 		" checked_at DateTime64(3, 'UTC') DEFAULT now64(3)"+
 		") ENGINE = ReplacingMergeTree(checked_at)"+
 		" PARTITION BY toYYYYMM(checked_at)"+
-		" ORDER BY (org, tenant, service, component, record_id)", database, table)
+		" ORDER BY (org, tenant, blueprint, component, record_id)", database, table)
 }
 
 // Write failure reasons (metric label values).
@@ -122,9 +123,17 @@ func (w *Writer) bootstrap(ctx context.Context) error {
 	if done {
 		return nil
 	}
-	ddl := TableDDL(w.Database, w.Table)
-	err := w.query(ctx, ddl, "", nil)
+	// An estate that still has the table with its old `service` column is rebuilt first.
+	err := w.migrateLegacy(ctx)
 	var we *WriteError
+	if err != nil {
+		if errors.As(err, &we) && we.Reason == ReasonCHRefused {
+			we.Reason = ReasonCHBootstrap
+		}
+		return err
+	}
+	ddl := TableDDL(w.Database, w.Table)
+	err = w.query(ctx, ddl, "", nil)
 	if errors.As(err, &we) && we.Code == codeUnknownDatabase {
 		if err = w.query(ctx, "CREATE DATABASE IF NOT EXISTS "+w.Database, "", nil); err == nil {
 			err = w.query(ctx, ddl, "", nil)
@@ -142,7 +151,107 @@ func (w *Writer) bootstrap(ctx context.Context) error {
 	return nil
 }
 
+// stageSuffix names the copy a migration builds next to the table.
+const stageSuffix = "__blueprint_mig"
+
+// scalar runs a query that answers one value.
+func (w *Writer) scalar(ctx context.Context, sql string) (string, error) {
+	var out strings.Builder
+	if err := w.do(ctx, sql, "", nil, &out); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// migrateLegacy rebuilds the health table when it still has the emitter's `service` column,
+// which is in the sorting key and so cannot be renamed: a copy with `blueprint` is created from
+// TableDDL, filled from the old table, the row counts are compared, the two are swapped with
+// EXCHANGE TABLES, and the old table is dropped only once the new one holds at least its rows.
+// record_id is copied as it is. A table that is already new, absent, or on an estate where the
+// database does not exist yet is not touched, so a re-run is a no-op.
+//
+// It needs more than the INSERT and CREATE TABLE the collector otherwise has (see the chart's
+// values): SELECT, DROP TABLE and ALTER on this table and its staging copy. Without them the
+// bootstrap fails with clickhouse_bootstrap and says which statement was refused.
+func (w *Writer) migrateLegacy(ctx context.Context) error {
+	q := func(format string, a ...any) string { return fmt.Sprintf(format, a...) }
+	db, tbl, stage := w.Database, w.Table, w.Table+stageSuffix
+	hasService := func(table string) (bool, error) {
+		n, err := w.scalar(ctx, q("SELECT count() FROM system.columns WHERE database = '%s' AND table = '%s' AND name = 'service'", db, table))
+		return n != "" && n != "0", err
+	}
+	exists := func(table string) (bool, error) {
+		n, err := w.scalar(ctx, q("SELECT count() FROM system.tables WHERE database = '%s' AND name = '%s'", db, table))
+		return n != "" && n != "0", err
+	}
+	count := func(table string) (int64, error) {
+		n, err := w.scalar(ctx, q("SELECT count() FROM %s.%s FINAL", db, table))
+		if err != nil {
+			return 0, err
+		}
+		return strconv.ParseInt(n, 10, 64)
+	}
+	legacy, err := hasService(tbl)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		create := strings.Replace(TableDDL(db, tbl), "CREATE TABLE IF NOT EXISTS "+db+"."+tbl+" (", "CREATE TABLE "+db+"."+stage+" (", 1)
+		steps := []string{
+			q("DROP TABLE IF EXISTS %s.%s", db, stage), // a partial copy of an interrupted run
+			create,
+			q("INSERT INTO %[1]s.%[2]s (record_id, org, tenant, blueprint, component, status, reason, checked_at) "+
+				"SELECT record_id, org, tenant, service, component, status, reason, checked_at FROM %[1]s.%[3]s "+
+				"SETTINGS max_partitions_per_insert_block = 0", db, stage, tbl),
+		}
+		for _, st := range steps {
+			if err := w.query(ctx, st, "", nil); err != nil {
+				return err
+			}
+		}
+		want, err := count(tbl)
+		if err != nil {
+			return err
+		}
+		got, err := count(stage)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return &WriteError{Reason: ReasonCHBootstrap, Err: fmt.Errorf("migrating %s.%s: the copy holds %d rows, the original %d: nothing was swapped", db, tbl, got, want)}
+		}
+		if err := w.query(ctx, q("EXCHANGE TABLES %s.%s AND %s.%s", db, tbl, db, stage), "", nil); err != nil {
+			return err
+		}
+	}
+	// The old table sits under the staging name (just swapped, or a previous run stopped before
+	// the drop): drop it once the new table holds at least its rows.
+	ex, err := exists(stage)
+	if err != nil || !ex {
+		return err
+	}
+	if old, err := hasService(stage); err != nil || !old {
+		return err
+	}
+	oldN, err := count(stage)
+	if err != nil {
+		return err
+	}
+	newN, err := count(tbl)
+	if err != nil {
+		return err
+	}
+	if newN < oldN {
+		return &WriteError{Reason: ReasonCHBootstrap, Err: fmt.Errorf("migrating %s.%s: the new table holds %d rows but the old %s holds %d: the old table is kept", db, tbl, newN, stage, oldN)}
+	}
+	return w.query(ctx, q("DROP TABLE %s.%s", db, stage), "", nil)
+}
+
 func (w *Writer) query(ctx context.Context, sql, database string, body []byte) error {
+	return w.do(ctx, sql, database, body, nil)
+}
+
+func (w *Writer) do(ctx context.Context, sql, database string, body []byte, answer io.Writer) error {
 	params := url.Values{"query": {sql}}
 	if database != "" {
 		params.Set("database", database)
@@ -166,6 +275,9 @@ func (w *Writer) query(ctx context.Context, sql, database string, body []byte) e
 	}
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if answer != nil && resp.StatusCode == http.StatusOK {
+		_, _ = answer.Write(msg)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &WriteError{Reason: ReasonCHRefused, Code: resp.Header.Get("X-ClickHouse-Exception-Code"),
 			Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(firstLine(string(msg))))}

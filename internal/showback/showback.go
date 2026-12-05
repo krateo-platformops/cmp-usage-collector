@@ -28,7 +28,7 @@ type UsageRecord struct {
 	RecordID    string            `json:"recordId"`
 	Org         string            `json:"org"`
 	Tenant      string            `json:"tenant"`
-	Service     string            `json:"service"`
+	Blueprint   string            `json:"blueprint"`
 	ResourceID  string            `json:"resourceId"`
 	Metric      string            `json:"metric"`
 	Quantity    float64           `json:"quantity"`
@@ -39,12 +39,12 @@ type UsageRecord struct {
 	Source      string            `json:"source,omitempty"`
 }
 
-// RecordID is showback's deterministicID(org, tenant, service, resourceId, metric,
+// RecordID is showback's deterministicID(org, tenant, blueprint, resourceId, metric,
 // windowStart): sha256 over the NUL-terminated parts, first 32 hex characters, with the window
 // start rendered as UTC RFC3339Nano (whole seconds render without a fraction).
-func RecordID(org, tenant, service, resourceID, metric string, windowStart time.Time) string {
+func RecordID(org, tenant, blueprint, resourceID, metric string, windowStart time.Time) string {
 	h := sha256.New()
-	for _, p := range []string{org, tenant, service, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)} {
+	for _, p := range []string{org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)} {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
@@ -61,8 +61,8 @@ func (u UsageRecord) Validate() error {
 		return errors.New("org is required")
 	case u.Tenant == "":
 		return errors.New("tenant is required")
-	case u.Service == "":
-		return errors.New("service is required")
+	case u.Blueprint == "":
+		return errors.New("blueprint is required")
 	case u.Metric == "":
 		return errors.New("metric is required")
 	case u.WindowStart.IsZero() || u.WindowEnd.IsZero():

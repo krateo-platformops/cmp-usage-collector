@@ -15,6 +15,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      clickhouse:
+        # The health table's migration is tested against a real ClickHouse (the version the platform ships).
+        image: clickhouse/clickhouse-server:26.8-alpine
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        ports:
+          - 8123:8123
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+    env:
+      HEALTH_TEST_CLICKHOUSE_HTTP: http://127.0.0.1:8123
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -34,7 +47,11 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: unit
-        run: go test -race -count=1 ./...
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log" | grep -E '^(--- (FAIL|SKIP)|FAIL|ok)'
+          # The migration tests need ClickHouse: a skipped one means the service container is missing.
+          if grep -q '^--- SKIP.*Migrate' "$RUNNER_TEMP/test.log"; then echo "::error::a migration test was skipped"; exit 1; fi
 
   chart:
     runs-on: ubuntu-latest
@@ -77,6 +94,8 @@ jobs:
           refuse                                                   # no showback URL
           refuse --set showback.url=http://x $H --set collection.capacity=zero
           refuse --set showback.url=http://x $H --set bogus=1
+          refuse --set showback.url=http://x $H --set record.service=openstack   # renamed record.blueprint: no alias
+          out2=$(helm template t $c --set showback.url=http://x $H --set record.blueprint=compute); echo "$out2" | grep -A1 'CMP_USAGE_COLLECTOR_BLUEPRINT' | grep -q 'value: "compute"'
           refuse --set showback.url=http://x $H --set alert.threshold=0   # "above 0" fires on every evaluation
           refuse --set showback.url=http://x $H --set integrity.enabled=false   # the Alert counts the cross-check
           refuse --set showback.url=http://x $H --set-json integrity.cpuRatio=0.5

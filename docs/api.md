@@ -30,8 +30,8 @@ One JSON array per installation and attempt, of showback's `UsageRecord`:
 
 | Field | Value |
 |---|---|
-| `recordId` | showback's `deterministicID(org, tenant, service, resourceId, metric, windowStart)` |
-| `org`, `service`, `source` | from configuration |
+| `recordId` | showback's `deterministicID(org, tenant, blueprint, resourceId, metric, windowStart)` |
+| `org`, `blueprint`, `source` | from configuration (`record.blueprint`) |
 | `tenant` | the child's host namespace label `krateo.io/tenant-user` |
 | `resourceId` | Keystone project id; capacity: `<vcluster>/<namespace>/hypervisors` or `…/cinder-pools` |
 | `metric`, `unit` | `instances.count` count, `vcpu.used` cores, `ram.used` MiB, `storage.used` GiB, `floating_ips.count` count, `vcpu.capacity` cores, `ram.capacity` MiB, `storage.capacity` GiB |
@@ -46,8 +46,8 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 
 | Column | Value |
 |---|---|
-| `record_id` | sha256 over NUL-terminated (org, tenant, service, component, window start RFC3339), first 32 hex |
-| `org`, `service` | `record.org`, `record.service` |
+| `record_id` | sha256 over NUL-terminated (org, tenant, blueprint, component, window start RFC3339), first 32 hex (unchanged by the rename of the column) |
+| `org`, `blueprint` | `record.org`, `record.blueprint` |
 | `tenant` | the CMP tenant (host namespace label `krateo.io/tenant-user`) |
 | `component` | a catalog service type (`identity`, `image`, `compute`, …), or `_service` |
 | `status` | `OK`, `Warning`, `Critical`, `Unknown` |

@@ -16,7 +16,7 @@ environment variables; every variable is also a flag of the binary (`--help`).
 |---|---|---|---|
 | `showback.url` | `SHOWBACK_URL` | (required) | showback base URL |
 | `record.org` | `ORG` | `default` | `UsageRecord.org` |
-| `record.service` | `SERVICE` | `openstack` | `UsageRecord.service`; the price list is keyed on it |
+| `record.blueprint` | `BLUEPRINT` | `openstack` | `UsageRecord.blueprint` and the health rows' `blueprint`; the price list is keyed on it. Renamed from `record.service` / `SERVICE`: the old value key is refused by the chart schema, the old variable is ignored |
 | `record.source` | `SOURCE` | `cmp-usage-collector` | `UsageRecord.source` |
 | `collection.interval` | `INTERVAL` | `5m` | the usage window; **must equal** the OpenStack chart's `serviceContract.usage.interval` (the price list prices one sample per window) |
 | `collection.tick` | `TICK` | `30s` | how often incomplete windows are attempted |
