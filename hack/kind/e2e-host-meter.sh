@@ -377,6 +377,25 @@ k -n hm-bob wait --for=condition=Ready pod/bx pod/by --timeout=120s >/dev/null 2
 pass "tenant pods running"
 kill "$WPID" >/dev/null 2>&1
 
+step "5b. sandbox runs as the platform stamps them: one whose chart digest is the approved digest, one whose is not"
+# The same blueprint (bpx, approved.digest = $APPROVED), the same pod, the same requests; the only
+# difference is the krateo.io/chart-digest annotation. Created after the index writer stopped, so the
+# runs are not indexed. (Kyverno's sandbox policies are not installed here: the stamps are applied by hand.)
+sbxrun() { # run digest
+  cat <<YAML | k apply -f - >/dev/null
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bp-sbx-$1
+  labels: {krateo.io/sandbox-run-id: $1, krateo.io/sandbox-blueprint: bpx}
+  annotations: {krateo.io/blueprint: bpx, krateo.io/tenant-username: sandbox-test, krateo.io/chart-digest: "$2"}
+YAML
+  pod "bp-sbx-$1" probe "$IMG_X" 0 300m 16Mi
+}
+sbxrun m1 "$APPROVED"; sbxrun m2 "$OTHER"
+for r in m1 m2; do k -n bp-sbx-$r wait --for=condition=Ready pod/probe --timeout=120s >/dev/null 2>&1 || fail "sandbox $r not Ready"; done
+pass "sandbox runs bp-sbx-m1 (digest = approved.digest) and bp-sbx-m2 (another digest) running"
+
 step "6. the meter (as its ServiceAccount, kubelet stats read directly) against a fake showback that refuses the first POST"
 "$WORK/fake-showback" -addr $SB_ADDR -log "$WORK/showback.jsonl" -fail-first 1 >"$WORK/showback.log" 2>&1 &
 PIDS+=("$!")
@@ -424,7 +443,7 @@ for r in recs:
     need(r["recordId"]==rid(r.get("source") or "adapter",r["org"],r["tenant"],r["blueprint"],r["resourceId"],r["metric"],r["windowStart"]),"recordId is not showback's deterministicID: %s"%r)
     need(r.get("source")=="host-meter","source %s"%r.get("source"))
     need(r["org"]=="e2e","org")
-    need(r["tenant"] in ("alice","bob"),"tenant %s (out-of-scope namespace metered?)"%r["tenant"])
+    need(r["tenant"] in ("alice","bob","sandbox-test"),"tenant %s (out-of-scope namespace metered?)"%r["tenant"])
     need(r["blueprint"]!="openstack" and "openstack" not in r["resourceId"],"adapter-mode blueprint metered")
     need(r["blueprint"] in ("bpx","bpy","_unattributed","_platform"),"blueprint %s"%r["blueprint"])
     need(r["blueprint"] not in ("_unattributed","_platform") or r["metric"]!="blueprint.active","blueprint.active on a fallback bucket")
@@ -460,12 +479,31 @@ burn=[get(x,"alice","bpy","compute.cpu") for x in wins]
 burn=[b for b in burn if b]
 need(any(b["quantity"]>0.05 and b["tags"].get("basis")=="usage" for b in burn),"no window billed the burner on usage: %s"%[(b["quantity"],b["tags"]) for b in burn])
 need(all(r["tags"].get("index_version") for r in rows),"index_version tag missing")
+# sandbox runs: the same pod, requests and blueprint label; only the chart digest differs. The planted
+# control is the comparison: attribution that ignored the digest would give both runs the same record.
+r=q("sandbox-test","bpx","compute.cpu")
+approx(r,0.3,"sandbox run with the approved digest: attributed to bpx")
+need(r is None or r["resourceId"]=="bp-sbx-m1/bpx","match resource id %s"%(r and r["resourceId"]))
+r=q("sandbox-test","bpx","blueprint.active"); need(r is None or r["resourceId"]=="bp-sbx-m1/bpx","active only for the matching run")
+m=get(w,"sandbox-test","_unattributed","compute.cpu")
+need(m is not None,"sandbox run with another digest: no _unattributed record")
+if m is not None:
+    approx(m,0.3,"sandbox run with another digest: same quantity, billed as _unattributed")
+    need(m["resourceId"]=="bp-sbx-m2/_unattributed","mismatch resource id %s"%m["resourceId"])
+need(not [x for x in rows if x["resourceId"].startswith("bp-sbx-m2/") and x["blueprint"]!="_unattributed"],"the mismatching run reached a blueprint")
+need(not [x for x in rows if x["resourceId"].startswith("bp-sbx-m2/") and x["metric"]=="blueprint.active"],"blueprint.active on a refused run")
+need({(x["blueprint"]) for x in rows if x["tenant"]=="sandbox-test"}=={"bpx","_unattributed"},"sandbox-test blueprints: %s"%{x["blueprint"] for x in rows if x["tenant"]=="sandbox-test"})
+need(not [x for x in rows if x["resourceId"].startswith("bp-sbx-r")],"a sandbox namespace without a tenant stamp was metered")
 if errs:
     print("\n".join("  ASSERT: "+e for e in errs if e)); sys.exit(1)
 print("  windows:",len(wins),"records:",len(rows),"retried ids:",len(badids))
 PY
 grep -q '^host_meter_skipped_containers_total{reason="adapter"} [1-9]' "$WORK/meter.metrics" && pass "adapter-mode containers counted as skipped" || fail "skipped counter"
 grep -q '^host_meter_unattributed_containers_total{reason="not_indexed"} [1-9]' "$WORK/meter.metrics" && pass "unattributed containers counted" || fail "unattributed counter"
+# refused once per namespace and reason, not once per tick (the meter ticked many times over 4+ windows)
+grep -q '^host_meter_sandbox_refused_total{reason="mismatch"} 1$' "$WORK/meter.metrics" && pass "the mismatching run is counted once: host_meter_sandbox_refused_total{reason=mismatch} 1" || fail "sandbox refusal counter: $(grep sandbox_refused "$WORK/meter.metrics")"
+[ "$(grep -c '^host_meter_sandbox_refused_total' "$WORK/meter.metrics")" = 1 ] && pass "the matching run is not counted as a refusal (no other reason series)" || fail "sandbox refusal series: $(grep sandbox_refused "$WORK/meter.metrics")"
+[ "$(grep -c 'sandbox run namespace not attributed' "$WORK/meter.log")" = 1 ] && pass "refusal logged once for the namespace" || fail "refusal log lines: $(grep -c 'sandbox run namespace not attributed' "$WORK/meter.log")"
 { grep -iq 'secret' "$WORK/meter.log" "$WORK/writer.log"; } && fail "a log mentions secrets" || pass "no Secret access attempted"
 
 step "result"

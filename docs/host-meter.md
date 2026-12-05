@@ -49,6 +49,38 @@ For each started container of each pod in a tenant namespace:
 A pod mixing two blueprints' images is split, container by container. `_platform` is metered like
 any bucket; its price (0 by default) is the price list's concern, not the meter's.
 
+## Sandbox run namespaces
+
+A blueprint's sandbox test runs in a namespace `bp-sbx-<runId>` that the platform creates and stamps
+(and that nobody else can create or change): the label `krateo.io/sandbox-run-id` marks it, the label
+`krateo.io/sandbox-blueprint` names the blueprint, the annotation `krateo.io/tenant-username` names the
+tenant its usage is reported under, and the annotation `krateo.io/chart-digest` carries
+`sha256:<64 lowercase hex>`, the digest of the chart the run installs (immutable, set at creation).
+The meter recognises a run by the label `krateo.io/sandbox-run-id`, never by the name prefix, and meters
+every pod and PVC in it under the stamped tenant. A run namespace without a tenant annotation is not
+metered. Tenant namespaces are untouched, and a namespace with `krateo.io/tenant-user` is always a
+tenant namespace.
+
+The whole namespace goes where its digest says, instead of the per-container image join (a run's pods
+are not synced child pods):
+
+- `krateo.io/chart-digest` equals the blueprint record's `approved.digest`
+  (`krateo-blueprint-records/blueprint-record-<blueprint>`): the namespace's usage is attributed to
+  the blueprint (`compute.cpu`, `compute.memory`, `storage.pvc`, `blueprint.active`). An `adapter`
+  `approved.metering` skips it, like any adapter-metered blueprint.
+- Anything else is refused and billed as `_unattributed`, never dropped and never given the blueprint
+  fee metric. The reasons, counted in `host_meter_sandbox_refused_total{reason}` and logged once per
+  namespace and reason (not every tick):
+  - `absent`: no `krateo.io/chart-digest` annotation;
+  - `malformed`: not `sha256:` followed by exactly 64 lowercase hex digits;
+  - `mismatch`: a well-formed digest that is not the record's `approved.digest`, including a record
+    that has no approved digest, no record, or no blueprint label.
+
+The record is read uncached on every sample, like the index and the rollout record, so an approval
+that moves `approved.digest` is seen on the next tick. The existing
+`host_meter_unattributed_containers_total{reason="sandbox_digest_<reason>"}` also counts the refused
+container observations.
+
 ## Metrics, window, ids
 
 Window `[floor(now/5m)*5m, +5m)` UTC, closed `grace` after it ends. One record per

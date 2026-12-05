@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -39,6 +40,38 @@ func (k *Kube) TenantNamespaces(ctx context.Context) (map[string]string, error) 
 	for _, ns := range l.Items {
 		if v := ns.Labels[TenantUserLabel]; v != "" {
 			out[ns.Name] = v
+		}
+	}
+	return out, nil
+}
+
+// SandboxRuns lists the sandbox run namespaces (label krateo.io/sandbox-run-id). One without a
+// tenant annotation has no tenant to report under and is not metered.
+func (k *Kube) SandboxRuns(ctx context.Context) (map[string]SandboxRun, error) {
+	var l corev1.NamespaceList
+	if err := k.Reader.List(ctx, &l, client.HasLabels{SandboxRunLabel}); err != nil {
+		return nil, err
+	}
+	out := map[string]SandboxRun{}
+	for _, ns := range l.Items {
+		if t := ns.Annotations[SandboxTenantAnnotation]; t != "" {
+			out[ns.Name] = SandboxRun{Tenant: t, Blueprint: ns.Labels[SandboxBlueprintLabel], Digest: ns.Annotations[ChartDigestAnnotation]}
+		}
+	}
+	return out, nil
+}
+
+// Records reads the blueprint records, uncached on every call (like the index and the rollout
+// record): the attribution of a run is never decided on a stale approved.digest.
+func (k *Kube) Records(ctx context.Context) (map[string]blueprintindex.Record, error) {
+	var l corev1.ConfigMapList
+	if err := k.Reader.List(ctx, &l, client.InNamespace(k.IndexNamespace)); err != nil {
+		return nil, err
+	}
+	out := map[string]blueprintindex.Record{}
+	for i := range l.Items {
+		if name, ok := strings.CutPrefix(l.Items[i].Name, blueprintindex.RecordPrefix); ok {
+			out[name] = blueprintindex.ParseRecord(&l.Items[i])
 		}
 	}
 	return out, nil

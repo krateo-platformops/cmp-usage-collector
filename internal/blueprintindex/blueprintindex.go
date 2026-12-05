@@ -249,3 +249,32 @@ func (ix *Index) Mode(blueprint string) string {
 	}
 	return ModeHost
 }
+
+// Record is what the meter and the writer read of a blueprint record
+// (krateo-blueprint-records/blueprint-record-<name>): only what was approved.
+type Record struct {
+	// Approved is approved.digest, empty when absent or not a valid sha256 digest.
+	Approved string
+	// Metering is approved.metering: ModeHost or ModeAdapter (absent means host). Valid is
+	// false for any other value, which the rollout guard refuses; such a record is not usable.
+	Metering string
+	Valid    bool
+}
+
+// ParseRecord reads a blueprint record ConfigMap. The pending submission's chart.* keys are
+// never read.
+func ParseRecord(cm *corev1.ConfigMap) Record {
+	rec := Record{Approved: strings.TrimSpace(cm.Data[KeyApproved]), Valid: true}
+	if !ValidDigest(rec.Approved) {
+		rec.Approved = ""
+	}
+	switch m := strings.TrimSpace(cm.Data[KeyApprovedMetering]); m {
+	case "", ModeHost:
+		rec.Metering = ModeHost
+	case ModeAdapter:
+		rec.Metering = m
+	default:
+		rec.Approved, rec.Valid = "", false
+	}
+	return rec
+}

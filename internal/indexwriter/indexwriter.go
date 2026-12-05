@@ -189,20 +189,8 @@ func (w *Writer) records(ctx context.Context) (map[string]record, error) {
 		if !ok {
 			continue
 		}
-		rec := record{
-			approved: strings.TrimSpace(cm.Data[blueprintindex.KeyApproved]),
-		}
-		if !blueprintindex.ValidDigest(rec.approved) {
-			rec.approved = ""
-		}
-		switch m := strings.TrimSpace(cm.Data[blueprintindex.KeyApprovedMetering]); m {
-		case "", blueprintindex.ModeHost:
-			rec.metering = blueprintindex.ModeHost
-		case blueprintindex.ModeAdapter:
-			rec.metering = m
-		default:
-			rec.approved = "" // a value the guard would refuse: write nothing
-		}
+		pr := blueprintindex.ParseRecord(&cm)
+		rec := record{approved: pr.Approved, metering: pr.Metering}
 		out[name] = rec
 	}
 	return out, nil
