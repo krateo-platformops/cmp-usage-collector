@@ -529,6 +529,7 @@
         "metrics": {
           "type": "array",
           "items": {
+            "type": "string",
             "enum": [
               "compute.cpu",
               "compute.memory",
