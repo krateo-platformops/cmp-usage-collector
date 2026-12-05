@@ -84,8 +84,11 @@ METER_SA=system:serviceaccount:krateo-system:hm-cmp-usage-collector-host-meter
 WRITER_SA=system:serviceaccount:krateo-system:cmp-usage-collector-index-writer
 mkas $METER_SA "$WORK/as-meter.kubeconfig"; mkas $WRITER_SA "$WORK/as-writer.kubeconfig"
 can() { k auth can-i "$@" >/dev/null 2>&1; }
-can list pods --all-namespaces --as=$METER_SA && can list pods.metrics.k8s.io --all-namespaces --as=$METER_SA && can list configmaps -n krateo-blueprint-records --as=$METER_SA \
-  && pass "meter can read pods, namespaces, metrics.k8s.io and the index" || fail "meter read grants"
+ok=1
+for spec in "list pods --all-namespaces" "list namespaces" "list persistentvolumeclaims --all-namespaces" "list pods.metrics.k8s.io --all-namespaces" "list configmaps -n krateo-blueprint-records"; do
+  can $spec --as=$METER_SA || { echo "  meter cannot: $spec"; ok=0; }
+done
+[ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, metrics.k8s.io and the index" || fail "meter read grants"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
   && ! can get secrets --all-namespaces --as=$METER_SA && ! can delete pods -n default --as=$METER_SA && ! can get configmaps -n kube-system --as=$METER_SA; } \
   && pass "meter cannot write the index, read Secrets, delete, or read ConfigMaps elsewhere" || fail "meter is over-privileged"
@@ -115,7 +118,7 @@ SLEEP='sleep 100000'
 BURN='while :; do :; done'
 # all from registry.k8s.io (no Docker Hub rate limit); pause images and nginx run without a command
 IMG_X=registry.k8s.io/pause:3.10; IMG_Y=registry.k8s.io/e2e-test-images/busybox:1.29-4; IMG_OS=registry.k8s.io/e2e-test-images/nginx:1.14-4
-IMG_PLAT=registry.k8s.io/e2e-test-images/alpine:3.7; IMG_U=registry.k8s.io/pause:3.9
+IMG_PLAT=registry.k8s.io/e2e-test-images/busybox:1.36.1-1; IMG_U=registry.k8s.io/pause:3.9
 sandbox() { # run blueprint image [command...]
   local run=$1 bp=$2 img=$3; shift 3
   k create namespace "bp-sbx-$run" >/dev/null; k label namespace "bp-sbx-$run" krateo.io/sandbox-run-id="$run" >/dev/null
@@ -145,7 +148,7 @@ spec:
       schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
 YAML
 k wait --for=condition=Established crd/compositiondefinitions.core.krateo.io --timeout=60s >/dev/null
-for r in r1 r2 r3 r4 r5; do k -n bp-sbx-$r wait --for=condition=Ready pod/probe --timeout=300s >/dev/null 2>&1 || fail "sandbox $r not Ready"; done
+for r in r1 r2 r3 r4 r5; do k -n bp-sbx-$r wait --for=condition=Ready pod/probe --timeout=120s >/dev/null 2>&1 || fail "sandbox $r not Ready"; done
 digest_of() { k -n "$1" get pod "$2" -o jsonpath='{.status.containerStatuses[0].imageID}' | sed 's/.*@//'; }
 D_U=$(digest_of bp-sbx-r5 probe); D_X=$(digest_of bp-sbx-r1 probe); D_Y=$(digest_of bp-sbx-r2 probe)
 echo "  imageID digests: X=${D_X:0:19} Y=${D_Y:0:19} unattributed=${D_U:0:19}"
@@ -229,8 +232,8 @@ spec:
       volumeMounts: [{name: d, mountPath: /data}]
   volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]
 YAML
-for p in ax ay au ap apl aos; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=300s >/dev/null 2>&1 || fail "pod $p not Ready"; done
-k -n hm-bob wait --for=condition=Ready pod/bx --timeout=300s >/dev/null 2>&1; k -n hm-plain wait --for=condition=Ready pod/px --timeout=300s >/dev/null 2>&1
+for p in ax ay au ap apl aos; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=120s >/dev/null 2>&1 || fail "pod $p not Ready"; done
+k -n hm-bob wait --for=condition=Ready pod/bx --timeout=120s >/dev/null 2>&1; k -n hm-plain wait --for=condition=Ready pod/px --timeout=120s >/dev/null 2>&1
 pass "tenant pods running"
 kill "$WPID" >/dev/null 2>&1
 
