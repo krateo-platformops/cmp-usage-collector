@@ -85,7 +85,7 @@ WRITERS='[{"user":"system:serviceaccount:'$NS':cmp-usage-collector","sources":["
 CHART=$(mktemp -d)
 cp -r "$SB/helm/showback" "$CHART/" && sed -i.bak 's/CHART_VERSION/0.0.0-e2e/g' "$CHART/showback/Chart.yaml" "$CHART/showback/values.yaml"
 render() { helm template sb "$CHART/showback" -n $NS --set clickhouse.address=clickhouse.$NS.svc:9000 --set-json "auth.writers=$WRITERS" "$@"; }
-render --show-only templates/serviceaccount.yaml | k apply -f - >/dev/null
+render --show-only templates/serviceaccount.yaml | k -n $NS apply -f - >/dev/null
 render --show-only templates/auth-delegator.yaml | k apply -f - >/dev/null
 render --show-only templates/deployment.yaml | k -n $NS apply -f - >/dev/null
 k -n $NS patch deploy sb-showback --type=json -p '[
