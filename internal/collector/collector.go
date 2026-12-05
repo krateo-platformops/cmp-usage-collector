@@ -630,7 +630,7 @@ func (c *Collector) records(ch discovery.Child, in discovery.Install, ws, we tim
 		}
 		tags[TagChild] = ch.VCluster
 		out = append(out, showback.UsageRecord{
-			RecordID:    showback.RecordID(c.Cfg.Org, ch.Tenant, c.Cfg.Blueprint, resource, s.Metric, ws),
+			RecordID:    showback.RecordID(c.Cfg.Source, c.Cfg.Org, ch.Tenant, c.Cfg.Blueprint, resource, s.Metric, ws),
 			Org:         c.Cfg.Org,
 			Tenant:      ch.Tenant,
 			Blueprint:   c.Cfg.Blueprint,

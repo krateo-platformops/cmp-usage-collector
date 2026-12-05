@@ -26,7 +26,7 @@ func main() {
 		Org: "o", Tenant: "t", Blueprint: "b", ResourceID: *resource, Metric: "m", Unit: "u", Quantity: 1,
 		WindowStart: ws, WindowEnd: ws.Add(time.Hour), Source: *source,
 	}
-	rec.RecordID = showback.RecordID(rec.Org, rec.Tenant, rec.Blueprint, rec.ResourceID, rec.Metric, ws)
+	rec.RecordID = showback.RecordID(rec.Source, rec.Org, rec.Tenant, rec.Blueprint, rec.ResourceID, rec.Metric, ws)
 	c := &showback.Client{BaseURL: *url, TokenFile: *tokenFile, HTTP: &http.Client{Timeout: 15 * time.Second}}
 	if err := c.Post(context.Background(), []showback.UsageRecord{rec}); err != nil {
 		fmt.Println("error:", err)
