@@ -43,6 +43,8 @@ spec:
                   fieldPath: metadata.namespace
             - name: CMP_USAGE_COLLECTOR_SHOWBACK_URL
               value: {{ $url | quote }}
+            - name: CMP_USAGE_COLLECTOR_SHOWBACK_TOKEN_FILE
+              value: /var/run/secrets/showback/token
             - name: CMP_USAGE_COLLECTOR_ORG
               value: {{ .Values.record.org | quote }}
             - name: CMP_USAGE_COLLECTOR_BLUEPRINT
@@ -163,8 +165,21 @@ spec:
             httpGet:
               path: /readyz
               port: probes
+          volumeMounts:
+            - name: showback-token
+              mountPath: /var/run/secrets/showback
+              readOnly: true
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        # The token showback authenticates writes with: audience showback, rotated by the kubelet.
+        - name: showback-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.showback.tokenAudience | quote }}
+                  expirationSeconds: 3600
+                  path: token
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

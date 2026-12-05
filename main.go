@@ -48,6 +48,7 @@ func main() {
 	debug := flag.Bool("debug", env.Bool(e("DEBUG"), false), "Debug logging.")
 	leaderElection := flag.Bool("leader-election", env.Bool(e("LEADER_ELECTION"), false), "Use leader election (only the leader collects).")
 	showbackURL := flag.String("showback-url", env.String(e("SHOWBACK_URL"), ""), "showback base URL, e.g. http://showback.krateo-system.svc:8080 (required).")
+	showbackTokenFile := flag.String("showback-token-file", env.String(e("SHOWBACK_TOKEN_FILE"), "/var/run/secrets/showback/token"), "Projected ServiceAccount token (audience showback) sent to showback as a Bearer token, re-read on every request. Empty: send none (a showback with auth.mode=off only).")
 	org := flag.String("org", env.String(e("ORG"), "default"), "UsageRecord.org stamped on every record.")
 	blueprint := flag.String("blueprint", env.String(e("BLUEPRINT"), "openstack"), "UsageRecord.blueprint and health_records.blueprint: the blueprint name the usage is attributed to (not a price key).")
 	source := flag.String("source", env.String(e("SOURCE"), serviceName), "UsageRecord.source.")
@@ -187,7 +188,7 @@ func main() {
 				OpenRCSecret: *openrc, RotationPeriod: *rotation},
 			Integrity: integCfg, IntegrityServiceName: serviceName,
 		},
-		Sink:    &showback.Client{BaseURL: *showbackURL, HTTP: &http.Client{Timeout: *httpTimeout}},
+		Sink:    &showback.Client{BaseURL: *showbackURL, TokenFile: *showbackTokenFile, HTTP: &http.Client{Timeout: *httpTimeout}},
 		HTTP:    &http.Client{Timeout: *httpTimeout, CheckRedirect: noRedirects},
 		Log:     log.WithName("collector"),
 		Metrics: collector.NewMetrics(crmetrics.Registry),
