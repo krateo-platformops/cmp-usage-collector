@@ -15,38 +15,49 @@ import (
 	"time"
 )
 
-// The vectors were computed with the OpenStack blueprint's contract emitter algorithm
-// (files/contract-emitter.py deterministic_id, which states it reproduces showback's
-// deterministicID byte for byte), so the three implementations agree.
-func TestRecordIDMatchesShowbackAndEmitter(t *testing.T) {
+// Golden vectors computed with an independent implementation of showback's deterministicID
+// (source, org, tenant, blueprint, resourceId, metric, windowStart), sha256 over NUL-terminated
+// parts, first 32 hex characters, window start as UTC RFC3339Nano.
+func TestRecordIDMatchesShowback(t *testing.T) {
 	cases := []struct {
-		org, tenant, blueprint, resource, metric, window, want string
+		source, org, tenant, blueprint, resource, metric, window, want string
 	}{
-		{"org-a", "tenant-1", "compute", "vm-42", "cpu_core_hours", "2026-01-10T10:00:00Z", "a77e129f9ba0865595cf2191ad449fe0"},
-		{"default", "alice", "openstack", "p-1", "vcpu.used", "2026-11-01T10:05:00Z", "8a16f70d1a594a062f8b06c22ebe99e4"},
+		{"cmp-usage-collector", "org-a", "tenant-1", "compute", "vm-42", "cpu_core_hours", "2026-01-10T10:00:00Z", "c446378250b4c64b169a6ce21a7be719"},
+		{"host-meter", "org-a", "tenant-1", "compute", "vm-42", "cpu_core_hours", "2026-01-10T10:00:00Z", "11fbf2cc76396f6f14bb9b0b027e5016"},
+		{"cmp-usage-collector", "default", "alice", "openstack", "p-1", "vcpu.used", "2026-11-01T10:05:00.123456789Z", "26d7c9e9834fb71f73e25d09da1d8a9e"},
+		{"adapter", "default", "alice", "openstack", "p-1", "vcpu.used", "2026-11-01T10:05:00.123456789Z", "43e8ac13927a768904a6670c2e649809"},
+		// An empty source hashes as showback's default source.
+		{"", "default", "alice", "openstack", "p-1", "vcpu.used", "2026-11-01T10:05:00.123456789Z", "43e8ac13927a768904a6670c2e649809"},
 	}
 	for _, c := range cases {
-		ws, err := time.Parse(time.RFC3339, c.window)
+		ws, err := time.Parse(time.RFC3339Nano, c.window)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := RecordID(c.org, c.tenant, c.blueprint, c.resource, c.metric, ws); got != c.want {
-			t.Errorf("RecordID(%s,%s,...) = %s, want %s", c.org, c.tenant, got, c.want)
+		if got := RecordID(c.source, c.org, c.tenant, c.blueprint, c.resource, c.metric, ws); got != c.want {
+			t.Errorf("RecordID(%s,%s,...) = %s, want %s", c.source, c.org, got, c.want)
 		}
 		// Same instant in another zone: showback renders the window in UTC before hashing.
-		if got := RecordID(c.org, c.tenant, c.blueprint, c.resource, c.metric, ws.In(time.FixedZone("x", 3600))); got != c.want {
+		if got := RecordID(c.source, c.org, c.tenant, c.blueprint, c.resource, c.metric, ws.In(time.FixedZone("x", 3600))); got != c.want {
 			t.Errorf("RecordID not zone independent: %s", got)
 		}
 	}
 }
 
+func TestRecordIDSeparatesSources(t *testing.T) {
+	ws := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	if RecordID("cmp-usage-collector", "o", "t", "b", "r", "m", ws) == RecordID("host-meter", "o", "t", "b", "r", "m", ws) {
+		t.Error("two sources share an id")
+	}
+}
+
 func TestRecordIDSeparatesTenants(t *testing.T) {
 	ws := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
-	if RecordID("o", "alice", "s", "r", "m", ws) == RecordID("o", "bob", "s", "r", "m", ws) {
+	if RecordID("x", "o", "alice", "s", "r", "m", ws) == RecordID("x", "o", "bob", "s", "r", "m", ws) {
 		t.Fatal("two tenants share a record id")
 	}
 	// NUL separation: "ab"+"c" must differ from "a"+"bc".
-	if RecordID("o", "ab", "c", "r", "m", ws) == RecordID("o", "a", "bc", "r", "m", ws) {
+	if RecordID("x", "o", "ab", "c", "r", "m", ws) == RecordID("x", "o", "a", "bc", "r", "m", ws) {
 		t.Fatal("part boundaries are not separated")
 	}
 }
@@ -54,7 +65,7 @@ func TestRecordIDSeparatesTenants(t *testing.T) {
 func record() UsageRecord {
 	ws := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	return UsageRecord{
-		RecordID: RecordID("default", "alice", "openstack", "p", "vcpu.used", ws),
+		RecordID: RecordID("cmp-usage-collector", "default", "alice", "openstack", "p", "vcpu.used", ws),
 		Org:      "default", Tenant: "alice", Blueprint: "openstack", ResourceID: "p",
 		Metric: "vcpu.used", Quantity: 2, Unit: "cores",
 		WindowStart: ws, WindowEnd: ws.Add(5 * time.Minute), Source: "cmp-usage-collector",

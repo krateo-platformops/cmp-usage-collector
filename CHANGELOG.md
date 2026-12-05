@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 (unreleased)
+
+- The record id now follows showback 0.4.0: `deterministicID(source, org, tenant, blueprint,
+  resourceId, metric, windowStart)`, with the source first. The collector posts with
+  `cmp-usage-collector` and the host meter with `host-meter`, and each id is derived from the
+  source its record carries. Requires showback >= 0.4.0.
+- Record ids differ from 0.4.0's (the source is now part of the hash), so windows already
+  collected by 0.4.0 are not replaced when re-collected: they are stored again under the new id.
+
 ## 0.4.0
 
 Breaking.
