@@ -11,10 +11,12 @@ spec:
   selector:
     matchLabels:
       {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: collector
   template:
     metadata:
       labels:
         {{- include "cmp-usage-collector.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: collector
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

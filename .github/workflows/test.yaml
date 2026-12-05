@@ -115,6 +115,24 @@ jobs:
           refuse --set showback.url=http://x $H --set health.alert.threshold=0
           refuse --set showback.url=http://x $H --set 'health.clickhouse.table=a;b'
           refuse --set showback.url=http://x $H --set health.clickhouse.password=x
+          # Host meter and index writer: off by default; read-only meter; the writer alone writes the index.
+          absent "$out" 'host-meter'
+          hm="--set showback.url=http://x $H --set hostMeter.enabled=true"
+          out3=$(helm template t $c $hm --set hostMeter.indexWriter.enabled=true)
+          echo "$out3" | grep -q 'command: \["/bin/host-meter", "meter"\]'
+          echo "$out3" | grep -q 'command: \["/bin/host-meter", "index-writer"\]'
+          absent "$(helm template t $c $hm)" 'index-writer'
+          [ "$(echo "$out3" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # only the writer, only configmaps
+          refuse $hm --set 'hostMeter.metrics={bogus}'
+          refuse $hm --set-json 'hostMeter.indexWriter.adapterBlueprints=["x"]'   # removed: the record will carry the mode
+          # the collector's Service selects the collector only, never the meter or the writer
+          echo "$out3" | grep -A25 '^kind: Service$' | grep -q 'app.kubernetes.io/component: collector'
+          [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: collector$')" -ge 3 ]   # Service selector, Deployment selector and pod template
+          [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: host-meter$')" -ge 2 ] && [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: index-writer$')" -ge 2 ]
+          # the kubelet is read directly (nodes/stats); nodes/proxy would reach its exec
+          echo "$out3" | grep -B2 -A6 'nodes/stats' | grep -q 'verbs: \[get\]'
+          absent "$out3" 'nodes/proxy'
+          refuse $hm --set hostMeter.bogus=1
 
   # The collector's own client with a projected ServiceAccount token against showback's real
   # TokenReview authorization (showback 0.3.0, the first release that enforces it).

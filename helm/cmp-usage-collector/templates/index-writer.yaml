@@ -1,0 +1,196 @@
+{{- /*
+The blueprint image index writer (docs/host-meter.md): the only identity that writes the index
+ConfigMaps (blueprint-images-<name>) in hostMeter.index.namespace. An admission policy, shipped
+separately, pins writes to this ServiceAccount.
+
+A Deployment that polls, not a CronJob: sandbox run namespaces (bp-sbx-<runId>) are deleted when
+the run ends, so a periodic job can miss the pods whose imageIDs it exists to record.
+
+Reads: Namespaces, Pods (sandbox runs), CompositionDefinitions (status.chartImages) and the one
+blueprint rollout ConfigMap by name (<name>.tested-digest).
+Writes: ConfigMaps in the index namespace only (no resourceNames: the names are per blueprint and
+not known up front, and RBAC cannot restrict create by name, so the admission guard narrows it to
+blueprint-images-*); no delete, no Secret. The username is fixed:
+system:serviceaccount:<release namespace>:hostMeter.indexWriter.serviceAccount.name.
+*/ -}}
+{{- if and .Values.hostMeter.enabled .Values.hostMeter.indexWriter.enabled }}
+{{- $fn := include "cmp-usage-collector.fullname" . }}
+{{- $hm := .Values.hostMeter }}
+{{- $w := $hm.indexWriter }}
+{{- $sa := $w.serviceAccount.name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-index-writer
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, pods]
+    verbs: [get, list]
+  {{- if $w.compositionDefinitions }}
+  - apiGroups: [core.krateo.io]
+    resources: [compositiondefinitions]
+    verbs: [get, list]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fn }}-index-writer
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fn }}-index-writer
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-index-writer
+  namespace: {{ $hm.index.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-index-writer
+  namespace: {{ $hm.index.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-index-writer
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-index-writer-rollout
+  namespace: {{ $hm.rollout.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $hm.rollout.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-index-writer-rollout
+  namespace: {{ $hm.rollout.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-index-writer-rollout
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-index-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: index-writer
+  template:
+    metadata:
+      labels:
+        {{- include "cmp-usage-collector.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: index-writer
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $sa }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: index-writer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/host-meter", "index-writer"]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
+              value: {{ $hm.index.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_INTERVAL
+              value: {{ $w.interval | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAMESPACE
+              value: {{ $hm.rollout.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAME
+              value: {{ $hm.rollout.name | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_DEFINITIONS
+              value: {{ $w.compositionDefinitions | quote }}
+            - name: CMP_USAGE_COLLECTOR_DEBUG
+              value: {{ .Values.controller.debug | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+{{- end }}

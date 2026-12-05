@@ -19,6 +19,7 @@ service contract's health rows to ClickHouse.
 | [design.md](design.md) | The design with evidence: discovery, credential, network path, idempotency, failure modes, open decisions |
 | [usage.md](usage.md) | Prerequisites, install, what to change around it, how to watch it |
 | [configuration.md](configuration.md) | Every chart value and the environment it maps to |
+| [host-meter.md](host-meter.md) | The host meter and the blueprint image index: attribution by image digest, the index ConfigMap shape, the index writer |
 | [api.md](api.md) | What it reads, what it writes (UsageRecord), `/metrics`, `/status` |
 | [examples.md](examples.md) | The runnable examples |
 | [release.md](release.md) | How a tag ships the image and the chart |
@@ -28,4 +29,5 @@ Repository layout: `main.go` (manager wiring), `internal/discovery` (tenants, ch
 mapping), `internal/child` (the child kubeconfig and openrc), `internal/openstack` (the
 measurements), `internal/showback` (UsageRecord, recordId, client), `internal/health` (the
 emitter's health semantics, the prober, the ClickHouse writer), `internal/collector` (the window
-loop, the health loop, metrics, status), `helm/cmp-usage-collector`, `hack/kind` (the kind proof).
+loop, the health loop, metrics, status), `cmd/host-meter` (the host meter and the index writer), `internal/hostmeter`, `internal/blueprintindex`,
+`internal/indexwriter`, `helm/cmp-usage-collector`, `hack/kind` (the kind proofs).

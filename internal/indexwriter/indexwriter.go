@@ -1,0 +1,335 @@
+// Package indexwriter builds the parent-side blueprint image index (package blueprintindex).
+//
+// An entry is admitted only for a blueprint record's approved.digest, from two sources:
+//
+//  1. the CompositionDefinition's status.chartImages for exactly that chart digest (the images
+//     the chart renders with its defaults), behind the ChartImagesSource interface;
+//  2. the imageIDs the host kubelet reported for pods in the blueprint's sandbox run
+//     namespaces (bp-sbx-<runId>, annotated krateo.io/blueprint, labelled
+//     krateo.io/sandbox-run-id): the ground truth of what actually ran.
+//
+// The index is append-only. Writes are restricted to this component's identity by a separate
+// admission policy; this package only ever adds digests.
+package indexwriter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
+)
+
+// Sandbox run namespaces.
+const (
+	SandboxNamespacePrefix = "bp-sbx-"
+	SandboxRunLabel        = "krateo.io/sandbox-run-id"
+	SandboxBlueprintAnnot  = "krateo.io/blueprint"
+
+	// MaxEntryBytes caps one ConfigMap (the API limit is 1 MiB): an entry that would exceed it
+	// is refused, not truncated.
+	MaxEntryBytes = 900 * 1024
+)
+
+// ImageRef is one image of a rendered chart. Digest is empty when the ref is tag-only.
+type ImageRef struct {
+	Ref    string
+	Digest string
+}
+
+// ChartImages is the shape core-provider publishes in a CompositionDefinition's
+// status.chartImages: the images of the chart at ChartDigest rendered with its defaults
+// (containers and initContainers), sorted and deduplicated by ref.
+type ChartImages struct {
+	ChartDigest  string
+	RenderedWith string
+	Images       []ImageRef
+}
+
+// ChartImagesSource yields, per blueprint name, the published chart images (one per
+// CompositionDefinition that carries them).
+type ChartImagesSource interface {
+	ChartImages(ctx context.Context) (map[string][]ChartImages, error)
+}
+
+// Metrics counts what the writer admitted and refused.
+type Metrics struct {
+	admitted *prometheus.CounterVec
+	refused  *prometheus.CounterVec
+}
+
+// NewMetrics registers the counters on reg (nil registers nothing).
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		admitted: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_digests_admitted_total", Help: "Image digests appended to the index."}, []string{"source"}),
+		refused:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_refused_total", Help: "Observations not admitted."}, []string{"reason"}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.admitted, m.refused)
+	}
+	return m
+}
+
+// Writer is one reconciliation of the index.
+type Writer struct {
+	Client client.Client
+	Charts ChartImagesSource
+	// Namespace holds the records and the index (default blueprintindex.Namespace).
+	Namespace string
+	// RolloutNamespace and RolloutName locate the blueprint rollout ConfigMap, whose
+	// <name>.tested-digest says which chart digest the sandbox test ran against.
+	RolloutNamespace, RolloutName string
+	Log                           logr.Logger
+	Metrics                       *Metrics
+}
+
+type record struct {
+	approved, tested string
+	// metering is the record's approved.metering (adapter | host; absent is host). Never the
+	// pending submission's chart.metering: only what was approved is indexed.
+	metering string
+}
+
+func (w *Writer) ns() string {
+	if w.Namespace != "" {
+		return w.Namespace
+	}
+	return blueprintindex.Namespace
+}
+
+// admission is what one pass may add to one blueprint: image digests, by source.
+type admission struct {
+	chart   map[string]struct{}
+	sandbox map[string]struct{}
+}
+
+// Reconcile runs one pass: read the records, gather what is admissible, append it.
+func (w *Writer) Reconcile(ctx context.Context) error {
+	records, err := w.records(ctx)
+	if err != nil {
+		return err
+	}
+	if err := w.addTested(ctx, records); err != nil {
+		return err
+	}
+	adm := map[string]*admission{}
+	get := func(bp string) *admission {
+		if adm[bp] == nil {
+			adm[bp] = &admission{chart: map[string]struct{}{}, sandbox: map[string]struct{}{}}
+		}
+		return adm[bp]
+	}
+
+	var errs []error
+	if w.Charts != nil {
+		charts, err := w.Charts.ChartImages(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("chart images: %w", err))
+		}
+		for bp, cis := range charts {
+			for _, ci := range cis {
+				rec, ok := records[bp]
+				switch {
+				case !ok || rec.approved == "":
+					w.Metrics.refused.WithLabelValues("no_approved_record").Inc()
+				case ci.ChartDigest != rec.approved:
+					// Not the approved chart: never indexed.
+					w.Metrics.refused.WithLabelValues("chart_digest_not_approved").Inc()
+				default:
+					for _, im := range ci.Images {
+						d := im.Digest
+						if d == "" {
+							d, _ = blueprintindex.ParseImageID(im.Ref)
+						}
+						if !blueprintindex.ValidDigest(d) {
+							// A tag proves nothing: it is mutable and resolving it needs the registry.
+							w.Metrics.refused.WithLabelValues("tag_only_image").Inc()
+							continue
+						}
+						get(bp).chart[d] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if err := w.observeSandboxes(ctx, records, get); err != nil {
+		errs = append(errs, fmt.Errorf("sandboxes: %w", err))
+	}
+
+	names := make([]string, 0, len(adm))
+	for bp := range adm {
+		names = append(names, bp)
+	}
+	sort.Strings(names)
+	for _, bp := range names {
+		if err := w.apply(ctx, bp, records[bp], adm[bp]); err != nil {
+			errs = append(errs, fmt.Errorf("blueprint %s: %w", bp, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (w *Writer) records(ctx context.Context) (map[string]record, error) {
+	var l corev1.ConfigMapList
+	if err := w.Client.List(ctx, &l, client.InNamespace(w.ns())); err != nil {
+		return nil, fmt.Errorf("list records: %w", err)
+	}
+	out := map[string]record{}
+	for _, cm := range l.Items {
+		name, ok := strings.CutPrefix(cm.Name, blueprintindex.RecordPrefix)
+		if !ok {
+			continue
+		}
+		rec := record{
+			approved: strings.TrimSpace(cm.Data[blueprintindex.KeyApproved]),
+		}
+		if !blueprintindex.ValidDigest(rec.approved) {
+			rec.approved = ""
+		}
+		switch m := strings.TrimSpace(cm.Data[blueprintindex.KeyApprovedMetering]); m {
+		case "", blueprintindex.ModeHost:
+			rec.metering = blueprintindex.ModeHost
+		case blueprintindex.ModeAdapter:
+			rec.metering = m
+		default:
+			rec.approved = "" // a value the guard would refuse: write nothing
+		}
+		out[name] = rec
+	}
+	return out, nil
+}
+
+func (w *Writer) observeSandboxes(ctx context.Context, records map[string]record, get func(string) *admission) error {
+	var nss corev1.NamespaceList
+	if err := w.Client.List(ctx, &nss, client.HasLabels{SandboxRunLabel}); err != nil {
+		return err
+	}
+	for _, ns := range nss.Items {
+		if !strings.HasPrefix(ns.Name, SandboxNamespacePrefix) {
+			continue
+		}
+		bp := ns.Annotations[SandboxBlueprintAnnot]
+		rec, ok := records[bp]
+		switch {
+		case bp == "" || !ok || rec.approved == "":
+			w.Metrics.refused.WithLabelValues("sandbox_no_approved_record").Inc()
+			continue
+		case rec.tested != "" && rec.tested != rec.approved:
+			// The sandbox test ran against another chart than the approved one.
+			w.Metrics.refused.WithLabelValues("sandbox_tested_not_approved").Inc()
+			continue
+		}
+		var pods corev1.PodList
+		if err := w.Client.List(ctx, &pods, client.InNamespace(ns.Name)); err != nil {
+			return fmt.Errorf("namespace %s: %w", ns.Name, err)
+		}
+		for _, p := range pods.Items {
+			statuses := append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...)
+			for _, cs := range statuses {
+				if d, ok := blueprintindex.ParseImageID(cs.ImageID); ok {
+					get(bp).sandbox[d] = struct{}{}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// apply appends the admission to the blueprint's ConfigMap (create or update). It reads, merges
+// and writes with the resourceVersion it read, so a concurrent writer is a conflict, not a lost
+// update; it verifies the append-only invariant before writing.
+func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission) error {
+	if rec.approved == "" {
+		return nil
+	}
+	name := blueprintindex.CMPrefix + bp
+	cm := &corev1.ConfigMap{}
+	exists := true
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.ns(), Name: name}, cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		exists = false
+		cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.ns()}}
+	}
+	cur, err := blueprintindex.Decode(cm)
+	if err != nil {
+		return err
+	}
+	cur.Name = bp
+	next := blueprintindex.NewBlueprint(bp)
+	next.Mode = cur.Mode
+	for cd, set := range cur.Charts {
+		next.Merge(cd, keys(set))
+	}
+	added := map[string]int{}
+	added["chart"] = next.Merge(rec.approved, keys(a.chart))
+	added["sandbox"] = next.Merge(rec.approved, keys(a.sandbox))
+	mode := rec.metering
+	modeChanged := next.Mode != mode
+	next.Mode = mode
+
+	if !next.Contains(cur) {
+		return errors.New("append-only invariant violated; refusing to write")
+	}
+	if added["chart"]+added["sandbox"] == 0 && !modeChanged && exists {
+		return nil
+	}
+	if next.Size() > MaxEntryBytes {
+		w.Metrics.refused.WithLabelValues("entry_over_size_cap").Inc()
+		return fmt.Errorf("index entry would be %d bytes, over the %d cap; refused", next.Size(), MaxEntryBytes)
+	}
+	next.Encode(cm)
+	if exists {
+		err = w.Client.Update(ctx, cm)
+	} else {
+		err = w.Client.Create(ctx, cm)
+	}
+	if err != nil {
+		return err
+	}
+	for src, n := range added {
+		w.Metrics.admitted.WithLabelValues(src).Add(float64(n))
+	}
+	w.Log.Info("index appended", "blueprint", bp, "chartDigest", rec.approved, "fromChart", added["chart"], "fromSandbox", added["sandbox"], "mode", mode)
+	return nil
+}
+
+func keys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// addTested fills record.tested from the rollout ConfigMap's <name>.tested-digest, which only
+// the platform writes. A missing ConfigMap or key leaves it empty: the sandbox runs before its
+// result is written, so an absent value must not block the observation.
+func (w *Writer) addTested(ctx context.Context, records map[string]record) error {
+	if w.RolloutName == "" {
+		return nil
+	}
+	var cm corev1.ConfigMap
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.RolloutNamespace, Name: w.RolloutName}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("rollout record: %w", err)
+	}
+	for name, rec := range records {
+		rec.tested = strings.TrimSpace(cm.Data[name+".tested-digest"])
+		records[name] = rec
+	}
+	return nil
+}

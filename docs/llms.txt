@@ -5,6 +5,7 @@ docs/overview.md: how it works: parent-only discovery, the window loop, the URL 
 docs/design.md: the design with file:line evidence: discovery, the reader credential and its call matrix, RBAC, network path, recordId/idempotency, failure modes, integrity cross-check, health (the emitter's semantics, expected components, ClickHouse user, failure), open decisions
 docs/usage.md: prerequisites, install in krateo-system, the assembly-repository changes around it, watching gaps
 docs/configuration.md: every chart value and environment variable
+docs/host-meter.md: the host meter (attribution by image digest, quantities, window, ids), the blueprint image index ConfigMap shape and append-only rule, the index writer
 docs/api.md: what it reads, the UsageRecord it writes, /metrics and /status
 docs/examples.md: index of the runnable examples
 docs/release.md: how a bare-semver tag ships the image and the chart
@@ -12,6 +13,10 @@ docs/log.md: history and decisions
 examples/platform/README.md: install for a CMP parent and read /status
 examples/platform/values.yaml: the values for a CMP parent
 # Source:
+cmd/host-meter/main.go: the host-meter binary: meter and index-writer subcommands
+internal/hostmeter: the meter loop, the join, the quantities
+internal/blueprintindex: the index ConfigMap shape, digest parsing, the append-only merge
+internal/indexwriter: the index writer (chartImages source, sandbox observation, admission rules)
 README.md: the six-section overview
 main.go: manager wiring, flags/env, cache restrictions (no Secret cache)
 internal/discovery/discovery.go: tenant namespaces, children, installs, the URL Mapper

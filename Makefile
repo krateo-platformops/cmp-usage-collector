@@ -34,6 +34,10 @@ chart: ## lint and render the chart (version placeholder stamped in a copy)
 e2e-kind: ## the kind proof: real vcluster 0.36, showback 0.1.3, ClickHouse 26.8, fake OpenStack in the children
 	bash hack/kind/e2e-kind.sh
 
+.PHONY: e2e-host-meter
+e2e-host-meter: ## the kind proof of the host meter and the index writer (run inside ONE heavy.sh call)
+	bash hack/kind/e2e-host-meter.sh
+
 .PHONY: image
 image: ## build the container image (CI builds and pushes it on a semver tag; do not push by hand)
 	docker build --build-arg VERSION=$(VERSION) -t $(REPO):$(VERSION) .

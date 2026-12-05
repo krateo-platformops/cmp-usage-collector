@@ -89,6 +89,28 @@ Never grant on `default.*`: that includes `default.krateo_audit`.
 Logs are OTel-shaped JSON on stderr (provider-runtime `logging.NewOTelHandler`). The container
 runs as UID 65532 with a read-only root filesystem and no capabilities.
 
+## Host meter
+
+Off by default; see [host-meter.md](host-meter.md). `record.org` and `showback.url` are shared with
+the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
+
+| Value | Env | Default | Meaning |
+|---|---|---|---|
+| `hostMeter.enabled` | | `false` | Deploy the meter (own read-only ServiceAccount). |
+| `hostMeter.source` | `HOST_METER_SOURCE` | `host-meter` | `UsageRecord.source`. |
+| `hostMeter.interval` | `HOST_METER_INTERVAL` | `5m` | Window; must equal the price list's. |
+| `hostMeter.tick` | `HOST_METER_TICK` | `30s` | Sampling period inside a window. |
+| `hostMeter.grace` | `HOST_METER_GRACE` | `30s` | A window is written this long after it ends. |
+| `hostMeter.maxLate` | `HOST_METER_MAX_LATE` | `10m` | Retry limit of a window the host could not be read for, then a counted gap. |
+| `hostMeter.metrics` | `HOST_METER_METRICS` | all four | Emitted metrics: `compute.cpu`, `compute.memory`, `storage.pvc`, `blueprint.active`. |
+| `hostMeter.platformBlueprint` | `HOST_METER_PLATFORM_BLUEPRINT` | `platform` | Index entry whose digests are metered as `_platform`. |
+| `hostMeter.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
+| `hostMeter.rollout.namespace`, `.name` | `HOST_METER_ROLLOUT_NAMESPACE`, `_NAME` | `krateo-system`, `blueprint-rollout` | The blueprint rollout ConfigMap (read-only, by name): grants and `<name>.tested-digest`. |
+| `hostMeter.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Records and index namespace. |
+| `hostMeter.indexWriter.enabled` | | `false` | Deploy the index writer (own ServiceAccount, the only one with write on the index). |
+| `hostMeter.indexWriter.serviceAccount.name` | | `cmp-usage-collector-index-writer` | Fixed name (not release-derived); the writer's username is `system:serviceaccount:<release namespace>:<name>`. |
+| `hostMeter.indexWriter.interval` | `INDEX_WRITER_INTERVAL` | `15s` | Poll period. |
+| `hostMeter.indexWriter.compositionDefinitions` | `INDEX_WRITER_COMPOSITION_DEFINITIONS` | `true` | Read `status.chartImages`. |
 ## Authorizing the collector in showback
 
 showback refuses writes without a valid token (`401`) and from a caller that is not mapped to the

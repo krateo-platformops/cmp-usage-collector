@@ -1,0 +1,180 @@
+---
+type: Decision
+title: cmp-usage-collector — host meter and blueprint image index
+description: How the host meter measures tenant pods on the host cluster and attributes each container to a blueprint by the image digest the kubelet pulled, the parent-side blueprint image index it joins on (ConfigMap shape, append-only rule), the index writer that builds it, and what the design does and does not prove.
+resource: https://github.com/krateo-platformops/cmp-usage-collector
+tags: [host-meter, index, attribution, showback, blueprint, digest]
+timestamp: 2026-12-05T00:00:00Z
+---
+
+# Host meter and blueprint image index
+
+Prices in showback are keyed `(blueprint, metric)`, and one tenant child holds compositions of
+several blueprints. The collector's OpenStack path reports what a provider says; the host meter
+reports what the **host** measures, and decides the blueprint from a fact the tenant cannot write.
+It is `source=host-meter`, off by default (`hostMeter.enabled: false`), and never touches credits.
+
+## What is trusted
+
+| Fact | Where it comes from | Why it can be trusted |
+|---|---|---|
+| tenant | label `krateo.io/tenant-user` of the host namespace | tenants cannot change namespace labels; a pod in a namespace without it is out of scope |
+| blueprint | `status.containerStatuses[].imageID` (init containers too), looked up in the image index | written by the host kubelet; the tenant can only run an image, not relabel it |
+| entitlement | the platform's blueprint rollout ConfigMap (read-only) | written by the platform, never by a tenant |
+| quantity | pod and container timestamps times pod-spec requests; the kubelet's cumulative CPU counter and memory working set (`/stats/summary`); bound PVC capacity | host-measured |
+
+Nothing read from inside the child (labels, annotations, names, namespaces) decides a blueprint.
+Only the digest is used: tags and the `image` field are tenant-writable and mutable.
+
+## Attribution, per container
+
+For each started container of each pod in a tenant namespace:
+
+1. The pod has no `vcluster.loft.sh/managed-by` label (the syncer sets it on every pod it syncs and
+   overwrites a tenant label of that name): it is the child's host-side control plane, so
+   `blueprint=_platform`.
+2. The imageID's digest is looked up in the index, and only blueprints **granted to this tenant** count
+   (stage `all`, or stage `selected` with the tenant listed in `<blueprint>.tenants`; stage `platform`, an
+   unknown stage or no stage grant nothing). The platform entry and adapter-mode blueprints are not
+   filtered by grants.
+   - Not found, found only in blueprints the tenant does not hold, or no digest yet:
+     `blueprint=_unattributed` (billed at the compute rate, no blueprint fee, never dropped).
+   - Found in several blueprints' entries: the digest proves none of them, `_unattributed`.
+   - Found in the entry named by `hostMeter.platformBlueprint` (default `platform`): `_platform`
+     (the child's synced platform components).
+   - Found in one blueprint whose entry says `metering: adapter`: **skipped**, its provider-side
+     adapter is the bill and the meter must not bill it twice (`skipped_containers_total`).
+   - Found in one `host` blueprint: that blueprint.
+
+A pod mixing two blueprints' images is split, container by container. `_platform` is metered like
+any bucket; its price (0 by default) is the price list's concern, not the meter's.
+
+## Metrics, window, ids
+
+Window `[floor(now/5m)*5m, +5m)` UTC, closed `grace` after it ends. One record per
+`(tenant, namespace, blueprint, metric)` and window, `source=host-meter`.
+
+| metric | unit | quantity |
+|---|---|---|
+| `compute.cpu` | core | max(requested, used). Requested: sum of container CPU requests x seconds running in the window / window. Used: CPU seconds consumed inside the window / window seconds, an average core level, from deltas of the kubelet's cumulative `usageCoreNanoSeconds` counter |
+| `compute.memory` | GiB | max(requested, used); used is the mean of the sampled working set |
+| `storage.pvc` | GiB | mean bound capacity; the blueprint of the pods mounting the claim, `_unattributed` if none |
+| `blueprint.active` | instance | 1 per (tenant, blueprint) and window with at least one matched running container of the blueprint (real blueprints only, never `_unattributed` or `_platform`). A level held over the window, like every metric; the hourly fee is converted in the price list |
+
+**CPU counter.** Each tick reads every node's kubelet directly,
+`https://<node InternalIP>:10250/stats/summary`, with the meter's ServiceAccount token. The kubelet
+authorizes `/stats/*` as `nodes/stats get`, so that is the whole grant (plus `nodes get, list`).
+**`nodes/proxy` is deliberately not granted**: a GET on it reaches the kubelet's full API, including
+exec over a WebSocket upgrade, which is node-level code execution. The kubelet's serving certificate
+is verified against the cluster CA (the pod's `ca.crt`); there is no insecure mode. A cluster whose
+kubelets serve a self-signed certificate (kubeadm's default, and kind's) must enable
+`serverTLSBootstrap` so the kubelet's certificate is issued by the cluster CA; GKE kubelets already
+are. If the certificate does not verify, the meter reads no CPU for that node (counted, logged) and
+bills requests only. Where NetworkPolicies are enforced, allow the meter's egress to node IPs on
+10250 (the chart ships no NetworkPolicy). Then it adds, per container, the counter's delta since the previous reading to the
+windows that interval covers (split in proportion to time). A container first seen mid-life is
+baselined at its counter value; one whose `startTime` is inside a still-open window counts from 0
+(so a meter restart recovers what it can); a new start time or a counter that went down is a new
+instance, counted from 0. A missed tick loses nothing, because the next delta covers the gap.
+Memory and PVC capacity are sampled gauges averaged over the window's ticks.
+
+Requests of a pod deleted before its window closes are billed up to the last time it was seen
+(the meter keeps a snapshot per pod). `resourceId` is `<namespace>/<blueprint>` (storage:
+`<namespace>/<blueprint>/<storage class>`). `recordId` is showback's `deterministicID`, the
+function the collector already uses (`showback.RecordID`), so re-sending a window is a no-op.
+Tags carry `index_version` (the index content the attribution used), `namespace`, and `basis`
+(`requests` or `usage`, which side of the maximum won).
+
+Failure rules: an unreadable host writes nothing for the window (retried for `maxLate`, then a
+counted gap); a kubelet stats outage bills on requests only for that tick, and loses no CPU (the counter's next delta covers the gap); an index that does not decode
+fails the sample rather than attributing from a partial index. No window is backfilled when the
+meter starts, and a closed window is never re-attributed.
+
+## The image index
+
+One ConfigMap per blueprint, in the namespace that holds the blueprint records:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: krateo-blueprint-records
+  name: blueprint-images-<blueprint>
+  labels:
+    krateo.io/blueprint-images: "true"
+    krateo.io/blueprint: <blueprint>
+data:
+  metering: host                       # host | adapter (absent = host)
+  sha256-<64 hex of the chart digest>: sha256:<image digest>,sha256:<image digest>   # sorted, comma-separated, no spaces
+```
+
+- The key is the approved chart digest with `:` replaced by `-` (a colon is not a valid key
+  character); the only other key is `metering`; no binaryData. Each chart key holds the image digests of that chart; older approved versions keep their
+  key because tenants keep running them.
+- **Append-only.** A key is never removed and its digests are never removed; the writer verifies
+  this before every write. An entry is refused above 900 KiB.
+- An entry exists only for a blueprint that has a record
+  `krateo-blueprint-records/blueprint-record-<name>`, and only under that record's
+  `approved.digest`.
+- `metering` is the record's `approved.metering` (`adapter` | `host`; absent is `host`), copied
+  verbatim. The writer never reads `chart.metering`, which can belong to a pending, unapproved
+  submission. The guard requires the index's `metering` to equal the record's `approved.metering`.
+  A value outside `adapter|host` writes nothing. There is no configuration list. The meter skips
+  an entry whose mode is `adapter`.
+- Who may write the ConfigMaps is enforced by an admission policy shipped separately; the writer's
+  ServiceAccount is the one identity it admits.
+
+## The index writer
+
+`host-meter index-writer` (the same image and binary as the meter, its own Deployment and
+ServiceAccount, `hostMeter.indexWriter.enabled`, off by default). It is a polling Deployment, not
+a CronJob: sandbox run namespaces are deleted when the run ends, so a periodic job can miss the
+pods whose imageIDs it exists to record; polling every 15 s keeps the window small and needs no
+leader election, since each pass is a read-merge-write with the resourceVersion it read.
+
+Sources, both admitted only for the record's `approved.digest`:
+
+1. **`status.chartImages`** of a CompositionDefinition: `{chartDigest, renderedWith: defaults,
+   images: [{ref, digest?}]}`. Admitted when `chartDigest` equals the approved digest and
+   `renderedWith` is `defaults`. An image with no digest (a bare tag) is not indexed: resolving a
+   tag needs the registry, and a tag is mutable. The writer reads it through the
+   `ChartImagesSource` interface (`internal/indexwriter`); the CompositionDefinition field is
+   being added to core-provider, and the blueprint is the definition's `krateo.io/blueprint`
+   label, else its name.
+2. **Sandbox runs**: namespaces `bp-sbx-<runId>` labelled `krateo.io/sandbox-run-id` and annotated
+   `krateo.io/blueprint`. The imageIDs the kubelet reported for their pods (init containers
+   included) are the ground truth of what actually ran. The test digest lives in the blueprint
+   rollout ConfigMap (`<name>.tested-digest`, written by the platform only): if it is present and
+   differs from `approved.digest`, the observation is refused; if absent (the sandbox runs before its
+   result is written) it is admitted. A sandbox namespace carries no chart digest of its own, so a run of
+   a newer, unapproved chart while an older one is approved would be indexed under the approved digest:
+   the namespace should carry the chart digest it ran (open point).
+
+## Showback authorization
+
+The meter posts with its own projected ServiceAccount token (audience `showback`, the collector's
+mechanism). Showback's values must list the meter's ServiceAccount with the source it posts
+(`hostMeter.source`, default `host-meter`); the default name derives from the release:
+
+```yaml
+# showback values
+auth:
+  writers:
+    - user: system:serviceaccount:<release-namespace>:<release>-cmp-usage-collector-host-meter
+      sources: [host-meter]
+```
+
+## What this does not prove
+
+A digest proves which bytes ran, not what they did. A tenant can run a granted blueprint's image
+with a different command, so the carrier blueprint's price applies to that work. The price list
+removes the exposure by pricing `compute.cpu`, `compute.memory` and `storage.pvc` identically for
+every blueprint and putting each blueprint's premium on `blueprint.active`. Attribution is
+per blueprint, not per composition: composition identity on a host pod is written by the child.
+
+## Run it
+
+The chart values are in [configuration.md](configuration.md#host-meter); the kind proof is
+`make e2e-host-meter` (`hack/kind/e2e-host-meter.sh`): host namespaces simulated with labels and
+pods running known images, the real index writer building the index from a sandbox namespace, the
+meter posting to a fake showback, the posted records asserted.
