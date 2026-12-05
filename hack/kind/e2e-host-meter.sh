@@ -54,7 +54,8 @@ k get nodes >/dev/null 2>&1 && pass "kind cluster $CLUSTER up" || { fail "cluste
   && pass "host-meter and fake-showback built" || { fail "go build"; exit 1; }
 helm --kubeconfig "$KCFG" install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ \
   --version $METRICS_SERVER_VERSION -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 5m >/dev/null 2>&1 \
-  && pass "metrics-server up" || fail "metrics-server"
+  && k wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=180s >/dev/null 2>&1 \
+  && pass "metrics-server up, metrics.k8s.io served" || fail "metrics-server"
 
 step "2. the chart's RBAC, applied as rendered, and the identities the binaries run as"
 CHART="$WORK/chart"; rm -rf "$CHART"; mkdir -p "$CHART"; cp -r "$ROOT/helm/cmp-usage-collector" "$CHART/"
