@@ -109,3 +109,14 @@ jobs:
           refuse --set showback.url=http://x $H --set health.alert.threshold=0
           refuse --set showback.url=http://x $H --set 'health.clickhouse.table=a;b'
           refuse --set showback.url=http://x $H --set health.clickhouse.password=x
+          # Host meter and index writer: off by default; read-only meter; the writer alone writes the index.
+          absent "$out" 'host-meter'
+          hm="--set showback.url=http://x $H --set hostMeter.enabled=true"
+          out3=$(helm template t $c $hm --set hostMeter.indexWriter.enabled=true)
+          echo "$out3" | grep -q 'command: \["/bin/host-meter", "meter"\]'
+          echo "$out3" | grep -q 'command: \["/bin/host-meter", "index-writer"\]'
+          absent "$(helm template t $c $hm)" 'index-writer'
+          [ "$(echo "$out3" | grep -c 'verbs: \[get, list, create, update\]')" = 1 ]   # only the writer, only configmaps
+          refuse $hm --set 'hostMeter.metrics={bogus}'
+          refuse $hm --set hostMeter.indexWriter.defaultMetering=none
+          refuse $hm --set hostMeter.bogus=1

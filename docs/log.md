@@ -9,6 +9,15 @@ timestamp: 2026-11-14T00:00:00Z
 
 # Log
 
+## 2026-12-05 — host meter and blueprint image index writer
+
+A second Deployment (`host-meter meter`, off by default) measures tenant pods on the host and
+attributes each container to a blueprint by the image digest the kubelet pulled, joined on a
+parent-side index of approved chart images; a third (`host-meter index-writer`, off by default)
+builds that index, append-only, from a CompositionDefinition's `status.chartImages` and from
+sandbox run namespaces, for the record's `approved.digest` only. Rows are `source=host-meter`;
+blueprints whose index entry says `metering: adapter` are skipped. See [host-meter.md](host-meter.md).
+
 ## 2026-12-05 — `service` becomes `blueprint` (breaking)
 
 The value the collector stamps on usage and health rows was always the blueprint's name

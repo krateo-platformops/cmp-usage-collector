@@ -234,3 +234,53 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+# The host meter and the blueprint image index writer (docs/host-meter.md): a second and a third
+# Deployment of this chart, each with its own ServiceAccount. Off by default.
+hostMeter:
+  enabled: false
+  # UsageRecord.source of the meter's rows. UsageRecord.org is record.org.
+  source: host-meter
+  # The usage window: must equal the price list's window (same rule as collection.interval).
+  interval: 5m
+  # Sampling period of metrics.k8s.io, pods and PVCs inside a window.
+  tick: 30s
+  # A window is closed (written) this long after it ends, so the last kubelet status is in.
+  grace: 30s
+  # A window the host could not be read for is retried this long, then counted as a gap.
+  maxLate: 10m
+  # The emitted metrics. Emit only metrics that have a price row: an unpriced metric lands in
+  # showback_unrated by design.
+  metrics: [compute.cpu, compute.memory, storage.pvc, blueprint.active]
+  # The index entry (blueprint-images-<name>) whose digests are the child's platform components:
+  # metered as blueprint=_platform.
+  platformBlueprint: platform
+  # Compute and log, post nothing.
+  dryRun: false
+  index:
+    # Where the blueprint records and the image index live.
+    namespace: krateo-blueprint-records
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+  # The only identity that may write the index (an admission policy, shipped separately, pins
+  # writes to this ServiceAccount). Off until that policy is in place.
+  indexWriter:
+    enabled: false
+    # Sandbox run namespaces are short-lived, so they are polled, not swept hourly.
+    interval: 15s
+    # Metering mode of a blueprint whose record names none: host | adapter.
+    defaultMetering: host
+    # Read status.chartImages of the CompositionDefinitions.
+    compositionDefinitions: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi

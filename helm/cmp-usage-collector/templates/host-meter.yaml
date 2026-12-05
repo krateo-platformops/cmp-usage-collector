@@ -1,0 +1,183 @@
+{{- /*
+The host meter (docs/host-meter.md): a second Deployment with its own read-only ServiceAccount.
+Same app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already
+admits it; app.kubernetes.io/component tells the pods apart.
+
+Reads: tenant Namespaces, Pods, PersistentVolumeClaims, metrics.k8s.io pods (cluster-wide, read
+only) and the index ConfigMaps in hostMeter.index.namespace. No Secret, no write anywhere.
+*/ -}}
+{{- if .Values.hostMeter.enabled }}
+{{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
+{{- $fn := include "cmp-usage-collector.fullname" . }}
+{{- $hm := .Values.hostMeter }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fn }}-host-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-host-meter
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, pods, persistentvolumeclaims]
+    verbs: [get, list]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fn }}-host-meter
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fn }}-host-meter
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-host-meter
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-host-meter-index
+  namespace: {{ $hm.index.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-host-meter-index
+  namespace: {{ $hm.index.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-host-meter-index
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-host-meter
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-host-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+spec:
+  # One replica: the window ids are deterministic, so a replay is harmless, but two meters would
+  # sample the same pods twice for nothing.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: host-meter
+  template:
+    metadata:
+      labels:
+        {{- include "cmp-usage-collector.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: host-meter
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $fn }}-host-meter
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: host-meter
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/host-meter", "meter"]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: CMP_USAGE_COLLECTOR_SHOWBACK_URL
+              value: {{ $url | quote }}
+            - name: CMP_USAGE_COLLECTOR_ORG
+              value: {{ .Values.record.org | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_SOURCE
+              value: {{ $hm.source | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INTERVAL
+              value: {{ $hm.interval | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_TICK
+              value: {{ $hm.tick | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_GRACE
+              value: {{ $hm.grace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_MAX_LATE
+              value: {{ $hm.maxLate | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_METRICS
+              value: {{ join "," $hm.metrics | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_BLUEPRINT
+              value: {{ $hm.platformBlueprint | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_DRY_RUN
+              value: {{ $hm.dryRun | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
+              value: {{ $hm.index.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
+              value: {{ .Values.collection.httpTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_DEBUG
+              value: {{ .Values.controller.debug | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          resources:
+            {{- toYaml $hm.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -21,8 +21,10 @@ RUN go mod download
 
 COPY main.go main.go
 COPY internal/ internal/
+COPY cmd/ cmd/
 
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.build=${VERSION}" -o /bin/manager main.go
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.build=${VERSION}" -o /bin/manager main.go && \
+  CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.build=${VERSION}" -o /bin/host-meter ./cmd/host-meter
 
 # Deployment environment
 # ----------------------
@@ -30,6 +32,7 @@ FROM gcr.io/distroless/static:nonroot
 
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /bin/manager /bin/manager
+COPY --from=builder /bin/host-meter /bin/host-meter
 
 EXPOSE 8080 8081
 

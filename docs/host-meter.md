@@ -1,0 +1,138 @@
+---
+type: Decision
+title: cmp-usage-collector — host meter and blueprint image index
+description: How the host meter measures tenant pods on the host cluster and attributes each container to a blueprint by the image digest the kubelet pulled, the parent-side blueprint image index it joins on (ConfigMap shape, append-only rule), the index writer that builds it, and what the design does and does not prove.
+resource: https://github.com/krateo-platformops/cmp-usage-collector
+tags: [host-meter, index, attribution, showback, blueprint, digest]
+timestamp: 2026-12-05T00:00:00Z
+---
+
+# Host meter and blueprint image index
+
+Prices in showback are keyed `(blueprint, metric)`, and one tenant child holds compositions of
+several blueprints. The collector's OpenStack path reports what a provider says; the host meter
+reports what the **host** measures, and decides the blueprint from a fact the tenant cannot write.
+It is `source=host-meter`, off by default (`hostMeter.enabled: false`), and never touches credits.
+
+## What is trusted
+
+| Fact | Where it comes from | Why it can be trusted |
+|---|---|---|
+| tenant | label `krateo.io/tenant-user` of the host namespace | tenants cannot change namespace labels; a pod in a namespace without it is out of scope |
+| blueprint | `status.containerStatuses[].imageID` (init containers too), looked up in the image index | written by the host kubelet; the tenant can only run an image, not relabel it |
+| quantity | pod and container timestamps times pod-spec requests; metrics.k8s.io usage; bound PVC capacity | host-measured |
+
+Nothing read from inside the child (labels, annotations, names, namespaces) decides a blueprint.
+Only the digest is used: tags and the `image` field are tenant-writable and mutable.
+
+## Attribution, per container
+
+For each started container of each pod in a tenant namespace:
+
+1. The pod has no `vcluster.loft.sh/managed-by` label (the syncer sets it on every pod it syncs and
+   overwrites a tenant label of that name): it is the child's host-side control plane, so
+   `blueprint=_platform`.
+2. The imageID's digest is looked up in the index.
+   - Not found, or no digest yet: `blueprint=_unattributed` (billed, never dropped).
+   - Found in several blueprints' entries: the digest proves none of them, `_unattributed`.
+   - Found in the entry named by `hostMeter.platformBlueprint` (default `platform`): `_platform`
+     (the child's synced platform components).
+   - Found in one blueprint whose entry says `metering: adapter`: **skipped**, its provider-side
+     adapter is the bill and the meter must not bill it twice (`skipped_containers_total`).
+   - Found in one `host` blueprint: that blueprint.
+
+A pod mixing two blueprints' images is split, container by container. `_platform` is metered like
+any bucket; its price (0 by default) is the price list's concern, not the meter's.
+
+## Metrics, window, ids
+
+Window `[floor(now/5m)*5m, +5m)` UTC, closed `grace` after it ends. One record per
+`(tenant, namespace, blueprint, metric)` and window, `source=host-meter`.
+
+| metric | unit | quantity |
+|---|---|---|
+| `compute.cpu` | core | max(sum of requests x seconds running in the window / window, mean of the metrics.k8s.io samples) |
+| `compute.memory` | GiB | the same rule |
+| `storage.pvc` | GiB | mean bound capacity; the blueprint of the pods mounting the claim, `_unattributed` if none |
+| `blueprint.active` | instance-hour | hours in the window with at least one matched running container of the blueprint (real blueprints only, never `_unattributed` or `_platform`) |
+
+Requests of a pod deleted before its window closes are billed up to the last time it was seen
+(the meter keeps a snapshot per pod). `resourceId` is `<namespace>/<blueprint>` (storage:
+`<namespace>/<blueprint>/<storage class>`). `recordId` is showback's `deterministicID`, the
+function the collector already uses (`showback.RecordID`), so re-sending a window is a no-op.
+Tags carry `index_version` (the index content the attribution used), `namespace`, and `basis`
+(`requests` or `usage`, which side of the maximum won).
+
+Failure rules: an unreadable host writes nothing for the window (retried for `maxLate`, then a
+counted gap); a metrics.k8s.io outage bills on requests only; an index that does not decode
+fails the sample rather than attributing from a partial index. No window is backfilled when the
+meter starts, and a closed window is never re-attributed.
+
+## The image index
+
+One ConfigMap per blueprint, in the namespace that holds the blueprint records:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: krateo-blueprint-records
+  name: blueprint-images-<blueprint>
+  labels:
+    krateo.io/blueprint-images: "true"
+    krateo.io/blueprint: <blueprint>
+data:
+  metering: host                       # host | adapter (absent = host)
+  sha256-<hex of the chart digest>.images: |
+    sha256:<image digest>
+    sha256:<image digest>              # sorted, one per line
+```
+
+- The key is the approved chart digest with `:` replaced by `-` (a colon is not a valid key
+  character). Each key holds the image digests of that chart; older approved versions keep their
+  key because tenants keep running them.
+- **Append-only.** A key is never removed and its digests are never removed; the writer verifies
+  this before every write. An entry is refused above 900 KiB.
+- An entry exists only for a blueprint that has a record
+  `krateo-blueprint-records/blueprint-record-<name>`, and only under that record's
+  `approved.digest`.
+- `metering` follows the record's `metering` key when present, else the writer's default.
+- Who may write the ConfigMaps is enforced by an admission policy shipped separately; the writer's
+  ServiceAccount is the one identity it admits.
+
+## The index writer
+
+`host-meter index-writer` (the same image and binary as the meter, its own Deployment and
+ServiceAccount, `hostMeter.indexWriter.enabled`, off by default). It is a polling Deployment, not
+a CronJob: sandbox run namespaces are deleted when the run ends, so a periodic job can miss the
+pods whose imageIDs it exists to record; polling every 15 s keeps the window small and needs no
+leader election, since each pass is a read-merge-write with the resourceVersion it read.
+
+Sources, both admitted only for the record's `approved.digest`:
+
+1. **`status.chartImages`** of a CompositionDefinition: `{chartDigest, renderedWith: defaults,
+   images: [{ref, digest?}]}`. Admitted when `chartDigest` equals the approved digest and
+   `renderedWith` is `defaults`. An image with no digest (a bare tag) is not indexed: resolving a
+   tag needs the registry, and a tag is mutable. The writer reads it through the
+   `ChartImagesSource` interface (`internal/indexwriter`); the CompositionDefinition field is
+   being added to core-provider, and the blueprint is the definition's `krateo.io/blueprint`
+   label, else its name.
+2. **Sandbox runs**: namespaces `bp-sbx-<runId>` labelled `krateo.io/sandbox-run-id` and annotated
+   `krateo.io/blueprint`. The imageIDs the kubelet reported for their pods (init containers
+   included) are the ground truth of what actually ran. If the record carries a `tested.digest`
+   that differs from `approved.digest`, the observation is refused.
+
+## What this does not prove
+
+A digest proves which bytes ran, not what they did. A tenant can run a granted blueprint's image
+with a different command, so the carrier blueprint's price applies to that work. The price list
+removes the exposure by pricing `compute.cpu`, `compute.memory` and `storage.pvc` identically for
+every blueprint and putting each blueprint's premium on `blueprint.active`. Attribution is
+per blueprint, not per composition: composition identity on a host pod is written by the child.
+
+## Run it
+
+The chart values are in [configuration.md](configuration.md#host-meter); the kind proof is
+`make e2e-host-meter` (`hack/kind/e2e-host-meter.sh`): host namespaces simulated with labels and
+pods running known images, the real index writer building the index from a sandbox namespace, the
+meter posting to a fake showback, the posted records asserted.

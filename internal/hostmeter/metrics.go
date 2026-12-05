@@ -1,0 +1,35 @@
+package hostmeter
+
+import "github.com/prometheus/client_golang/prometheus"
+
+// Metrics are the meter's own counters. Every failure that writes nothing is counted here, so
+// a missing window is visible instead of silently absent.
+type Metrics struct {
+	windows    prometheus.Counter
+	records    prometheus.Counter
+	postFail   *prometheus.CounterVec
+	sampleFail *prometheus.CounterVec
+	gaps       prometheus.Counter
+	skippedC   *prometheus.CounterVec
+	fallbackC  *prometheus.CounterVec
+}
+
+// NewMetrics registers the counters on reg (nil registers nothing).
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		windows:    prometheus.NewCounter(prometheus.CounterOpts{Name: "host_meter_windows_written_total", Help: "Windows posted (or computed, in dry-run)."}),
+		records:    prometheus.NewCounter(prometheus.CounterOpts{Name: "host_meter_records_posted_total", Help: "Usage records posted."}),
+		postFail:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_post_failures_total", Help: "Failed posts to showback."}, []string{"kind"}),
+		sampleFail: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_sample_failures_total", Help: "Failed reads of the host cluster."}, []string{"what"}),
+		gaps:       prometheus.NewCounter(prometheus.CounterOpts{Name: "host_meter_window_gaps_total", Help: "Windows never written (host unreadable past the retry limit). Never zero-filled."}),
+		skippedC:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_skipped_containers_total", Help: "Container observations not metered here (adapter-metered blueprints)."}, []string{"reason"}),
+		fallbackC:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_unattributed_containers_total", Help: "Container observations billed as _unattributed."}, []string{"reason"}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC)
+	}
+	return m
+}
+
+func (m *Metrics) skipped(reason string)  { m.skippedC.WithLabelValues(reason).Inc() }
+func (m *Metrics) fallback(reason string) { m.fallbackC.WithLabelValues(reason).Inc() }
