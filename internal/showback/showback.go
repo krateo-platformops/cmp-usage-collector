@@ -2,7 +2,7 @@
 // (krateo-platformops/showback, POST /v1/usage).
 //
 // The record shape and the recordId rule are showback's, reproduced here byte for byte
-// (showback internal/store/types.go UsageRecord, deterministicID). The collector always sends
+// (showback internal/store/types.go UsageRecord, deterministicID, showback >= 0.4.0). The collector always sends
 // the recordId itself, so the id of a record does not depend on which showback version
 // computes the default, and a record re-collected for the same window replaces the first one
 // instead of adding to it.
@@ -40,12 +40,21 @@ type UsageRecord struct {
 	Source      string            `json:"source,omitempty"`
 }
 
-// RecordID is showback's deterministicID(org, tenant, blueprint, resourceId, metric,
-// windowStart): sha256 over the NUL-terminated parts, first 32 hex characters, with the window
-// start rendered as UTC RFC3339Nano (whole seconds render without a fraction).
-func RecordID(org, tenant, blueprint, resourceID, metric string, windowStart time.Time) string {
+// DefaultSource is the source showback stores a record with when it names none; the id is
+// derived from that effective source.
+const DefaultSource = "adapter"
+
+// RecordID is showback's deterministicID(source, org, tenant, blueprint, resourceId, metric,
+// windowStart) (showback >= 0.4.0): sha256 over the NUL-terminated parts, first 32 hex
+// characters, with the window start rendered as UTC RFC3339Nano (whole seconds render without a
+// fraction). An empty source is replaced by DefaultSource, as showback does before hashing. The
+// source must be the one the record is posted with.
+func RecordID(source, org, tenant, blueprint, resourceID, metric string, windowStart time.Time) string {
+	if source == "" {
+		source = DefaultSource
+	}
 	h := sha256.New()
-	for _, p := range []string{org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)} {
+	for _, p := range []string{source, org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)} {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}

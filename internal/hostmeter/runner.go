@@ -404,7 +404,7 @@ func (r *Runner) records(ws, we time.Time) []showback.UsageRecord {
 		tags["index_version"] = r.indexVer
 		tags["namespace"] = k.ns
 		out = append(out, showback.UsageRecord{
-			RecordID: showback.RecordID(r.Cfg.Org, k.tenant, k.blueprint, resource, metric, ws),
+			RecordID: showback.RecordID(r.Cfg.Source, r.Cfg.Org, k.tenant, k.blueprint, resource, metric, ws),
 			Org:      r.Cfg.Org, Tenant: k.tenant, Blueprint: k.blueprint, ResourceID: resource,
 			Metric: metric, Quantity: qty, Unit: unit, WindowStart: ws, WindowEnd: we,
 			Tags: tags, Source: r.Cfg.Source,

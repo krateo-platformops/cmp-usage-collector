@@ -520,7 +520,7 @@ func TestCollectStampsParentTenant(t *testing.T) {
 	}
 	ws := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	for _, rec := range alice {
-		if rec.Tenant != "alice" || rec.RecordID != showback.RecordID(rec.Org, rec.Tenant, rec.Blueprint, rec.ResourceID, rec.Metric, rec.WindowStart) || !rec.WindowStart.Equal(ws) {
+		if rec.Tenant != "alice" || rec.RecordID != showback.RecordID(rec.Source, rec.Org, rec.Tenant, rec.Blueprint, rec.ResourceID, rec.Metric, rec.WindowStart) || !rec.WindowStart.Equal(ws) {
 			t.Fatalf("bad record: %+v", rec)
 		}
 		if rec.Tags[collector.TagChild] != "acme" {

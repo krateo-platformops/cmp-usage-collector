@@ -419,7 +419,7 @@ func TestRecordIDIsShowbackDeterministicID(t *testing.T) {
 	r := newRunner(fc, sink, &clock)
 	drive(r, &clock, t0.Add(10*time.Second), t0.Add(5*time.Minute+40*time.Second))
 	for _, rec := range sink.all() {
-		want := showback.RecordID("org", "a", rec.Blueprint, rec.ResourceID, rec.Metric, t0)
+		want := showback.RecordID(DefaultSource, "org", "a", rec.Blueprint, rec.ResourceID, rec.Metric, t0)
 		if rec.RecordID != want {
 			t.Fatalf("%s: %s != %s", rec.Metric, rec.RecordID, want)
 		}

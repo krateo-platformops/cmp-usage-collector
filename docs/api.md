@@ -30,7 +30,7 @@ One JSON array per installation and attempt, of showback's `UsageRecord`:
 
 | Field | Value |
 |---|---|
-| `recordId` | showback's `deterministicID(org, tenant, blueprint, resourceId, metric, windowStart)` |
+| `recordId` | showback's `deterministicID(source, org, tenant, blueprint, resourceId, metric, windowStart)` (showback >= 0.4.0) |
 | `org`, `blueprint`, `source` | from configuration (`record.blueprint`) |
 | `tenant` | the child's host namespace label `krateo.io/tenant-user` |
 | `resourceId` | Keystone project id; capacity: `<vcluster>/<namespace>/hypervisors` or `…/cinder-pools` |
