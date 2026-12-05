@@ -83,13 +83,11 @@ metadata:
     krateo.io/blueprint: <blueprint>
 data:
   metering: host                       # host | adapter (absent = host)
-  sha256-<hex of the chart digest>.images: |
-    sha256:<image digest>
-    sha256:<image digest>              # sorted, one per line
+  sha256-<64 hex of the chart digest>: sha256:<image digest>,sha256:<image digest>   # sorted, comma-separated, no spaces
 ```
 
 - The key is the approved chart digest with `:` replaced by `-` (a colon is not a valid key
-  character). Each key holds the image digests of that chart; older approved versions keep their
+  character); the only other key is `metering`; no binaryData. Each chart key holds the image digests of that chart; older approved versions keep their
   key because tenants keep running them.
 - **Append-only.** A key is never removed and its digests are never removed; the writer verifies
   this before every write. An entry is refused above 900 KiB.

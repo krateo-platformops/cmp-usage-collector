@@ -42,7 +42,7 @@ func TestChartKeyRoundTrip(t *testing.T) {
 	if !ok || d != c1 {
 		t.Fatal(d, ok)
 	}
-	if _, ok := ChartDigestOfKey("metering"); ok {
+	if _, ok := ChartDigestOfKey("metering"); ok || k != "sha256-"+strings.Repeat("a", 64) {
 		t.Fatal("metering is not a chart key")
 	}
 }
@@ -53,7 +53,7 @@ func TestAppendOnlyMergeAndEncode(t *testing.T) {
 	b.Mode = ModeHost
 	b.Merge(c1, []string{h2, h1})
 	b.Encode(cm)
-	if cm.Data[ChartKey(c1)] != h1+"\n"+h2 {
+	if cm.Data[ChartKey(c1)] != h1+","+h2 {
 		t.Fatalf("not sorted: %q", cm.Data[ChartKey(c1)])
 	}
 	if cm.Labels[LabelIndex] != "true" || cm.Labels[LabelBlueprint] != "bp" {

@@ -7,7 +7,7 @@
 //	namespace krateo-blueprint-records, name blueprint-images-<blueprint>
 //	labels    krateo.io/blueprint-images=true, krateo.io/blueprint=<blueprint>
 //	data      metering: host | adapter
-//	          sha256-<hex of the chart digest>.images: newline-separated, sorted image digests
+//	          sha256-<64 hex of the chart digest>: comma-separated, sorted image digests (empty allowed)
 //
 // The index is append-only: a chart digest key, once written, only ever gains image digests, so
 // the images of an older approved version stay attributable while tenants still run it.
@@ -34,7 +34,6 @@ const (
 	LabelBlueprint = "krateo.io/blueprint"
 
 	KeyMetering   = "metering"
-	SuffixImages  = ".images"
 	KeyApproved   = "approved.digest"
 	KeyTested     = "tested.digest"
 	KeyRecordMode = "metering"
@@ -71,15 +70,12 @@ func ParseImageID(id string) (string, bool) {
 
 // ChartKey is the ConfigMap data key for a chart digest (a colon is not allowed in a key).
 func ChartKey(chartDigest string) string {
-	return strings.Replace(chartDigest, ":", "-", 1) + SuffixImages
+	return strings.Replace(chartDigest, ":", "-", 1)
 }
 
 // ChartDigestOfKey inverts ChartKey; ok is false for any key that is not an images key.
 func ChartDigestOfKey(key string) (string, bool) {
-	if !strings.HasSuffix(key, SuffixImages) {
-		return "", false
-	}
-	d := strings.Replace(strings.TrimSuffix(key, SuffixImages), "-", ":", 1)
+	d := strings.Replace(key, "-", ":", 1)
 	return d, ValidDigest(d)
 }
 
@@ -113,8 +109,7 @@ func Decode(cm *corev1.ConfigMap) (*Blueprint, error) {
 			continue
 		}
 		set := map[string]struct{}{}
-		for _, line := range strings.Split(v, "\n") {
-			line = strings.TrimSpace(line)
+		for _, line := range strings.Split(v, ",") {
 			if line == "" {
 				continue
 			}
@@ -161,7 +156,7 @@ func (b *Blueprint) Encode(cm *corev1.ConfigMap) {
 		cm.Data[KeyMetering] = b.Mode
 	}
 	for cd, set := range b.Charts {
-		cm.Data[ChartKey(cd)] = strings.Join(sortedKeys(set), "\n")
+		cm.Data[ChartKey(cd)] = strings.Join(sortedKeys(set), ",")
 	}
 }
 

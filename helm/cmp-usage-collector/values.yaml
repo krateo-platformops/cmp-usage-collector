@@ -271,6 +271,10 @@ hostMeter:
   # writes to this ServiceAccount). Off until that policy is in place.
   indexWriter:
     enabled: false
+    serviceAccount:
+      # FIXED, not derived from the release name, so an admission guard can name it:
+      # the writer's username is system:serviceaccount:<release namespace>:<this name>.
+      name: cmp-usage-collector-index-writer
     # Sandbox run namespaces are short-lived, so they are polled, not swept hourly.
     interval: 15s
     # Metering mode of a blueprint whose record names none: host | adapter.

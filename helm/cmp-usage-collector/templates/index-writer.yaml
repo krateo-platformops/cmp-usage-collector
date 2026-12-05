@@ -7,16 +7,20 @@ A Deployment that polls, not a CronJob: sandbox run namespaces (bp-sbx-<runId>) 
 the run ends, so a periodic job can miss the pods whose imageIDs it exists to record.
 
 Reads: Namespaces, Pods (sandbox runs) and CompositionDefinitions (status.chartImages).
-Writes: ConfigMaps in the index namespace only; no delete, no Secret.
+Writes: ConfigMaps in the index namespace only (no resourceNames: the names are per blueprint and
+not known up front, and RBAC cannot restrict create by name, so the admission guard narrows it to
+blueprint-images-*); no delete, no Secret. The username is fixed:
+system:serviceaccount:<release namespace>:hostMeter.indexWriter.serviceAccount.name.
 */ -}}
 {{- if and .Values.hostMeter.enabled .Values.hostMeter.indexWriter.enabled }}
 {{- $fn := include "cmp-usage-collector.fullname" . }}
 {{- $hm := .Values.hostMeter }}
 {{- $w := $hm.indexWriter }}
+{{- $sa := $w.serviceAccount.name }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ $fn }}-index-writer
+  name: {{ $sa }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
@@ -52,7 +56,7 @@ roleRef:
   name: {{ $fn }}-index-writer
 subjects:
   - kind: ServiceAccount
-    name: {{ $fn }}-index-writer
+    name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -66,7 +70,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, list, create, update]
+    verbs: [get, list, watch, create, update, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -82,7 +86,7 @@ roleRef:
   name: {{ $fn }}-index-writer
 subjects:
   - kind: ServiceAccount
-    name: {{ $fn }}-index-writer
+    name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: apps/v1
@@ -114,7 +118,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ $fn }}-index-writer
+      serviceAccountName: {{ $sa }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

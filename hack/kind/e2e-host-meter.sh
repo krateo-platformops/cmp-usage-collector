@@ -81,7 +81,7 @@ json.dump(cfg,open(sys.argv[3],"w"))
 PY
 }
 METER_SA=system:serviceaccount:krateo-system:hm-cmp-usage-collector-host-meter
-WRITER_SA=system:serviceaccount:krateo-system:hm-cmp-usage-collector-index-writer
+WRITER_SA=system:serviceaccount:krateo-system:cmp-usage-collector-index-writer
 mkas $METER_SA "$WORK/as-meter.kubeconfig"; mkas $WRITER_SA "$WORK/as-writer.kubeconfig"
 can() { k auth can-i "$@" >/dev/null 2>&1; }
 can list pods --all-namespaces --as=$METER_SA && can list pods.metrics.k8s.io --all-namespaces --as=$METER_SA && can list configmaps -n krateo-blueprint-records --as=$METER_SA \
@@ -183,17 +183,17 @@ for i in $(seq 40); do
   [ "$(k -n krateo-blueprint-records get cm -l krateo.io/blueprint-images=true -o name 2>/dev/null | wc -l)" -ge 4 ] && break; sleep 3
 done
 idx() { k -n krateo-blueprint-records get cm "blueprint-images-$1" -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("data",{}).get(sys.argv[1],""))' "$2"; }
-KEYX="sha256-$(printf 'a%.0s' $(seq 64)).images"
-echo "$(idx bpx "$KEYX" | tr '\n' ' ')" | grep -q "$D_X" && pass "bpx entry holds the sandbox-observed digest, keyed by the approved chart digest" || fail "bpx entry: $(k -n krateo-blueprint-records get cm blueprint-images-bpx -o yaml 2>&1 | head -20)"
+KEYX="sha256-$(printf 'a%.0s' $(seq 64))"
+echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "bpx entry holds the sandbox-observed digest, keyed by the approved chart digest" || fail "bpx entry: $(k -n krateo-blueprint-records get cm blueprint-images-bpx -o yaml 2>&1 | head -20)"
 idx bpx "$KEYX" | grep -q "$D_U" && fail "an image of a NON-approved chart was indexed for bpx" || pass "chartImages of a non-approved chart digest were refused"
-echo "$(idx bpy "$KEYX" | tr '\n' ' ')" | grep -q "$D_Y" && pass "bpy entry holds the digest (sandbox and chartImages agree, one line)" || fail "bpy entry"
-[ "$(idx bpy "$KEYX" | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
+echo "$(idx bpy "$KEYX")" | grep -q "$D_Y" && pass "bpy entry holds the digest (sandbox and chartImages agree, one line)" || fail "bpy entry"
+[ "$(idx bpy "$KEYX" | tr , '\n' | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
 [ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes: openstack=adapter (from the record), bpx=host (default)" || fail "metering modes"
 k -n krateo-blueprint-records get cm blueprint-images-ghost >/dev/null 2>&1 && fail "an entry exists for a blueprint with no record" || pass "no record, no entry (ghost sandbox ignored)"
 k -n krateo-blueprint-records get cm blueprint-images-bpx -o jsonpath='{.metadata.labels}' | grep -q 'krateo.io/blueprint-images' && pass "index labels set" || fail "index labels"
 # append-only: delete the sandbox run of bpx; the entry keeps the digest after the next passes
 k delete namespace bp-sbx-r1 --wait=true >/dev/null 2>&1; sleep 12
-echo "$(idx bpx "$KEYX" | tr '\n' ' ')" | grep -q "$D_X" && pass "append-only: the digest outlives its sandbox run" || fail "digest dropped after the sandbox ended"
+echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "append-only: the digest outlives its sandbox run" || fail "digest dropped after the sandbox ended"
 
 step "5. tenant namespaces and pods (every blueprint-shaped label on them lies)"
 ns() { k create namespace "$1" >/dev/null; [ -n "${2:-}" ] && k label namespace "$1" krateo.io/tenant-user="$2" >/dev/null; }

@@ -116,7 +116,7 @@ jobs:
           echo "$out3" | grep -q 'command: \["/bin/host-meter", "meter"\]'
           echo "$out3" | grep -q 'command: \["/bin/host-meter", "index-writer"\]'
           absent "$(helm template t $c $hm)" 'index-writer'
-          [ "$(echo "$out3" | grep -c 'verbs: \[get, list, create, update\]')" = 1 ]   # only the writer, only configmaps
+          [ "$(echo "$out3" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # only the writer, only configmaps
           refuse $hm --set 'hostMeter.metrics={bogus}'
           refuse $hm --set hostMeter.indexWriter.defaultMetering=none
           refuse $hm --set hostMeter.bogus=1
