@@ -85,9 +85,10 @@ WRITER_SA=system:serviceaccount:krateo-system:cmp-usage-collector-index-writer
 mkas $METER_SA "$WORK/as-meter.kubeconfig"; mkas $WRITER_SA "$WORK/as-writer.kubeconfig"
 can() { k auth can-i "$@" >/dev/null 2>&1; }
 ok=1
-for spec in "list pods --all-namespaces" "list namespaces" "list persistentvolumeclaims --all-namespaces" "list pods.metrics.k8s.io --all-namespaces" "list configmaps -n krateo-blueprint-records"; do
+for spec in "list pods --all-namespaces" "list namespaces" "list persistentvolumeclaims --all-namespaces" "list configmaps -n krateo-blueprint-records"; do
   can $spec --as=$METER_SA || { echo "  meter cannot: $spec"; ok=0; }
 done
+k --as=$METER_SA get --raw /apis/metrics.k8s.io/v1beta1/namespaces/kube-system/pods >/dev/null 2>&1 || { echo "  meter cannot read metrics.k8s.io"; ok=0; }
 [ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, metrics.k8s.io and the index" || fail "meter read grants"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
   && ! can get secrets --all-namespaces --as=$METER_SA && ! can delete pods -n default --as=$METER_SA && ! can get configmaps -n kube-system --as=$METER_SA; } \
