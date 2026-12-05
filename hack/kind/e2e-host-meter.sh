@@ -416,12 +416,12 @@ need(len(recs)>0,"nothing accepted")
 badids={r["recordId"] for p in bad for r in p["records"]}
 okids={r["recordId"] for r in recs}
 need(badids and badids<=okids,"a refused batch was not re-sent with the same record ids")
-def rid(org,tenant,bp,res,metric,ws):
+def rid(src,org,tenant,bp,res,metric,ws):
     h=hashlib.sha256()
-    for p in (org,tenant,bp,res,metric,ws): h.update(p.encode()); h.update(b"\0")
+    for p in (src,org,tenant,bp,res,metric,ws): h.update(p.encode()); h.update(b"\0")
     return h.hexdigest()[:32]
 for r in recs:
-    need(r["recordId"]==rid(r["org"],r["tenant"],r["blueprint"],r["resourceId"],r["metric"],r["windowStart"]),"recordId is not showback's deterministicID: %s"%r)
+    need(r["recordId"]==rid(r.get("source") or "adapter",r["org"],r["tenant"],r["blueprint"],r["resourceId"],r["metric"],r["windowStart"]),"recordId is not showback's deterministicID: %s"%r)
     need(r.get("source")=="host-meter","source %s"%r.get("source"))
     need(r["org"]=="e2e","org")
     need(r["tenant"] in ("alice","bob"),"tenant %s (out-of-scope namespace metered?)"%r["tenant"])
