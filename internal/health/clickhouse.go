@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 )
@@ -123,8 +122,8 @@ func (w *Writer) bootstrap(ctx context.Context) error {
 	if done {
 		return nil
 	}
-	// An estate that still has the table with its old `service` column is rebuilt first.
-	err := w.migrateLegacy(ctx)
+	// A table that still has the old `service` column is refused, untouched.
+	err := w.refuseLegacy(ctx)
 	var we *WriteError
 	if err != nil {
 		if errors.As(err, &we) && we.Reason == ReasonCHRefused {
@@ -151,8 +150,28 @@ func (w *Writer) bootstrap(ctx context.Context) error {
 	return nil
 }
 
-// stageSuffix names the copy a migration builds next to the table.
-const stageSuffix = "__blueprint_mig"
+// StageSuffix names the copy the manual migration builds next to the table.
+const StageSuffix = "__blueprint_mig"
+
+// MigrationSQL is the documented manual procedure (docs/usage.md, "Migrating an existing
+// health table") that an administrator runs to rename the old `service` column `blueprint`: a
+// copy of the table from TableDDL, the rows copied as they are (record_id included), a count
+// check, the swap, and the drop of the old table. `service` is in the sorting key, so the column
+// cannot be renamed in place. The collector never runs it: its ClickHouse user holds only
+// INSERT and CREATE TABLE on the one table. Run the statements in order; the count check must
+// show two equal numbers before the third statement.
+func MigrationSQL(database, table string) []string {
+	stage := table + StageSuffix
+	create := strings.Replace(TableDDL(database, table), "CREATE TABLE IF NOT EXISTS "+database+"."+table+" (", "CREATE TABLE "+database+"."+stage+" (", 1)
+	return []string{
+		create,
+		fmt.Sprintf("INSERT INTO %[1]s.%[2]s (record_id, org, tenant, blueprint, component, status, reason, checked_at) "+
+			"SELECT record_id, org, tenant, service, component, status, reason, checked_at FROM %[1]s.%[3]s", database, stage, table),
+		fmt.Sprintf("SELECT (SELECT count() FROM %[1]s.%[2]s FINAL) AS old_rows, (SELECT count() FROM %[1]s.%[3]s FINAL) AS new_rows", database, table, stage),
+		fmt.Sprintf("EXCHANGE TABLES %[1]s.%[2]s AND %[1]s.%[3]s", database, table, stage),
+		fmt.Sprintf("DROP TABLE %s.%s", database, stage),
+	}
+}
 
 // scalar runs a query that answers one value.
 func (w *Writer) scalar(ctx context.Context, sql string) (string, error) {
@@ -163,88 +182,21 @@ func (w *Writer) scalar(ctx context.Context, sql string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// migrateLegacy rebuilds the health table when it still has the emitter's `service` column,
-// which is in the sorting key and so cannot be renamed: a copy with `blueprint` is created from
-// TableDDL, filled from the old table, the row counts are compared, the two are swapped with
-// EXCHANGE TABLES, and the old table is dropped only once the new one holds at least its rows.
-// record_id is copied as it is. A table that is already new, absent, or on an estate where the
-// database does not exist yet is not touched, so a re-run is a no-op.
-//
-// It needs more than the INSERT and CREATE TABLE the collector otherwise has (see the chart's
-// values): SELECT, DROP TABLE and ALTER on this table and its staging copy. Without them the
-// bootstrap fails with clickhouse_bootstrap and says which statement was refused.
-func (w *Writer) migrateLegacy(ctx context.Context) error {
-	q := func(format string, a ...any) string { return fmt.Sprintf(format, a...) }
-	db, tbl, stage := w.Database, w.Table, w.Table+stageSuffix
-	hasService := func(table string) (bool, error) {
-		n, err := w.scalar(ctx, q("SELECT count() FROM system.columns WHERE database = '%s' AND table = '%s' AND name = 'service'", db, table))
-		return n != "" && n != "0", err
-	}
-	exists := func(table string) (bool, error) {
-		n, err := w.scalar(ctx, q("SELECT count() FROM system.tables WHERE database = '%s' AND name = '%s'", db, table))
-		return n != "" && n != "0", err
-	}
-	count := func(table string) (int64, error) {
-		n, err := w.scalar(ctx, q("SELECT count() FROM %s.%s FINAL", db, table))
-		if err != nil {
-			return 0, err
-		}
-		return strconv.ParseInt(n, 10, 64)
-	}
-	legacy, err := hasService(tbl)
+// refuseLegacy fails the bootstrap, changing nothing, when the table exists with the old
+// `service` column: writing `blueprint` rows into it would be refused row by row, and the
+// collector may not rebuild it (see MigrationSQL). A table that is new, absent or already
+// migrated passes.
+func (w *Writer) refuseLegacy(ctx context.Context) error {
+	n, err := w.scalar(ctx, fmt.Sprintf("SELECT count() FROM system.columns WHERE database = '%s' AND table = '%s' AND name = 'service'", w.Database, w.Table))
 	if err != nil {
 		return err
 	}
-	if legacy {
-		create := strings.Replace(TableDDL(db, tbl), "CREATE TABLE IF NOT EXISTS "+db+"."+tbl+" (", "CREATE TABLE "+db+"."+stage+" (", 1)
-		steps := []string{
-			q("DROP TABLE IF EXISTS %s.%s", db, stage), // a partial copy of an interrupted run
-			create,
-			q("INSERT INTO %[1]s.%[2]s (record_id, org, tenant, blueprint, component, status, reason, checked_at) "+
-				"SELECT record_id, org, tenant, service, component, status, reason, checked_at FROM %[1]s.%[3]s "+
-				"SETTINGS max_partitions_per_insert_block = 0", db, stage, tbl),
-		}
-		for _, st := range steps {
-			if err := w.query(ctx, st, "", nil); err != nil {
-				return err
-			}
-		}
-		want, err := count(tbl)
-		if err != nil {
-			return err
-		}
-		got, err := count(stage)
-		if err != nil {
-			return err
-		}
-		if got != want {
-			return &WriteError{Reason: ReasonCHBootstrap, Err: fmt.Errorf("migrating %s.%s: the copy holds %d rows, the original %d: nothing was swapped", db, tbl, got, want)}
-		}
-		if err := w.query(ctx, q("EXCHANGE TABLES %s.%s AND %s.%s", db, tbl, db, stage), "", nil); err != nil {
-			return err
-		}
+	if n == "" || n == "0" {
+		return nil
 	}
-	// The old table sits under the staging name (just swapped, or a previous run stopped before
-	// the drop): drop it once the new table holds at least its rows.
-	ex, err := exists(stage)
-	if err != nil || !ex {
-		return err
-	}
-	if old, err := hasService(stage); err != nil || !old {
-		return err
-	}
-	oldN, err := count(stage)
-	if err != nil {
-		return err
-	}
-	newN, err := count(tbl)
-	if err != nil {
-		return err
-	}
-	if newN < oldN {
-		return &WriteError{Reason: ReasonCHBootstrap, Err: fmt.Errorf("migrating %s.%s: the new table holds %d rows but the old %s holds %d: the old table is kept", db, tbl, newN, stage, oldN)}
-	}
-	return w.query(ctx, q("DROP TABLE %s.%s", db, stage), "", nil)
+	return &WriteError{Reason: ReasonCHBootstrap, Err: fmt.Errorf(
+		"%s.%s still has the old `service` column (renamed `blueprint`): an administrator must migrate it once, with the procedure in docs/usage.md (\"Migrating an existing health table\"); nothing was changed",
+		w.Database, w.Table)}
 }
 
 func (w *Writer) query(ctx context.Context, sql, database string, body []byte) error {

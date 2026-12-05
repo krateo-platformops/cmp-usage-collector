@@ -46,6 +46,44 @@ It must run in `krateo-system`: tenant namespaces admit ingress from there only.
 - **usage sources**: `assembly/showback/config/usage-sources.yaml` should describe OpenStack as
   posted through the API with the CMP tenant and `recordSource: cmp-usage-collector`.
 
+## Migrating an existing health table (`service` renamed `blueprint`)
+
+The health table's column `service` is now `blueprint`, in the table and in its sorting key.
+The collector creates the table when it is missing, but it never rebuilds an existing one: its
+ClickHouse user holds only `INSERT, CREATE TABLE ON cmp.health_records`. If `cmp.health_records`
+already exists with the old `service` column, the health bootstrap fails (`clickhouse_bootstrap`,
+`/status` `health.lastReason`) with a message naming the table, and changes nothing. A new
+database, or a table already migrated, needs nothing.
+
+An administrator migrates it once. `service` is in the sorting key, so the column cannot be
+renamed in place: create the copy, copy the rows (`record_id` is copied, not recomputed, so
+re-delivery keeps deduplicating), check the counts, swap, drop. Run the statements in order, as a
+ClickHouse user that can read and create and drop tables in `cmp` (not the collector's), and
+stop the collector first (or accept that rows written in between stay in the old table, which is
+dropped at the end). The second statement's check must show two equal numbers; if they differ,
+do not continue, and drop `cmp.health_records__blueprint_mig` to start over.
+
+```sql
+-- 1. the new table, from the collector's own DDL (new column and sorting key)
+CREATE TABLE cmp.health_records__blueprint_mig ( record_id String, org LowCardinality(String), tenant LowCardinality(String), blueprint LowCardinality(String), component LowCardinality(String), status Enum8('OK' = 1, 'Warning' = 2, 'Critical' = 3, 'Unknown' = 4), reason String, checked_at DateTime64(3, 'UTC') DEFAULT now64(3)) ENGINE = ReplacingMergeTree(checked_at) PARTITION BY toYYYYMM(checked_at) ORDER BY (org, tenant, blueprint, component, record_id);
+
+-- 2. copy every row
+INSERT INTO cmp.health_records__blueprint_mig (record_id, org, tenant, blueprint, component, status, reason, checked_at) SELECT record_id, org, tenant, service, component, status, reason, checked_at FROM cmp.health_records;
+
+-- 3. check: old_rows and new_rows must be equal before going on
+SELECT (SELECT count() FROM cmp.health_records FINAL) AS old_rows, (SELECT count() FROM cmp.health_records__blueprint_mig FINAL) AS new_rows;
+
+-- 4. swap
+EXCHANGE TABLES cmp.health_records AND cmp.health_records__blueprint_mig;
+
+-- 5. drop the old table (now under the copy's name)
+DROP TABLE cmp.health_records__blueprint_mig;
+```
+
+These statements are `health.MigrationSQL("cmp", "health_records")`; a test runs them against a
+legacy table and checks that rows and record ids are preserved. For another database or table
+name, substitute them. Then restart the collector: its bootstrap finds `blueprint` and writes.
+
 ## Watch it
 
 ```sh

@@ -161,9 +161,8 @@ health:
     # The collector's OWN ClickHouse user (never `default`): krateo-observability provisions it
     # and generates this Secret in-cluster (Helm-owned; never pre-create it). Grants, per table:
     #   GRANT INSERT, CREATE TABLE ON cmp.health_records TO usage_collector
-    # An existing table that still has the old `service` column is rebuilt with `blueprint` at the first
-    # bootstrap, which also needs `SELECT, INSERT, CREATE TABLE, DROP TABLE ON cmp.health_records*` (the
-    # table and its copy cmp.health_records__blueprint_mig); without it the bootstrap fails, loudly.
+    # An existing table that still has the old `service` column makes the bootstrap fail, untouched:
+    # an administrator migrates it once (docs/usage.md, "Migrating an existing health table").
     # Its `password_sha256_hex` key is ClickHouse's own and is never read here.
     existingSecret: clickhouse-usage-collector-credentials
     usernameKey: username

@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,28 +62,82 @@ func writer(base, db string) *Writer {
 	return &Writer{URL: base, Database: db, Table: "health_records", Bootstrap: true}
 }
 
-func TestMigrateHealthTable_WithRows(t *testing.T) {
-	base := chURL(t)
-	db := newDB(t, base)
+func seedLegacy(t *testing.T, base, db string, n int) (ids string, ws time.Time) {
+	t.Helper()
 	chQuery(t, base, legacyDDL(db, "health_records"))
-	ws := time.Date(2026, 11, 1, 11, 5, 0, 0, time.UTC)
+	ws = time.Date(2026, 11, 1, 11, 5, 0, 0, time.UTC)
 	var vals []string
-	for i := 0; i < 30; i++ {
+	for i := 0; i < n; i++ {
 		id := RecordID("default", fmt.Sprintf("t%d", i%3), "openstack", fmt.Sprintf("c%d", i), ws)
 		vals = append(vals, fmt.Sprintf("('%s','default','t%d','openstack','c%d','OK','http 200','2026-11-01 11:05:2%d')", id, i%3, i, i%10))
 	}
-	chQuery(t, base, fmt.Sprintf("INSERT INTO %s.health_records (record_id, org, tenant, service, component, status, reason, checked_at) VALUES %s", db, strings.Join(vals, ",")))
-	idsOf := func() string {
-		return chQuery(t, base, fmt.Sprintf("SELECT arrayStringConcat(arraySort(groupArray(record_id)), ',') FROM %s.health_records", db))
+	if n > 0 {
+		chQuery(t, base, fmt.Sprintf("INSERT INTO %s.health_records (record_id, org, tenant, service, component, status, reason, checked_at) VALUES %s", db, strings.Join(vals, ",")))
 	}
-	before := idsOf()
+	return chQuery(t, base, fmt.Sprintf("SELECT arrayStringConcat(arraySort(groupArray(record_id)), ',') FROM %s.health_records", db)), ws
+}
+
+func oneRow(ws time.Time) []Record {
+	return Rows("default", "t0", "openstack", ws, ws, []Component{{"identity", OK, "x"}})
+}
+
+// A table with the old column is refused, loudly, and left exactly as it was: the collector's
+// user may not rebuild it (INSERT and CREATE TABLE only), and writing into it would fail row by row.
+func TestLegacyHealthTableIsRefusedUntouched(t *testing.T) {
+	base := chURL(t)
+	for _, rows := range []int{30, 0} {
+		t.Run(fmt.Sprintf("%d-rows", rows), func(t *testing.T) {
+			db := newDB(t, base)
+			before, ws := seedLegacy(t, base, db, rows)
+			u1 := tableUUID(t, base, db)
+			for i := 0; i < 2; i++ { // and again: still refused, still untouched
+				err := writer(base, db).Write(context.Background(), oneRow(ws))
+				var we *WriteError
+				if !errors.As(err, &we) || we.Reason != ReasonCHBootstrap {
+					t.Fatalf("want a clickhouse_bootstrap failure, got %v", err)
+				}
+				if !strings.Contains(err.Error(), db+".health_records") || !strings.Contains(err.Error(), "docs/usage.md") {
+					t.Errorf("the message must name the table and the procedure: %v", err)
+				}
+			}
+			if !hasCol(t, base, db, "health_records", "service") || hasCol(t, base, db, "health_records", "blueprint") {
+				t.Error("the table was changed")
+			}
+			if tableUUID(t, base, db) != u1 {
+				t.Error("the table was rebuilt")
+			}
+			if got := chQuery(t, base, fmt.Sprintf("SELECT arrayStringConcat(arraySort(groupArray(record_id)), ',') FROM %s.health_records", db)); got != before {
+				t.Error("rows changed")
+			}
+		})
+	}
+}
+
+// The documented procedure (MigrationSQL, docs/usage.md) run by an administrator against a
+// legacy table: rows and record_ids preserved, the count check shows equal numbers, the new
+// table has blueprint and the new sorting key, and the collector then writes into it and a
+// second bootstrap changes nothing.
+func TestDocumentedMigrationProcedure(t *testing.T) {
+	base := chURL(t)
+	db := newDB(t, base)
+	before, ws := seedLegacy(t, base, db, 30)
 	engBefore := chQuery(t, base, fmt.Sprintf("SELECT concat(engine, '|', partition_key) FROM system.tables WHERE database='%s' AND name='health_records'", db))
 
-	if err := writer(base, db).Write(context.Background(), Rows("default", "t0", "openstack", ws.Add(time.Hour), ws.Add(time.Hour), []Component{{"identity", OK, "x"}})); err != nil {
-		t.Fatal(err)
+	stmts := MigrationSQL(db, "health_records")
+	if len(stmts) != 5 {
+		t.Fatalf("%d statements", len(stmts))
+	}
+	for i, s := range stmts {
+		out := chQuery(t, base, s)
+		if i == 2 && out != "30\t30" {
+			t.Fatalf("count check: %q", out)
+		}
 	}
 	if hasCol(t, base, db, "health_records", "service") || !hasCol(t, base, db, "health_records", "blueprint") {
 		t.Fatal("columns not renamed")
+	}
+	if got := chQuery(t, base, fmt.Sprintf("SELECT arrayStringConcat(arraySort(groupArray(record_id)), ',') FROM %s.health_records", db)); got != before {
+		t.Error("record_ids changed")
 	}
 	if got := chQuery(t, base, fmt.Sprintf("SELECT sorting_key FROM system.tables WHERE database='%s' AND name='health_records'", db)); got != "org, tenant, blueprint, component, record_id" {
 		t.Errorf("sorting key %q", got)
@@ -90,53 +145,52 @@ func TestMigrateHealthTable_WithRows(t *testing.T) {
 	if got := chQuery(t, base, fmt.Sprintf("SELECT concat(engine, '|', partition_key) FROM system.tables WHERE database='%s' AND name='health_records'", db)); got != engBefore {
 		t.Errorf("engine/partition %q -> %q", engBefore, got)
 	}
-	// The 30 old rows are there with their ids, plus the one new row.
-	if got := chQuery(t, base, fmt.Sprintf("SELECT count() FROM %s.health_records WHERE record_id IN ('%s')", db, strings.ReplaceAll(before, ",", "','"))); got != "30" {
-		t.Errorf("old rows kept: %s", got)
-	}
-	if got := chQuery(t, base, fmt.Sprintf("SELECT count() FROM %s.health_records", db)); got != "31" {
-		t.Errorf("rows: %s", got)
-	}
-	if got := chQuery(t, base, fmt.Sprintf("SELECT count() FROM system.tables WHERE database='%s' AND name LIKE '%%%s'", db, stageSuffix)); got != "0" {
+	if got := chQuery(t, base, fmt.Sprintf("SELECT count() FROM system.tables WHERE database='%s' AND name LIKE '%%%s'", db, StageSuffix)); got != "0" {
 		t.Errorf("staging table left: %s", got)
 	}
-
-	// Second run (a new process: a new Writer): a no-op.
-	u1 := tableUUID(t, base, db)
-	if err := writer(base, db).Write(context.Background(), Rows("default", "t0", "openstack", ws, ws, []Component{{"identity", OK, "x"}})); err != nil {
+	if err := writer(base, db).Write(context.Background(), oneRow(ws.Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	if u2 := tableUUID(t, base, db); u2 != u1 {
-		t.Errorf("second run rebuilt the table:\n%s\n%s", u1, u2)
+	u1 := tableUUID(t, base, db)
+	if err := writer(base, db).Write(context.Background(), oneRow(ws)); err != nil {
+		t.Fatal(err)
+	}
+	if tableUUID(t, base, db) != u1 {
+		t.Error("a second bootstrap rebuilt the table")
 	}
 }
 
-func TestMigrateHealthTable_EmptyEstates(t *testing.T) {
-	base := chURL(t)
-	ws := time.Date(2026, 11, 1, 11, 5, 0, 0, time.UTC)
-	row := Rows("default", "t0", "openstack", ws, ws, []Component{{"identity", OK, "x"}})
+// The statements in the docs are the ones MigrationSQL returns (for database cmp), so what is
+// documented is what is tested.
+func TestDocsCarryTheMigrationSQL(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/usage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range MigrationSQL("cmp", "health_records") {
+		if !strings.Contains(string(raw), s) {
+			t.Errorf("docs/usage.md lacks the statement:\n%s", s)
+		}
+	}
+}
 
-	t.Run("new", func(t *testing.T) {
-		db := newDB(t, base)
-		for i := 0; i < 2; i++ {
-			if err := writer(base, db).Write(context.Background(), row); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if !hasCol(t, base, db, "health_records", "blueprint") || hasCol(t, base, db, "health_records", "service") {
-			t.Fatal("new table has the wrong columns")
-		}
-	})
-	t.Run("legacy-empty", func(t *testing.T) {
-		db := newDB(t, base)
-		chQuery(t, base, legacyDDL(db, "health_records"))
-		if err := writer(base, db).Write(context.Background(), row); err != nil {
-			t.Fatal(err)
-		}
-		if !hasCol(t, base, db, "health_records", "blueprint") || hasCol(t, base, db, "health_records", "service") {
-			t.Fatal("not migrated")
-		}
-	})
+func TestNewHealthTableIsCreatedAndASecondRunIsANoOp(t *testing.T) {
+	base := chURL(t)
+	db := newDB(t, base)
+	ws := time.Date(2026, 11, 1, 11, 5, 0, 0, time.UTC)
+	if err := writer(base, db).Write(context.Background(), oneRow(ws)); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCol(t, base, db, "health_records", "blueprint") || hasCol(t, base, db, "health_records", "service") {
+		t.Fatal("new table has the wrong columns")
+	}
+	u1 := tableUUID(t, base, db)
+	if err := writer(base, db).Write(context.Background(), oneRow(ws)); err != nil {
+		t.Fatal(err)
+	}
+	if tableUUID(t, base, db) != u1 {
+		t.Error("second run changed the table")
+	}
 }
 
 // The record_id of a health row is a sha256 over the NUL-terminated (org, tenant, blueprint,

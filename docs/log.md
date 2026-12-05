@@ -17,15 +17,13 @@ The value the collector stamps on usage and health rows was always the blueprint
   `CMP_USAGE_COLLECTOR_BLUEPRINT` / `-blueprint`. The chart schema refuses the old value key.
 - Usage: `UsageRecord.blueprint` in the `POST /v1/usage` body. This needs a showback that accepts
   it (a showback with the rename refuses `service`), so showback is upgraded first or together.
-- Health: `cmp.health_records.blueprint`, in the table and in its sorting key. The table is rebuilt
-  on the first bootstrap that finds the old column: a copy is created from `health.TableDDL`, filled,
-  row counts compared, swapped with `EXCHANGE TABLES`, and the old copy dropped only once the new
-  table holds at least its rows. A table that is new, empty or already migrated is not touched.
-  The migration needs `SELECT, INSERT, CREATE TABLE, DROP TABLE` on `cmp.health_records` and its copy
-  `cmp.health_records__blueprint_mig` (measured on ClickHouse 26.8: `INSERT, CREATE TABLE` alone is refused
-  at the copy; `EXCHANGE TABLES` and the system-table reads need nothing more), more than the
-  `INSERT, CREATE TABLE` the collector normally holds; without them the bootstrap fails as
-  `clickhouse_bootstrap` and ClickHouse names the refused grant.
+- Health: `cmp.health_records.blueprint`, in the table and in its sorting key. The collector does not
+  rebuild an existing table (its ClickHouse user holds only `INSERT, CREATE TABLE`, and that does not
+  change): if `cmp.health_records` exists with the old `service` column, the bootstrap fails as
+  `clickhouse_bootstrap` with a message naming the table, and changes nothing. An administrator migrates it
+  once with the documented SQL (docs/usage.md, "Migrating an existing health table"; `health.MigrationSQL`):
+  copy table from the DDL, `INSERT ... SELECT`, count check, `EXCHANGE TABLES`, drop. A new database or a
+  migrated table needs nothing. No estate has a `cmp` database today.
 - `record_id` is unchanged for both: the hash inputs and byte layout are the same, only the
   variables are renamed, and a test pins known values. The `_service` component name is unchanged.
 
