@@ -8,8 +8,8 @@
 # are asserted. Both binaries run on this machine as the chart's ServiceAccounts (kubeconfig
 # impersonation), so the chart's RBAC is what is exercised, and it is read-only for the meter.
 #
-# The index guard (the platform's Kyverno policy on blueprint-images-*) is installed from the chart at a
-# pinned commit, so the writer's index writes go through the real guard and its limits are asserted.
+# The index guard (the platform's Kyverno policy on blueprint-images-*) is installed from the released
+# blueprint-rollout chart (0.2.90), so the writer's index writes go through the real guard and its limits are asserted.
 #
 # No image is built or pushed. Run it inside ONE heavy.sh call:
 #   ~/krateo/heavy.sh bash hack/kind/e2e-host-meter.sh
@@ -22,8 +22,8 @@ ROOT=$(cd "$HERE/../.." && pwd)
 CLUSTER=${CLUSTER:-hostmeter-e2e}
 WORK=${WORK:-$ROOT/hack/.work/host-meter}
 KCFG="$WORK/kind.kubeconfig"
-GUARD_REPO=krateo-blueprints/krateo-selfservice-blueprint
-GUARD_SHA=d84932110ffbfb1a1fb4f63457857a6f1bb06077 # blueprint-rollout chart with the image index guard
+GUARD_CHART=oci://ghcr.io/krateo-blueprints/charts/blueprint-rollout
+GUARD_VERSION=0.2.90 # the first release with the image index guard
 KYVERNO_CHART=3.9.2
 SB_ADDR=127.0.0.1:18081
 INTERVAL=1m
@@ -274,15 +274,12 @@ YAML
 # the status stanza is only kept if the CRD has no status subresource (it has none here)
 k get compositiondefinitions.core.krateo.io bpy -o jsonpath='{.status.chartImages.chartDigest}' | grep -q sha256 && pass "CompositionDefinition status.chartImages stored" || fail "CD status"
 
-step "3b. the index guard (Kyverno + the blueprint-rollout chart at a pinned commit)"
-GUARD="$WORK/guard"; rm -rf "$GUARD"; mkdir -p "$GUARD"
-(cd "$GUARD" && git init -q . && git fetch -q --depth 1 https://github.com/$GUARD_REPO.git $GUARD_SHA && git checkout -q FETCH_HEAD) && pass "guard chart fetched at $GUARD_SHA" || { fail "fetch guard chart"; exit 1; }
-sed -i.b 's/CHART_VERSION/0.0.0-ci/' "$GUARD/blueprint-rollout/Chart.yaml"
+step "3b. the index guard (Kyverno + the released blueprint-rollout chart $GUARD_VERSION)"
 helm --kubeconfig "$KCFG" install kyverno kyverno --repo https://kyverno.github.io/kyverno --version $KYVERNO_CHART -n kyverno --create-namespace \
   --wait --timeout 8m --set cleanupController.enabled=false --set reportsController.enabled=false --set admissionController.replicas=1 >/dev/null 2>&1 \
   && pass "Kyverno $KYVERNO_CHART up" || { fail "kyverno install"; exit 1; }
 k label namespace krateo-blueprint-records app.kubernetes.io/part-of=krateo-blueprint-rollout --overwrite >/dev/null
-helm --kubeconfig "$KCFG" install blueprint-rollout "$GUARD/blueprint-rollout" --set createRecordNamespace=false \
+helm --kubeconfig "$KCFG" install blueprint-rollout "$GUARD_CHART" --version "$GUARD_VERSION" --set createRecordNamespace=false \
   --set "imageIndex.writers={${WRITER_SA}}" >/dev/null 2>&1 && pass "blueprint-rollout guard installed (writer: $WRITER_SA)" || { fail "guard install"; exit 1; }
 k wait --for=jsonpath='{.status.conditionStatus.ready}'=true validatingpolicy/krateo-blueprint-image-index --timeout=180s >/dev/null 2>&1 || fail "image index policy not ready"
 for i in $(seq 60); do
