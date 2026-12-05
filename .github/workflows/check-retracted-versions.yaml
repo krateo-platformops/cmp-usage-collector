@@ -1,0 +1,40 @@
+name: check-retracted-versions
+
+# retracted-versions.yaml is read by installer's CI to refuse pins on listed versions. A malformed
+# entry (a chart this repo does not publish, a version that was never released) would either block
+# installer for every pull request or silently retract nothing, so every change to it is checked here
+# with installer's own rules.
+on:
+  pull_request:
+    paths:
+      - retracted-versions.yaml
+      - .github/scripts/check-retracted-versions.py
+      - .github/workflows/check-retracted-versions.yaml
+      - helm/*/Chart.yaml
+  push:
+    branches: [main]
+    paths:
+      - retracted-versions.yaml
+      - .github/scripts/check-retracted-versions.py
+      - .github/workflows/check-retracted-versions.yaml
+      - helm/*/Chart.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  retracted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # listed versions are checked against this repo's release tags
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - name: the checker refuses what installer refuses
+        run: python3 .github/scripts/check-retracted-versions.py --self-test
+      - name: retracted-versions.yaml
+        run: python3 .github/scripts/check-retracted-versions.py
