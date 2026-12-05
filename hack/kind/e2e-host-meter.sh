@@ -123,8 +123,11 @@ done
 can get nodes/stats --as=$METER_SA && can list nodes --as=$METER_SA || { echo "  meter cannot read nodes or nodes/stats"; ok=0; }
 can get configmaps/blueprint-rollout -n krateo-system --as=$METER_SA || { echo "  meter cannot read the rollout record"; ok=0; }
 [ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, the kubelet stats, the index and the rollout record" || fail "meter read grants"
-! can get nodes/proxy --as=$METER_SA && ! can create nodes/proxy --as=$METER_SA && ! can create pods/exec -n default --as=$METER_SA \
-  && pass "meter has no nodes/proxy (its GET reaches the kubelet's exec) and no pods/exec" || fail "meter can reach the node proxy"
+np=1
+for spec in "get nodes/proxy" "create nodes/proxy" "create pods/exec -n default" "create pods/attach -n default"; do
+  if can $spec --as=$METER_SA; then echo "  meter CAN: $spec"; np=0; fi
+done
+[ $np = 1 ] && pass "meter has no nodes/proxy (its GET reaches the kubelet's exec), no pods/exec, no pods/attach" || fail "meter can reach the node proxy or exec"
 ! can get configmaps -n krateo-system --as=$METER_SA && pass "meter reads the rollout record by name only" || fail "meter reads every ConfigMap in krateo-system"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
   && ! can get secrets --all-namespaces --as=$METER_SA && ! can delete pods -n default --as=$METER_SA && ! can get configmaps -n kube-system --as=$METER_SA; } \
@@ -148,7 +151,7 @@ for i in $(seq 40); do
 done
 [ "$code" = 200 ] && pass "meter ServiceAccount reads https://<InternalIP>:10250/stats/summary, certificate verified against the cluster CA (HTTP $code)" \
   || fail "kubelet read with the cluster CA: HTTP $code (cert verification or nodes/stats grant): $(curl -sS -o /dev/null --cacert "$WORK/ca.crt" "https://$NODE_IP:10250/stats/summary" 2>&1 | head -3)"
-code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/ca.crt" -H "Authorization: Bearer $(k -n krateo-system create token hm-cmp-usage-collector-index-writer --duration 10m)" "https://$NODE_IP:10250/stats/summary" 2>/dev/null)
+code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/ca.crt" -H "Authorization: Bearer $(k -n krateo-system create token cmp-usage-collector-index-writer --duration 10m)" "https://$NODE_IP:10250/stats/summary" 2>/dev/null)
 [ "$code" = 403 ] && pass "a ServiceAccount without nodes/stats is refused by the kubelet (HTTP 403)" || fail "writer ServiceAccount on the kubelet: HTTP $code"
 
 step "2b. the collector's Service selects the collector pods only"
