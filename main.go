@@ -49,7 +49,7 @@ func main() {
 	leaderElection := flag.Bool("leader-election", env.Bool(e("LEADER_ELECTION"), false), "Use leader election (only the leader collects).")
 	showbackURL := flag.String("showback-url", env.String(e("SHOWBACK_URL"), ""), "showback base URL, e.g. http://showback.krateo-system.svc:8080 (required).")
 	org := flag.String("org", env.String(e("ORG"), "default"), "UsageRecord.org stamped on every record.")
-	svc := flag.String("service", env.String(e("SERVICE"), "openstack"), "UsageRecord.service (the OpenStack chart's serviceContract.service.name).")
+	blueprint := flag.String("blueprint", env.String(e("BLUEPRINT"), "openstack"), "UsageRecord.blueprint and health_records.blueprint: the blueprint name the usage is attributed to (not a price key).")
 	source := flag.String("source", env.String(e("SOURCE"), serviceName), "UsageRecord.source.")
 	interval := flag.Duration("interval", env.Duration(e("INTERVAL"), 5*time.Minute), "Usage window; must equal the OpenStack chart's serviceContract.usage.interval the price list is built on.")
 	tick := flag.Duration("tick", env.Duration(e("TICK"), 30*time.Second), "How often the current window is attempted for installs that have not completed it.")
@@ -180,7 +180,7 @@ func main() {
 
 	col := &collector.Collector{
 		Cfg: collector.Config{
-			Org: *org, Service: *svc, Source: *source, Interval: *interval, Tick: *tick,
+			Org: *org, Blueprint: *blueprint, Source: *source, Interval: *interval, Tick: *tick,
 			PerChildTimeout: *perChild, Capacity: *capacity, OpenStackInterface: *iface,
 			Discovery: discovery.Options{KeystoneService: *keystoneSvc, ChildClusterDomain: *childDomain, HostClusterDomain: *hostDomain},
 			Reader: collector.ReaderConfig{Username: *readerUser, DomainID: *readerDomain, Role: *readerRole,
@@ -242,7 +242,7 @@ func main() {
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		fail(err, "readyz")
 	}
-	log.Info("starting", "version", build, "showback", *showbackURL, "org", *org, "service", *svc, "interval", interval.String(), "capacity", *capacity,
+	log.Info("starting", "version", build, "showback", *showbackURL, "org", *org, "blueprint", *blueprint, "interval", interval.String(), "capacity", *capacity,
 		"health", *healthOn, "healthTable", *chDB+"."+*chTable)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		fail(err, "manager stopped")

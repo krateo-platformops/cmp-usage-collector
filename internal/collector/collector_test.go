@@ -300,7 +300,7 @@ func newRig(t *testing.T, capacity string, integ *integrity.Config) *rig {
 	rf := &readersFake{data: map[store.Key]map[string][]byte{}, ann: map[store.Key]map[string]string{}}
 	r := &rig{alice: a, bob: b, sb: s, child: cf, readers: rf, host: k, now: time.Date(2026, 11, 1, 10, 1, 0, 0, time.UTC)}
 	r.col = &collector.Collector{
-		Cfg: collector.Config{Org: "default", Service: "openstack", Source: "cmp-usage-collector",
+		Cfg: collector.Config{Org: "default", Blueprint: "openstack", Source: "cmp-usage-collector",
 			Interval: 5 * time.Minute, Tick: 30 * time.Second, PerChildTimeout: 10 * time.Second, Capacity: capacity,
 			Discovery: discovery.Options{KeystoneService: "keystone-api"},
 			Reader: collector.ReaderConfig{Username: "krateo-usage-reader", DomainID: "default", Role: "reader",
@@ -520,7 +520,7 @@ func TestCollectStampsParentTenant(t *testing.T) {
 	}
 	ws := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	for _, rec := range alice {
-		if rec.Tenant != "alice" || rec.RecordID != showback.RecordID(rec.Org, rec.Tenant, rec.Service, rec.ResourceID, rec.Metric, rec.WindowStart) || !rec.WindowStart.Equal(ws) {
+		if rec.Tenant != "alice" || rec.RecordID != showback.RecordID(rec.Org, rec.Tenant, rec.Blueprint, rec.ResourceID, rec.Metric, rec.WindowStart) || !rec.WindowStart.Equal(ws) {
 			t.Fatalf("bad record: %+v", rec)
 		}
 		if rec.Tags[collector.TagChild] != "acme" {

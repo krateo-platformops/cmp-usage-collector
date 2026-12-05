@@ -264,7 +264,7 @@ PRICES=$(python3 -I -c '
 import json
 m={"instances.count":"count","vcpu.used":"cores","ram.used":"MiB","storage.used":"GiB","floating_ips.count":"count",
    "vcpu.capacity":"cores","ram.capacity":"MiB","storage.capacity":"GiB"}
-print(json.dumps([{"priceListId":"TEST-kind","service":"openstack","metric":k,"unit":u+"-window",
+print(json.dumps([{"priceListId":"TEST-kind","blueprint":"openstack","metric":k,"unit":u+"-window",
   "unitPrice":0.0 if k.endswith(".capacity") else 1.0,"currency":"EUR","validFrom":"2026-01-01T00:00:00Z"} for k,u in m.items()]))')
 out=$(curlpod pl "curl -s -XPOST http://showback.krateo-system.svc:8080/v1/pricelists -d '$PRICES'")
 echo "$out" | grep -q '"upserted":8' && pass "price list loaded (TEST prices)" || fail "price list: $out"

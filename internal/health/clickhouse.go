@@ -14,21 +14,21 @@ import (
 	"sync"
 )
 
-// TableDDL is the emitter's ch_bootstrap_health_table statement, verbatim (database and table
-// substituted).
+// TableDDL is the emitter's ch_bootstrap_health_table statement (database and table substituted),
+// with the emitter's `service` column named `blueprint`: it has always held the blueprint name.
 func TableDDL(database, table string) string {
 	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s.%s ("+
 		" record_id String,"+
 		" org LowCardinality(String),"+
 		" tenant LowCardinality(String),"+
-		" service LowCardinality(String),"+
+		" blueprint LowCardinality(String),"+
 		" component LowCardinality(String),"+
 		" status Enum8('OK' = 1, 'Warning' = 2, 'Critical' = 3, 'Unknown' = 4),"+
 		" reason String,"+
 		" checked_at DateTime64(3, 'UTC') DEFAULT now64(3)"+
 		") ENGINE = ReplacingMergeTree(checked_at)"+
 		" PARTITION BY toYYYYMM(checked_at)"+
-		" ORDER BY (org, tenant, service, component, record_id)", database, table)
+		" ORDER BY (org, tenant, blueprint, component, record_id)", database, table)
 }
 
 // Write failure reasons (metric label values).
@@ -122,9 +122,17 @@ func (w *Writer) bootstrap(ctx context.Context) error {
 	if done {
 		return nil
 	}
-	ddl := TableDDL(w.Database, w.Table)
-	err := w.query(ctx, ddl, "", nil)
+	// A table that still has the old `service` column is refused, untouched.
+	err := w.refuseLegacy(ctx)
 	var we *WriteError
+	if err != nil {
+		if errors.As(err, &we) && we.Reason == ReasonCHRefused {
+			we.Reason = ReasonCHBootstrap
+		}
+		return err
+	}
+	ddl := TableDDL(w.Database, w.Table)
+	err = w.query(ctx, ddl, "", nil)
 	if errors.As(err, &we) && we.Code == codeUnknownDatabase {
 		if err = w.query(ctx, "CREATE DATABASE IF NOT EXISTS "+w.Database, "", nil); err == nil {
 			err = w.query(ctx, ddl, "", nil)
@@ -142,7 +150,60 @@ func (w *Writer) bootstrap(ctx context.Context) error {
 	return nil
 }
 
+// StageSuffix names the copy the manual migration builds next to the table.
+const StageSuffix = "__blueprint_mig"
+
+// MigrationSQL is the documented manual procedure (docs/usage.md, "Migrating an existing
+// health table") that an administrator runs to rename the old `service` column `blueprint`: a
+// copy of the table from TableDDL, the rows copied as they are (record_id included), a count
+// check, the swap, and the drop of the old table. `service` is in the sorting key, so the column
+// cannot be renamed in place. The collector never runs it: its ClickHouse user holds only
+// INSERT and CREATE TABLE on the one table. Run the statements in order; the count check must
+// show two equal numbers before the third statement.
+func MigrationSQL(database, table string) []string {
+	stage := table + StageSuffix
+	create := strings.Replace(TableDDL(database, table), "CREATE TABLE IF NOT EXISTS "+database+"."+table+" (", "CREATE TABLE "+database+"."+stage+" (", 1)
+	return []string{
+		create,
+		fmt.Sprintf("INSERT INTO %[1]s.%[2]s (record_id, org, tenant, blueprint, component, status, reason, checked_at) "+
+			"SELECT record_id, org, tenant, service, component, status, reason, checked_at FROM %[1]s.%[3]s", database, stage, table),
+		fmt.Sprintf("SELECT (SELECT count() FROM %[1]s.%[2]s FINAL) AS old_rows, (SELECT count() FROM %[1]s.%[3]s FINAL) AS new_rows", database, table, stage),
+		fmt.Sprintf("EXCHANGE TABLES %[1]s.%[2]s AND %[1]s.%[3]s", database, table, stage),
+		fmt.Sprintf("DROP TABLE %s.%s", database, stage),
+	}
+}
+
+// scalar runs a query that answers one value.
+func (w *Writer) scalar(ctx context.Context, sql string) (string, error) {
+	var out strings.Builder
+	if err := w.do(ctx, sql, "", nil, &out); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// refuseLegacy fails the bootstrap, changing nothing, when the table exists with the old
+// `service` column: writing `blueprint` rows into it would be refused row by row, and the
+// collector may not rebuild it (see MigrationSQL). A table that is new, absent or already
+// migrated passes.
+func (w *Writer) refuseLegacy(ctx context.Context) error {
+	n, err := w.scalar(ctx, fmt.Sprintf("SELECT count() FROM system.columns WHERE database = '%s' AND table = '%s' AND name = 'service'", w.Database, w.Table))
+	if err != nil {
+		return err
+	}
+	if n == "" || n == "0" {
+		return nil
+	}
+	return &WriteError{Reason: ReasonCHBootstrap, Err: fmt.Errorf(
+		"%s.%s still has the old `service` column (renamed `blueprint`): an administrator must migrate it once, with the procedure in docs/usage.md (\"Migrating an existing health table\"); nothing was changed",
+		w.Database, w.Table)}
+}
+
 func (w *Writer) query(ctx context.Context, sql, database string, body []byte) error {
+	return w.do(ctx, sql, database, body, nil)
+}
+
+func (w *Writer) do(ctx context.Context, sql, database string, body []byte, answer io.Writer) error {
 	params := url.Values{"query": {sql}}
 	if database != "" {
 		params.Set("database", database)
@@ -166,6 +227,9 @@ func (w *Writer) query(ctx context.Context, sql, database string, body []byte) e
 	}
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if answer != nil && resp.StatusCode == http.StatusOK {
+		_, _ = answer.Write(msg)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &WriteError{Reason: ReasonCHRefused, Code: resp.Header.Get("X-ClickHouse-Exception-Code"),
 			Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(firstLine(string(msg))))}

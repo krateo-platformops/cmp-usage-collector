@@ -34,7 +34,7 @@ children, and for each OpenStack installation that has not completed the window 
 2. with the reader, takes one project-scoped token per project and reads Nova limits, Cinder quota
    usage and Neutron floating IPs. The admin-only capacity calls answer 403 and are reported, not
    escalated;
-3. stamps every sample with org, the **parent's** tenant, service, window and showback's
+3. stamps every sample with org, the **parent's** tenant, blueprint, window and showback's
    deterministic recordId, and posts them in one batch;
 4. cross-checks the reported usage against what the host cluster measures the child's compute
    pods using, and flags implausible ratios (metrics, `/status`, a platform Alert). A flag never

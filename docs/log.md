@@ -9,6 +9,24 @@ timestamp: 2026-11-14T00:00:00Z
 
 # Log
 
+## 2026-12-05 — `service` becomes `blueprint` (breaking)
+
+The value the collector stamps on usage and health rows was always the blueprint's name
+(`openstack`), so the field is renamed, with no alias:
+- Config: `record.service` / `CMP_USAGE_COLLECTOR_SERVICE` / `-service` become `record.blueprint` /
+  `CMP_USAGE_COLLECTOR_BLUEPRINT` / `-blueprint`. The chart schema refuses the old value key.
+- Usage: `UsageRecord.blueprint` in the `POST /v1/usage` body. This needs a showback that accepts
+  it (a showback with the rename refuses `service`), so showback is upgraded first or together.
+- Health: `cmp.health_records.blueprint`, in the table and in its sorting key. The collector does not
+  rebuild an existing table (its ClickHouse user holds only `INSERT, CREATE TABLE`, and that does not
+  change): if `cmp.health_records` exists with the old `service` column, the bootstrap fails as
+  `clickhouse_bootstrap` with a message naming the table, and changes nothing. An administrator migrates it
+  once with the documented SQL (docs/usage.md, "Migrating an existing health table"; `health.MigrationSQL`):
+  copy table from the DDL, `INSERT ... SELECT`, count check, `EXCHANGE TABLES`, drop. A new database or a
+  migrated table needs nothing. No estate has a `cmp` database today.
+- `record_id` is unchanged for both: the hash inputs and byte layout are the same, only the
+  variables are renamed, and a test pins known values. The `_service` component name is unchanged.
+
 ## 2026-11-16 — health rows go to `cmp.health_records`, through a platform-provisioned principal
 
 Agreed with observability, who owns the platform ClickHouse principals:

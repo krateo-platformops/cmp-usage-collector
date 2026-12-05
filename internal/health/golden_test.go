@@ -12,6 +12,33 @@ import (
 // (collect_health, run unmodified by hack/health-golden/gen.py with only its network call and
 // clock stubbed) wrote for each case. The collector must produce the same rows, field by
 // field, for the same catalog and the same answers.
+// emitterRow is a row as the upstream emitter wrote it: its column for the blueprint name is
+// still called "service". The collector's Record carries it as "blueprint"; the value and the
+// record_id (which hashes it) are the same.
+type emitterRow struct {
+	RecordID  string `json:"record_id"`
+	Org       string `json:"org"`
+	Tenant    string `json:"tenant"`
+	Service   string `json:"service"`
+	Component string `json:"component"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason"`
+	CheckedAt string `json:"checked_at"`
+}
+
+func (e emitterRow) record() Record {
+	return Record{RecordID: e.RecordID, Org: e.Org, Tenant: e.Tenant, Blueprint: e.Service, Component: e.Component,
+		Status: e.Status, Reason: e.Reason, CheckedAt: e.CheckedAt}
+}
+
+func records(rows []emitterRow) []Record {
+	out := make([]Record, len(rows))
+	for i, r := range rows {
+		out[i] = r.record()
+	}
+	return out
+}
+
 type goldenFile struct {
 	Emitter   string `json:"emitter"`
 	Now       int64  `json:"now"`
@@ -31,7 +58,7 @@ type goldenFile struct {
 			} `json:"endpoints"`
 		} `json:"catalog"`
 		Outcomes map[string]any `json:"outcomes"`
-		Rows     []Record       `json:"rows"`
+		Rows     []emitterRow   `json:"rows"`
 	} `json:"cases"`
 }
 
@@ -88,16 +115,16 @@ func TestRowsMatchTheUpstreamEmitter(t *testing.T) {
 			// The emitter stamps tenant "" on health rows; with tenant "" the collector's rows
 			// must be the emitter's, byte for byte.
 			got := Rows(g.Org, "", g.Service, ws, now, Evaluate(in, outcomeProbe(t, c.Outcomes)))
-			if !reflect.DeepEqual(got, c.Rows) {
+			if !reflect.DeepEqual(got, records(c.Rows)) {
 				gj, _ := json.MarshalIndent(got, "", " ")
-				wj, _ := json.MarshalIndent(c.Rows, "", " ")
+				wj, _ := json.MarshalIndent(records(c.Rows), "", " ")
 				t.Fatalf("rows differ from the emitter's\n got: %s\nwant: %s", gj, wj)
 			}
 			// With the CMP tenant only the tenant and the id it enters change, deterministically.
 			alice := Rows(g.Org, "alice", g.Service, ws, now, Evaluate(in, outcomeProbe(t, c.Outcomes)))
 			again := Rows(g.Org, "alice", g.Service, ws, now.Add(20*time.Second), Evaluate(in, outcomeProbe(t, c.Outcomes)))
 			for i := range alice {
-				w := c.Rows[i]
+				w := c.Rows[i].record()
 				a := alice[i]
 				if a.Tenant != "alice" || a.RecordID == w.RecordID || a.RecordID != RecordID(g.Org, "alice", g.Service, w.Component, ws) ||
 					a.RecordID != again[i].RecordID {

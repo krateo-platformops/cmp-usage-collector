@@ -81,7 +81,7 @@
       "additionalProperties": false,
       "required": [
         "org",
-        "service",
+        "blueprint",
         "source"
       ],
       "properties": {
@@ -89,7 +89,7 @@
           "type": "string",
           "minLength": 1
         },
-        "service": {
+        "blueprint": {
           "type": "string",
           "minLength": 1
         },

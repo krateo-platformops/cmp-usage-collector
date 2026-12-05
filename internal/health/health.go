@@ -103,19 +103,19 @@ type Record struct {
 	RecordID  string `json:"record_id"`
 	Org       string `json:"org"`
 	Tenant    string `json:"tenant"`
-	Service   string `json:"service"`
+	Blueprint string `json:"blueprint"`
 	Component string `json:"component"`
 	Status    string `json:"status"`
 	Reason    string `json:"reason"`
 	CheckedAt string `json:"checked_at"`
 }
 
-// RecordID is the emitter's deterministic_id(org, tenant, service, component, window): sha256
+// RecordID is the emitter's deterministic_id(org, tenant, <blueprint>, component, window), the field the emitter calls service,: sha256
 // over the NUL-terminated parts, first 32 hex characters, the window start rendered as UTC
 // RFC3339 (whole seconds, no fraction).
-func RecordID(org, tenant, service, component string, windowStart time.Time) string {
+func RecordID(org, tenant, blueprint, component string, windowStart time.Time) string {
 	h := sha256.New()
-	for _, p := range []string{org, tenant, service, component, windowStart.UTC().Format(time.RFC3339)} {
+	for _, p := range []string{org, tenant, blueprint, component, windowStart.UTC().Format(time.RFC3339)} {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
@@ -126,13 +126,13 @@ func RecordID(org, tenant, service, component string, windowStart time.Time) str
 func CheckedAt(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") }
 
 // Rows turns evaluated components into records, in order, with the consolidated row last.
-func Rows(org, tenant, service string, windowStart, checkedAt time.Time, comps []Component) []Record {
+func Rows(org, tenant, blueprint string, windowStart, checkedAt time.Time, comps []Component) []Record {
 	out := make([]Record, 0, len(comps))
 	at := CheckedAt(checkedAt)
 	for _, c := range comps {
 		out = append(out, Record{
-			RecordID: RecordID(org, tenant, service, c.Name, windowStart),
-			Org:      org, Tenant: tenant, Service: service,
+			RecordID: RecordID(org, tenant, blueprint, c.Name, windowStart),
+			Org:      org, Tenant: tenant, Blueprint: blueprint,
 			Component: c.Name, Status: c.Status, Reason: c.Reason, CheckedAt: at,
 		})
 	}

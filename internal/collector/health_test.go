@@ -94,7 +94,7 @@ func TestHealthRowsPerComponentWithTheCMPTenant(t *testing.T) {
 	for _, tenant := range []string{"alice", "bob"} {
 		for comp, w := range want {
 			row := s.row(tenant, comp, ws)
-			if row.Status+" "+row.Reason != w || row.Tenant != tenant || row.Org != "default" || row.Service != "openstack" ||
+			if row.Status+" "+row.Reason != w || row.Tenant != tenant || row.Org != "default" || row.Blueprint != "openstack" ||
 				row.CheckedAt != health.CheckedAt(r.now) {
 				t.Fatalf("%s/%s: %+v, want %s", tenant, comp, row, w)
 			}

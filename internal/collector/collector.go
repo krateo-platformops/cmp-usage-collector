@@ -5,7 +5,7 @@
 // cross-check the reported usage against what the host cluster sees the child use.
 //
 // Windows are aligned exactly like the blueprint's contract emitter (floor(now / interval)),
-// and a record's id is showback's deterministicID over (org, tenant, service, resource,
+// and a record's id is showback's deterministicID over (org, tenant, blueprint, resource,
 // metric, window start). So collecting a window again re-sends records with the same ids,
 // which showback replaces instead of adding.
 //
@@ -64,7 +64,7 @@ type ReaderConfig struct {
 // Config is the collector's behaviour.
 type Config struct {
 	Org                string
-	Service            string
+	Blueprint          string
 	Source             string
 	Interval           time.Duration
 	Tick               time.Duration
@@ -630,10 +630,10 @@ func (c *Collector) records(ch discovery.Child, in discovery.Install, ws, we tim
 		}
 		tags[TagChild] = ch.VCluster
 		out = append(out, showback.UsageRecord{
-			RecordID:    showback.RecordID(c.Cfg.Org, ch.Tenant, c.Cfg.Service, resource, s.Metric, ws),
+			RecordID:    showback.RecordID(c.Cfg.Org, ch.Tenant, c.Cfg.Blueprint, resource, s.Metric, ws),
 			Org:         c.Cfg.Org,
 			Tenant:      ch.Tenant,
-			Service:     c.Cfg.Service,
+			Blueprint:   c.Cfg.Blueprint,
 			ResourceID:  resource,
 			Metric:      s.Metric,
 			Quantity:    s.Quantity,

@@ -20,9 +20,10 @@ showback:
 record:
   # UsageRecord.org. showback requires a non-empty org.
   org: default
-  # UsageRecord.service: the OpenStack chart's serviceContract.service.name; the price list is
-  # keyed on it.
-  service: openstack
+  # UsageRecord.blueprint (and the health rows' blueprint): the blueprint name the usage is attributed
+  # to, the OpenStack chart's blueprint name; the price list is keyed on it. Renamed from
+  # record.service: the old key is refused by the schema.
+  blueprint: openstack
   # UsageRecord.source: tells these records apart from any other producer.
   source: cmp-usage-collector
 
@@ -160,6 +161,8 @@ health:
     # The collector's OWN ClickHouse user (never `default`): krateo-observability provisions it
     # and generates this Secret in-cluster (Helm-owned; never pre-create it). Grants, per table:
     #   GRANT INSERT, CREATE TABLE ON cmp.health_records TO usage_collector
+    # An existing table that still has the old `service` column makes the bootstrap fail, untouched:
+    # an administrator migrates it once (docs/usage.md, "Migrating an existing health table").
     # Its `password_sha256_hex` key is ClickHouse's own and is never read here.
     existingSecret: clickhouse-usage-collector-credentials
     usernameKey: username
