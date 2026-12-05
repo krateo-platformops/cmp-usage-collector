@@ -124,6 +124,7 @@ jobs:
           absent "$(helm template t $c $hm)" 'index-writer'
           [ "$(echo "$out3" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # only the writer, only configmaps
           refuse $hm --set 'hostMeter.metrics={bogus}'
+          refuse $hm --set 'hostMeter.metrics={compute.cpu,compute.cpu}'   # uniqueItems: a duplicate is refused
           refuse $hm --set-json 'hostMeter.indexWriter.adapterBlueprints=["x"]'   # removed: the record will carry the mode
           # the collector's Service selects the collector only, never the meter or the writer
           echo "$out3" | grep -A25 '^kind: Service$' | grep -q 'app.kubernetes.io/component: collector'
