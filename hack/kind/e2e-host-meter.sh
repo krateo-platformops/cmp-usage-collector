@@ -299,7 +299,7 @@ step "6. the meter (as its ServiceAccount, kubelet stats through the node proxy)
 "$WORK/fake-showback" -addr $SB_ADDR -log "$WORK/showback.jsonl" -fail-first 1 >"$WORK/showback.log" 2>&1 &
 PIDS+=("$!")
 sleep 1
-KUBECONFIG="$WORK/as-meter.kubeconfig" "$WORK/host-meter" meter --showback-url http://$SB_ADDR --org e2e \
+KUBECONFIG="$WORK/as-meter.kubeconfig" "$WORK/host-meter" meter --showback-url http://$SB_ADDR --showback-token-file "" --org e2e \
   --interval $INTERVAL --tick 10s --grace 10s --metrics-addr 127.0.0.1:18080 >"$WORK/meter.log" 2>&1 &
 MPID=$!; PIDS+=("$MPID")
 echo "  waiting for 4 windows (about 5 minutes)"
