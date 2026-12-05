@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
@@ -53,7 +54,8 @@ func main() {
 		w.WriteHeader(status)
 	})
 	fmt.Fprintln(os.Stderr, "fake-showback listening on", *addr)
-	if err := http.ListenAndServe(*addr, nil); err != nil {
+	srv := &http.Server{Addr: *addr, ReadHeaderTimeout: 10 * time.Second}
+	if err := srv.ListenAndServe(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
