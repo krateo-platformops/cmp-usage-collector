@@ -115,3 +115,27 @@ jobs:
           refuse --set showback.url=http://x $H --set health.alert.threshold=0
           refuse --set showback.url=http://x $H --set 'health.clickhouse.table=a;b'
           refuse --set showback.url=http://x $H --set health.clickhouse.password=x
+
+  # The collector's own client with a projected ServiceAccount token against showback's real
+  # TokenReview authorization (companion branch of krateo-platformops/showback until it is merged).
+  authz-kind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: krateo-platformops/showback
+          ref: feat/per-source-write-authz
+          path: showback-src
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.19.0
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          install_only: true
+      - name: Collector to showback with a projected token
+        run: SHOWBACK_SRC="$PWD/showback-src" bash hack/kind/e2e-authz.sh

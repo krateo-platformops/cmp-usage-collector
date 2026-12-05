@@ -28,7 +28,7 @@ step() { echo; echo "== $*"; }
 k() { kubectl --kubeconfig "$KCFG" --context "kind-$CLUSTER" "$@"; }
 
 docker system df
-free_gb=$(df -g "$WORK" | awk 'NR==2{print $4}')
+free_gb=$(( $(df -Pk "$WORK" | awk 'NR==2{print $4}') / 1048576 ))
 if [ "${free_gb:-0}" -lt 10 ]; then echo "only ${free_gb}G free, need 10G: not starting"; exit 1; fi
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then echo "cluster $CLUSTER already exists and is not ours: not touching it"; exit 1; fi
 
