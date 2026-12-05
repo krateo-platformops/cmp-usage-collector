@@ -24,6 +24,7 @@ KCFG="$WORK/authz.kubeconfig"
 PASS=0 FAIL=0
 pass() { PASS=$((PASS + 1)); echo "PASS  $*"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL  $*"; }
+diag() { k -n $NS get pods -o wide; k -n $NS describe pods -l app.kubernetes.io/name=showback | tail -40; k -n $NS logs deploy/sb-showback --tail=30; }
 step() { echo; echo "== $*"; }
 k() { kubectl --kubeconfig "$KCFG" --context "kind-$CLUSTER" "$@"; }
 
@@ -94,7 +95,7 @@ k -n $NS patch deploy sb-showback --type=json -p '[
  {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"bin","hostPath":{"path":"/opt/bin","type":"Directory"}}]},
  {"op":"add","path":"/spec/template/spec/securityContext/runAsUser","value":65532}]' >/dev/null
 k -n $NS rollout status deploy/clickhouse --timeout=300s >/dev/null && pass "clickhouse up" || { fail "clickhouse"; exit 1; }
-k -n $NS rollout status deploy/sb-showback --timeout=300s >/dev/null && pass "showback up (enforce)" || { fail "showback"; k -n $NS logs deploy/sb-showback --tail=20; exit 1; }
+k -n $NS rollout status deploy/sb-showback --timeout=300s >/dev/null && pass "showback up (enforce)" || { fail "showback"; diag; exit 1; }
 
 step "2. sender pods with the collector's projected token volume"
 # Same volume the collector chart renders: audience showback, 3600 s, path token.
