@@ -138,6 +138,20 @@ Sources, both admitted only for the record's `approved.digest`:
    a newer, unapproved chart while an older one is approved would be indexed under the approved digest:
    the namespace should carry the chart digest it ran (open point).
 
+## Showback authorization
+
+The meter posts with its own projected ServiceAccount token (audience `showback`, the collector's
+mechanism). Showback's values must list the meter's ServiceAccount with the source it posts
+(`hostMeter.source`, default `host-meter`); the default name derives from the release:
+
+```yaml
+# showback values
+auth:
+  writers:
+    - user: system:serviceaccount:<release-namespace>:<release>-cmp-usage-collector-host-meter
+      sources: [host-meter]
+```
+
 ## What this does not prove
 
 A digest proves which bytes ran, not what they did. A tenant can run a granted blueprint's image

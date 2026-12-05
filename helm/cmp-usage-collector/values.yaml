@@ -13,8 +13,18 @@ serviceAccount:
 # The showback engine (krateo-platformops/showback) the records are posted to. Required.
 # Its ingress NetworkPolicy must admit this collector's pods (label
 # app.kubernetes.io/name: cmp-usage-collector): see docs/configuration.md.
+#
+# showback authenticates writes with the ServiceAccount token of this release, projected with
+# the audience below (expirationSeconds 3600, rotated by the kubelet; the collector re-reads the
+# file on every request). showback's own values must authorize it:
+#   auth.writers:
+#     - user: system:serviceaccount:<release namespace>:<serviceAccount.name>
+#       sources: [<record.source>]     # cmp-usage-collector by default
+# Without that entry every write is refused (401/403).
 showback:
   url: ""
+  # Audience of the projected token; must equal showback's auth.audience.
+  tokenAudience: showback
 
 # What every record is stamped with.
 record:

@@ -59,6 +59,7 @@ func main() {
 	rolloutName := fs.String("rollout-name", env.String(e("HOST_METER_ROLLOUT_NAME"), "blueprint-rollout"), "Name of the blueprint rollout ConfigMap (read-only: which blueprints each tenant holds; <name>.tested-digest).")
 	// meter
 	showbackURL := fs.String("showback-url", env.String(e("SHOWBACK_URL"), ""), "showback base URL (meter; required).")
+	tokenFile := fs.String("showback-token-file", env.String(e("SHOWBACK_TOKEN_FILE"), "/var/run/secrets/showback/token"), "Projected ServiceAccount token (audience showback) sent to showback as a Bearer token, re-read on every request. Empty: send none.")
 	org := fs.String("org", env.String(e("ORG"), "default"), "UsageRecord.org.")
 	source := fs.String("source", env.String(e("HOST_METER_SOURCE"), hostmeter.DefaultSource), "UsageRecord.source.")
 	interval := fs.Duration("interval", env.Duration(e("HOST_METER_INTERVAL"), 5*time.Minute), "Usage window.")
@@ -132,7 +133,7 @@ func main() {
 			Cfg: hostmeter.Config{Org: *org, Source: *source, Interval: *interval, Grace: *grace, MaxLate: *maxLate,
 				Metrics: set, PlatformBlueprint: *platformBP, DryRun: *dryRun},
 			Cluster: &hostmeter.Kube{Reader: kc, Clientset: cs, IndexNamespace: *indexNS, RolloutNamespace: *rolloutNS, RolloutName: *rolloutName},
-			Sink:    newShowbackClient(*showbackURL, *httpTimeout),
+			Sink:    newShowbackClient(*showbackURL, *tokenFile, *httpTimeout),
 			Log:     log.WithName("host-meter"),
 			Metrics: hostmeter.NewMetrics(reg),
 		}
@@ -169,8 +170,8 @@ func main() {
 
 // newShowbackClient is the one place the meter's showback client is built, so its HTTP client
 // is wired like the collector's.
-func newShowbackClient(url string, timeout time.Duration) *showback.Client {
-	return &showback.Client{BaseURL: url, HTTP: &http.Client{Timeout: timeout}}
+func newShowbackClient(url, tokenFile string, timeout time.Duration) *showback.Client {
+	return &showback.Client{BaseURL: url, TokenFile: tokenFile, HTTP: &http.Client{Timeout: timeout}}
 }
 
 func serve(addr string, reg *prometheus.Registry, log logr.Logger) {
