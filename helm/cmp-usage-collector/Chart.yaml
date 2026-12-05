@@ -20,3 +20,7 @@ home: https://github.com/krateo-platformops/cmp-usage-collector
 # appVersion against tags in these repos; without it the pin is unresolvable and refused.
 sources:
   - https://github.com/krateo-platformops/cmp-usage-collector
+# installer attributes a published chart to its publisher through this annotation of the chart itself
+# (it reads `helm show chart`), and checks the publisher's retracted-versions.yaml accordingly.
+annotations:
+  org.opencontainers.image.source: https://github.com/krateo-platformops/cmp-usage-collector
