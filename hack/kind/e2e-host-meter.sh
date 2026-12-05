@@ -125,7 +125,16 @@ can get configmaps/blueprint-rollout -n krateo-system --as=$METER_SA || { echo "
 [ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, the kubelet stats, the index and the rollout record" || fail "meter read grants"
 np=1
 for spec in "get nodes/proxy" "create nodes/proxy" "create pods/exec -n default" "create pods/attach -n default"; do
-  if can $spec --as=$METER_SA; then echo "  meter CAN: $spec"; np=0; fi
+  if can $spec --as=$METER_SA; then echo "  meter CAN: $spec"; np=0
+    verb=${spec%% *}; rest=${spec#* }; res=${rest%% *}
+    cat <<YAML | k create -f - -o jsonpath='{.status.reason}{"\n"}' 2>&1 | sed 's/^/    SAR reason: /'
+apiVersion: authorization.k8s.io/v1
+kind: SubjectAccessReview
+spec:
+  user: $METER_SA
+  resourceAttributes: {verb: $verb, resource: ${res%%/*}, subresource: ${res#*/}}
+YAML
+  fi
 done
 [ $np = 1 ] && pass "meter has no nodes/proxy (its GET reaches the kubelet's exec), no pods/exec, no pods/attach" || fail "meter can reach the node proxy or exec"
 ! can get configmaps -n krateo-system --as=$METER_SA && pass "meter reads the rollout record by name only" || fail "meter reads every ConfigMap in krateo-system"
