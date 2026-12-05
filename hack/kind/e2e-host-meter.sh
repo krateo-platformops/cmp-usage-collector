@@ -123,31 +123,30 @@ done
 can get nodes/stats --as=$METER_SA && can list nodes --as=$METER_SA || { echo "  meter cannot read nodes or nodes/stats"; ok=0; }
 can get configmaps/blueprint-rollout -n krateo-system --as=$METER_SA || { echo "  meter cannot read the rollout record"; ok=0; }
 [ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, the kubelet stats, the index and the rollout record" || fail "meter read grants"
-np=1
-for spec in "get nodes/proxy" "create nodes/proxy" "create pods/exec -n default" "create pods/attach -n default"; do
-  if can $spec --as=$METER_SA; then echo "  meter CAN: $spec"; np=0
-    verb=${spec%% *}; rest=${spec#* }; res=${rest%% *}
-    cat <<YAML | k create -f - -o yaml 2>&1 | sed 's/^/    SAR: /'
+# A SubjectAccessReview evaluated AS the meter ServiceAccount (user and the groups the apiserver
+# gives every ServiceAccount): prints "<allowed>|<reason>". The reason names the granting binding.
+NS_OF_METER=krateo-system
+sar() { # verb resource [subresource] [namespace]
+  cat <<YAML | k create -f - -o jsonpath='{.status.allowed}|{.status.reason}' 2>&1
 apiVersion: authorization.k8s.io/v1
 kind: SubjectAccessReview
 spec:
   user: $METER_SA
-  resourceAttributes: {verb: $verb, resource: ${res%%/*}, subresource: ${res#*/}}
+  groups: [system:serviceaccounts, system:serviceaccounts:$NS_OF_METER, system:authenticated]
+  resourceAttributes: {verb: $1, resource: $2, subresource: "${3:-}", namespace: "${4:-}"}
 YAML
-  fi
+}
+case "$METER_SA" in system:serviceaccount:krateo-system:?*) ;; *) fail "METER_SA is not a ServiceAccount username: '$METER_SA'"; exit 1;; esac
+# planted controls: the probe must see the chart's grant and a denial, else the instrument is wrong
+c1=$(sar get nodes stats); c2=$(sar delete nodes "")
+case "$c1" in "true|"*hm-cmp-usage-collector-host-meter*) pass "probe control: get nodes/stats ALLOWED, ${c1#true|}";; *) fail "probe control get nodes/stats: '$c1'";; esac
+case "$c2" in "false|"*|"|"*) pass "probe control: delete nodes DENIED ('${c2#*|}')";; *) fail "probe control delete nodes: '$c2'";; esac
+np=1
+for spec in "get nodes proxy" "create nodes proxy" "update nodes proxy" "patch nodes proxy" "create pods exec default" "create pods attach default" "create pods portforward default"; do
+  set -- $spec; r=$(sar "$1" "$2" "$3" "${4:-}")
+  case "$r" in false\|*|\|*) ;; *) echo "  meter NOT denied: $spec -> '$r'"; np=0;; esac
 done
-if [ $np = 0 ]; then
-  echo "  ClusterRoleBindings reaching the meter ServiceAccount (name, role):"
-  k get clusterrolebindings -o json | python3 -c '
-import json,sys
-sa,ns=sys.argv[1].split(":")[-1],sys.argv[1].split(":")[-2]
-for b in json.load(sys.stdin)["items"]:
-    for s in b.get("subjects") or []:
-        if (s["kind"]=="ServiceAccount" and s["name"]==sa and s.get("namespace")==ns) or (s["kind"]=="Group" and s["name"] in ("system:serviceaccounts","system:authenticated","system:serviceaccounts:"+ns)) or (s["kind"]=="User" and s["name"]==sys.argv[1]):
-            print("   ",b["metadata"]["name"],"->",b["roleRef"]["name"],"via",s["kind"],s["name"])' $METER_SA
-  k get clusterrole hm-cmp-usage-collector-host-meter -o jsonpath='{.rules}' | sed 's/^/  rendered ClusterRole rules: /'; echo
-fi
-[ $np = 1 ] && pass "meter has no nodes/proxy (its GET reaches the kubelet's exec), no pods/exec, no pods/attach" || fail "meter can reach the node proxy or exec"
+[ $np = 1 ] && pass "meter is denied nodes/proxy (its GET reaches the kubelet's exec), pods/exec, pods/attach, pods/portforward" || fail "meter can reach the node proxy or exec"
 ! can get configmaps -n krateo-system --as=$METER_SA && pass "meter reads the rollout record by name only" || fail "meter reads every ConfigMap in krateo-system"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
   && ! can get secrets --all-namespaces --as=$METER_SA && ! can delete pods -n default --as=$METER_SA && ! can get configmaps -n kube-system --as=$METER_SA; } \
