@@ -117,7 +117,7 @@ jobs:
           refuse --set showback.url=http://x $H --set health.clickhouse.password=x
 
   # The collector's own client with a projected ServiceAccount token against showback's real
-  # TokenReview authorization (companion branch of krateo-platformops/showback until it is merged).
+  # TokenReview authorization (showback 0.3.0, the first release that enforces it).
   authz-kind:
     runs-on: ubuntu-latest
     steps:
@@ -125,7 +125,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: krateo-platformops/showback
-          ref: feat/per-source-write-authz
+          ref: 778a43859b78b0859503e7fbb712517bad22de9b # 0.3.0
           path: showback-src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
