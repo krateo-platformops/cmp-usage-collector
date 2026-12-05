@@ -27,6 +27,11 @@ type ContainerStat struct {
 type Cluster interface {
 	// TenantNamespaces maps each namespace carrying krateo.io/tenant-user to that value.
 	TenantNamespaces(ctx context.Context) (map[string]string, error)
+	// SandboxRuns maps each sandbox run namespace that has a tenant annotation to what the
+	// platform stamped on it.
+	SandboxRuns(ctx context.Context) (map[string]SandboxRun, error)
+	// Records reads the blueprint records (approved.digest, approved.metering), uncached.
+	Records(ctx context.Context) (map[string]blueprintindex.Record, error)
 	Pods(ctx context.Context, namespaces []string) ([]corev1.Pod, error)
 	PVCs(ctx context.Context, namespaces []string) ([]corev1.PersistentVolumeClaim, error)
 	// Summary returns the kubelets' container stats by "<namespace>/<pod>" then container name. A
@@ -84,6 +89,8 @@ type Runner struct {
 	next     time.Time // oldest window not yet written
 	lastOK   time.Time // the last successful sample
 	indexVer string
+	// sbxRefused is the (namespace, reason) pairs already counted and logged.
+	sbxRefused map[string]struct{}
 }
 
 func (r *Runner) now() time.Time {
@@ -137,6 +144,30 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return r.fail("namespaces", err)
 	}
+	// Sandbox run namespaces are metered under the tenant the platform stamped on them. A
+	// namespace that is also a tenant namespace stays a tenant namespace.
+	runs, err := r.Cluster.SandboxRuns(ctx)
+	if err != nil {
+		return r.fail("sandbox namespaces", err)
+	}
+	for ns := range tenants {
+		delete(runs, ns)
+	}
+	var records map[string]blueprintindex.Record
+	if len(runs) > 0 {
+		if records, err = r.Cluster.Records(ctx); err != nil {
+			return r.fail("records", err)
+		}
+	}
+	sbx := r.resolveSandboxes(runs, records)
+	all := make(map[string]string, len(tenants)+len(runs))
+	for ns, t := range tenants {
+		all[ns] = t
+	}
+	for ns, run := range runs {
+		all[ns] = run.Tenant
+	}
+	tenants = all
 	var nss []string
 	for ns := range tenants {
 		nss = append(nss, ns)
@@ -183,7 +214,7 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		if !ok || tenant == "" {
 			continue
 		}
-		snap, verdicts := r.snapshotPod(p, tenant, ix, gr, now)
+		snap, verdicts := r.snapshotPod(p, tenant, ix, gr, sbx, now)
 		seen[p.UID] = true
 		r.snaps[p.UID] = snap
 		for _, c := range snap.ctrs {
@@ -254,6 +285,13 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		}
 		ck := c.Namespace + "/" + c.Name
 		bp := pickBlueprint(mounts[ck])
+		if sv, isRun := sbx[c.Namespace]; isRun {
+			// The usage of a run namespace goes where the namespace goes.
+			if sv.skip {
+				continue
+			}
+			bp = sv.blueprint
+		}
 		if bp == "" {
 			if skippedMounts[ck] {
 				continue // mounted only by adapter-metered workloads

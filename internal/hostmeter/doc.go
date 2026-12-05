@@ -11,6 +11,10 @@
 //     tenant-writable and never read for attribution.
 //   - entitlement: a digest match counts for blueprint X only if the pod's tenant is granted X in
 //     the blueprint rollout record; otherwise the container is _unattributed.
+//   - sandbox run namespaces (label krateo.io/sandbox-run-id, stamped by the platform and protected
+//     from every other identity): the whole namespace is attributed to the blueprint named by its
+//     label only if its krateo.io/chart-digest annotation equals the blueprint record's
+//     approved.digest; otherwise it is _unattributed (see sandbox.go).
 //   - quantity: pod and container timestamps times pod-spec requests, and the kubelet's
 //     cumulative CPU counter (usageCoreNanoSeconds) as deltas, whichever is greater per window;
 //     memory working set and PVC capacity are sampled gauges.

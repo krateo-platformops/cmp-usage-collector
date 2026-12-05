@@ -77,7 +77,7 @@ func (r *Runner) classify(pod *corev1.Pod, tenant, imageID string, ix *blueprint
 // snapshotPod records the pod's started containers (init and regular), each attributed on its
 // own so a pod mixing two blueprints' images is split, not mislabelled. It returns the snapshot
 // and the per-container verdicts by container name.
-func (r *Runner) snapshotPod(pod *corev1.Pod, tenant string, ix *blueprintindex.Index, gr *Grants, now time.Time) (*podSnap, map[string]verdict) {
+func (r *Runner) snapshotPod(pod *corev1.Pod, tenant string, ix *blueprintindex.Index, gr *Grants, sbx map[string]verdict, now time.Time) (*podSnap, map[string]verdict) {
 	s := &podSnap{ns: pod.Namespace, tenant: tenant, lastSeen: now}
 	verdicts := map[string]verdict{}
 	add := func(specs []corev1.Container, statuses []corev1.ContainerStatus) {
@@ -105,7 +105,10 @@ func (r *Runner) snapshotPod(pod *corev1.Pod, tenant string, ix *blueprintindex.
 			if start.IsZero() {
 				continue
 			}
-			v := r.classify(pod, tenant, cs.ImageID, ix, gr)
+			v, isRun := sbx[pod.Namespace]
+			if !isRun {
+				v = r.classify(pod, tenant, cs.ImageID, ix, gr)
+			}
 			verdicts[c.Name] = v
 			if v.skip {
 				r.Metrics.skipped(v.reason)

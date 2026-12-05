@@ -12,6 +12,7 @@ type Metrics struct {
 	gaps       prometheus.Counter
 	skippedC   *prometheus.CounterVec
 	fallbackC  *prometheus.CounterVec
+	sbxRefused *prometheus.CounterVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -24,12 +25,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		gaps:       prometheus.NewCounter(prometheus.CounterOpts{Name: "host_meter_window_gaps_total", Help: "Windows never written (host unreadable past the retry limit). Never zero-filled."}),
 		skippedC:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_skipped_containers_total", Help: "Container observations not metered here (adapter-metered blueprints)."}, []string{"reason"}),
 		fallbackC:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_unattributed_containers_total", Help: "Container observations billed as _unattributed."}, []string{"reason"}),
+		sbxRefused: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_sandbox_refused_total", Help: "Sandbox run namespaces whose chart digest is not the blueprint's approved digest (billed as _unattributed), once per namespace and reason."}, []string{"reason"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC)
+		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC, m.sbxRefused)
 	}
 	return m
 }
 
-func (m *Metrics) skipped(reason string)  { m.skippedC.WithLabelValues(reason).Inc() }
-func (m *Metrics) fallback(reason string) { m.fallbackC.WithLabelValues(reason).Inc() }
+func (m *Metrics) skipped(reason string)        { m.skippedC.WithLabelValues(reason).Inc() }
+func (m *Metrics) fallback(reason string)       { m.fallbackC.WithLabelValues(reason).Inc() }
+func (m *Metrics) sandboxRefused(reason string) { m.sbxRefused.WithLabelValues(reason).Inc() }

@@ -29,10 +29,22 @@ type fakeCluster struct {
 	podsErr  error
 	grants   *Grants
 	index    *blueprintIndex
+	runs     map[string]SandboxRun
+	records  map[string]blueprintindex.Record
 }
 
 func (f *fakeCluster) TenantNamespaces(context.Context) (map[string]string, error) {
 	return f.tenants, nil
+}
+func (f *fakeCluster) SandboxRuns(context.Context) (map[string]SandboxRun, error) {
+	out := map[string]SandboxRun{}
+	for k, v := range f.runs {
+		out[k] = v
+	}
+	return out, nil
+}
+func (f *fakeCluster) Records(context.Context) (map[string]blueprintindex.Record, error) {
+	return f.records, nil
 }
 func (f *fakeCluster) Pods(_ context.Context, _ []string) ([]corev1.Pod, error) {
 	return f.pods, f.podsErr

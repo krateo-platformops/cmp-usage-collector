@@ -2,6 +2,13 @@
 
 ## 0.4.1 (unreleased)
 
+- The host meter meters sandbox run namespaces (`bp-sbx-<runId>`, label `krateo.io/sandbox-run-id`)
+  under the tenant stamped on them, and attributes their usage to the blueprint only when the
+  namespace's `krateo.io/chart-digest` equals the blueprint record's `approved.digest`. An absent,
+  malformed or different digest is billed as `_unattributed` and counted in
+  `host_meter_sandbox_refused_total{reason=absent|malformed|mismatch}`, once per namespace and
+  reason. Tenant namespaces are unchanged. See `docs/host-meter.md`.
+
 - The record id now follows showback 0.4.0: `deterministicID(source, org, tenant, blueprint,
   resourceId, metric, windowStart)`, with the source first. The collector posts with
   `cmp-usage-collector` and the host meter with `host-meter`, and each id is derived from the
