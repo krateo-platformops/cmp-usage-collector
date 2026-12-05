@@ -221,10 +221,12 @@ sandbox() { # run blueprint image [command...]
   pod "bp-sbx-$run" probe "$img" 0 10m 8Mi "$@"
 }
 APPROVED=sha256:$(printf 'a%.0s' $(seq 64)); OTHER=sha256:$(printf 'b%.0s' $(seq 64))
-record() { k -n krateo-blueprint-records create configmap "blueprint-record-$1" --from-literal=approved.digest=$APPROVED --from-literal=chart.digest=$APPROVED >/dev/null; }
+record() { k -n krateo-blueprint-records create configmap "blueprint-record-$1" --from-literal=approved.digest=$APPROVED --from-literal=chart.digest=$APPROVED ${2:+--from-literal=approved.metering=$2} ${3:+--from-literal=chart.metering=$3} >/dev/null; }
 sandbox r1 bpx "$IMG_X"; sandbox r2 bpy "$IMG_Y" "$SLEEP"; sandbox r3 openstack "$IMG_OS"; sandbox r4 platform "$IMG_PLAT" "$SLEEP"
-record bpx; record bpy; record openstack; record platform
-# the platform's blueprint rollout record: bpx for everyone, bpy only for alice; openstack for everyone
+record bpx; record bpy; record openstack adapter; record platform
+# bpx: a pending submission says adapter (chart.metering) but only approved.metering counts
+k -n krateo-blueprint-records patch configmap blueprint-record-bpx --type merge -p '{"data":{"chart.metering":"adapter"}}' >/dev/null
+# the platform's blueprint rollout record: bpx for everyone, bpy only for alice; openstack for everyone (adapter-metered)
 k -n krateo-system create configmap blueprint-rollout --from-literal=bpx.stage=all --from-literal=bpy.stage=selected \
   --from-literal=bpy.tenants=alice --from-literal=openstack.stage=all >/dev/null
 # a sandbox of an unapproved blueprint (no record): never indexed
@@ -303,7 +305,7 @@ echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "bpx entry holds the sandbox-
 idx bpx "$KEYX" | grep -q "$D_U" && fail "an image of a NON-approved chart was indexed for bpx" || pass "chartImages of a non-approved chart digest were refused"
 echo "$(idx bpy "$KEYX")" | grep -q "$D_Y" && pass "bpy entry holds the digest (sandbox and chartImages agree, one line)" || fail "bpy entry"
 [ "$(idx bpy "$KEYX" | tr , '\n' | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
-[ "$(idx openstack metering)" = host ] && [ "$(idx bpx metering)" = host ] && pass "metering mode: host while the record carries no metering key" || fail "metering modes"
+[ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes come from approved.metering: openstack=adapter, bpx=host (its pending chart.metering=adapter ignored)" || fail "metering modes"
 k -n krateo-blueprint-records get cm blueprint-images-ghost >/dev/null 2>&1 && fail "an entry exists for a blueprint with no record" || pass "no record, no entry (ghost sandbox ignored)"
 k -n krateo-blueprint-records get cm blueprint-images-bpx -o jsonpath='{.metadata.labels}' | grep -q 'krateo.io/blueprint-images' && pass "index labels set" || fail "index labels"
 # append-only: delete the sandbox run of bpx; the entry keeps the digest after the next passes
@@ -323,6 +325,7 @@ pod hm-alice ay "$IMG_Y" 1 10m 16Mi "$BURN"
 pod hm-alice au "$IMG_U" 1 20m 16Mi
 pod hm-alice ap "$IMG_X" 0 50m 16Mi        # not synced: the child's host-side control plane
 pod hm-alice apl "$IMG_PLAT" 1 50m 16Mi "$SLEEP"     # synced, digest in the platform entry
+pod hm-alice aos "$IMG_OS" 1 500m 128Mi     # adapter-metered blueprint: skipped
 pod hm-bob bx "$IMG_X" 1 200m 32Mi
 pod hm-bob by "$IMG_Y" 1 100m 16Mi "$SLEEP"          # a blueprint bob is NOT granted (bpy is selected for alice only)
 pod hm-plain px "$IMG_X" 1 1 1Gi            # namespace without the tenant label: out of scope
@@ -350,7 +353,7 @@ spec:
       volumeMounts: [{name: d, mountPath: /data}]
   volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]
 YAML
-for p in ax ay au ap apl; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=120s >/dev/null 2>&1 || fail "pod $p not Ready"; done
+for p in ax ay au ap apl aos; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=120s >/dev/null 2>&1 || fail "pod $p not Ready"; done
 k -n hm-bob wait --for=condition=Ready pod/bx pod/by --timeout=120s >/dev/null 2>&1; k -n hm-plain wait --for=condition=Ready pod/px --timeout=120s >/dev/null 2>&1
 pass "tenant pods running"
 kill "$WPID" >/dev/null 2>&1
@@ -403,6 +406,7 @@ for r in recs:
     need(r.get("source")=="host-meter","source %s"%r.get("source"))
     need(r["org"]=="e2e","org")
     need(r["tenant"] in ("alice","bob"),"tenant %s (out-of-scope namespace metered?)"%r["tenant"])
+    need(r["blueprint"]!="openstack" and "openstack" not in r["resourceId"],"adapter-mode blueprint metered")
     need(r["blueprint"] in ("bpx","bpy","_unattributed","_platform"),"blueprint %s"%r["blueprint"])
     need(r["blueprint"] not in ("_unattributed","_platform") or r["metric"]!="blueprint.active","blueprint.active on a fallback bucket")
 # dedupe by id (a re-post replaces); take the last windows
@@ -441,6 +445,7 @@ if errs:
     print("\n".join("  ASSERT: "+e for e in errs if e)); sys.exit(1)
 print("  windows:",len(wins),"records:",len(rows),"retried ids:",len(badids))
 PY
+grep -q '^host_meter_skipped_containers_total{reason="adapter"} [1-9]' "$WORK/meter.metrics" && pass "adapter-mode containers counted as skipped" || fail "skipped counter"
 grep -q '^host_meter_unattributed_containers_total{reason="not_indexed"} [1-9]' "$WORK/meter.metrics" && pass "unattributed containers counted" || fail "unattributed counter"
 { grep -iq 'secret' "$WORK/meter.log" "$WORK/writer.log"; } && fail "a log mentions secrets" || pass "no Secret access attempted"
 
