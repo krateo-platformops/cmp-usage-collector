@@ -94,13 +94,13 @@ func TestNoRecordNoEntry(t *testing.T) {
 }
 
 func TestSandboxObservationsAndAppendOnly(t *testing.T) {
-	objs := append(sandbox("run1", "bp", i1, i2), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved}))
+	objs := append(sandbox("run1", "bp", i1, i2), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved, blueprintindex.KeyApprovedMetering: "adapter"}))
 	w, c := newWriter(nil, objs...)
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	b := entry(t, c, "bp")
-	if len(b.Charts[approved]) != 2 || b.Mode != blueprintindex.ModeHost {
+	if len(b.Charts[approved]) != 2 || b.Mode != blueprintindex.ModeAdapter {
 		t.Fatalf("%v %q", b.Charts, b.Mode)
 	}
 	// The sandbox namespace is deleted; the index keeps what it learned.
@@ -209,5 +209,29 @@ func TestSandboxAdmittedWhenTestedDigestMatchesOrIsAbsent(t *testing.T) {
 		if b := entry(t, c, "bp"); len(b.Charts[approved]) != 1 {
 			t.Fatalf("%s: %v", name, b.Charts)
 		}
+	}
+}
+
+func TestMeteringComesFromTheApprovedRecordKey(t *testing.T) {
+	for _, tc := range []struct{ val, want string }{{"", blueprintindex.ModeHost}, {"host", blueprintindex.ModeHost}, {"adapter", blueprintindex.ModeAdapter}} {
+		data := map[string]string{blueprintindex.KeyApproved: approved, "chart.metering": "adapter"} // a pending submission's key is ignored
+		if tc.val != "" {
+			data[blueprintindex.KeyApprovedMetering] = tc.val
+		}
+		w, c := newWriter(nil, append(sandbox("r", "bp", i1), mkRecord("bp", data))...)
+		if err := w.Reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := entry(t, c, "bp").Mode; got != tc.want {
+			t.Fatalf("approved.metering=%q: index metering %q, want %q", tc.val, got, tc.want)
+		}
+	}
+	// a value outside adapter|host is never written
+	w, c := newWriter(nil, append(sandbox("r", "bp", i1), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved, blueprintindex.KeyApprovedMetering: "bogus"}))...)
+	_ = w.Reconcile(context.Background())
+	var l corev1.ConfigMapList
+	_ = c.List(context.Background(), &l, client.InNamespace(blueprintindex.Namespace), client.MatchingLabels{blueprintindex.LabelIndex: "true"})
+	if len(l.Items) != 0 {
+		t.Fatal("an index was written for an invalid approved.metering")
 	}
 }

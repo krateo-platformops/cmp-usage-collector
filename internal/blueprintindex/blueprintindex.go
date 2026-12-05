@@ -35,6 +35,9 @@ const (
 
 	KeyMetering = "metering"
 	KeyApproved = "approved.digest"
+	// KeyApprovedMetering is the record key the index metering must equal (adapter | host;
+	// absent means host).
+	KeyApprovedMetering = "approved.metering"
 
 	ModeHost    = "host"
 	ModeAdapter = "adapter"

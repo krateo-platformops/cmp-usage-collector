@@ -94,6 +94,9 @@ type Writer struct {
 
 type record struct {
 	approved, tested string
+	// metering is the record's approved.metering (adapter | host; absent is host). Never the
+	// pending submission's chart.metering: only what was approved is indexed.
+	metering string
 }
 
 func (w *Writer) ns() string {
@@ -192,6 +195,14 @@ func (w *Writer) records(ctx context.Context) (map[string]record, error) {
 		if !blueprintindex.ValidDigest(rec.approved) {
 			rec.approved = ""
 		}
+		switch m := strings.TrimSpace(cm.Data[blueprintindex.KeyApprovedMetering]); m {
+		case "", blueprintindex.ModeHost:
+			rec.metering = blueprintindex.ModeHost
+		case blueprintindex.ModeAdapter:
+			rec.metering = m
+		default:
+			rec.approved = "" // a value the guard would refuse: write nothing
+		}
 		out[name] = rec
 	}
 	return out, nil
@@ -263,9 +274,7 @@ func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission)
 	added := map[string]int{}
 	added["chart"] = next.Merge(rec.approved, keys(a.chart))
 	added["sandbox"] = next.Merge(rec.approved, keys(a.sandbox))
-	// The record carries no metering key yet, so every blueprint is host-metered. When the
-	// record contract gains one, it is read here (an absent key stays host).
-	mode := blueprintindex.ModeHost
+	mode := rec.metering
 	modeChanged := next.Mode != mode
 	next.Mode = mode
 

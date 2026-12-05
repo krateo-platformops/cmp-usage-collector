@@ -116,9 +116,11 @@ data:
 - An entry exists only for a blueprint that has a record
   `krateo-blueprint-records/blueprint-record-<name>`, and only under that record's
   `approved.digest`.
-- `metering` is `host` for every blueprint until the blueprint record carries a metering key; the
-  writer will copy it from the record (an absent key stays `host`). There is no configuration list:
-  the record is the single source. The meter already skips an entry whose mode is `adapter`.
+- `metering` is the record's `approved.metering` (`adapter` | `host`; absent is `host`), copied
+  verbatim. The writer never reads `chart.metering`, which can belong to a pending, unapproved
+  submission. The guard requires the index's `metering` to equal the record's `approved.metering`.
+  A value outside `adapter|host` writes nothing. There is no configuration list. The meter skips
+  an entry whose mode is `adapter`.
 - Who may write the ConfigMaps is enforced by an admission policy shipped separately; the writer's
   ServiceAccount is the one identity it admits.
 
