@@ -9,7 +9,7 @@
 # impersonation), so the chart's RBAC is what is exercised, and it is read-only for the meter.
 #
 # The index guard (the platform's Kyverno policy on blueprint-images-*) is installed from the released
-# blueprint-rollout chart (0.2.90), so the writer's index writes go through the real guard and its limits are asserted.
+# blueprint-rollout chart (0.2.91), so the writer's index writes go through the real guard and its limits are asserted.
 #
 # No image is built or pushed. Run it inside ONE heavy.sh call:
 #   ~/krateo/heavy.sh bash hack/kind/e2e-host-meter.sh
@@ -23,7 +23,7 @@ CLUSTER=${CLUSTER:-hostmeter-e2e}
 WORK=${WORK:-$ROOT/hack/.work/host-meter}
 KCFG="$WORK/kind.kubeconfig"
 GUARD_CHART=oci://ghcr.io/krateo-blueprints/charts/blueprint-rollout
-GUARD_VERSION=0.2.90 # the first release with the image index guard
+GUARD_VERSION=0.2.91 # image index guard with the approved.metering and index-follows-approval rules
 KYVERNO_CHART=3.9.2
 SB_ADDR=127.0.0.1:18081
 INTERVAL=1m
@@ -127,7 +127,7 @@ np=1
 for spec in "get nodes/proxy" "create nodes/proxy" "create pods/exec -n default" "create pods/attach -n default"; do
   if can $spec --as=$METER_SA; then echo "  meter CAN: $spec"; np=0
     verb=${spec%% *}; rest=${spec#* }; res=${rest%% *}
-    cat <<YAML | k create -f - -o jsonpath='{.status.reason}{"\n"}' 2>&1 | sed 's/^/    SAR reason: /'
+    cat <<YAML | k create -f - -o yaml 2>&1 | sed 's/^/    SAR: /'
 apiVersion: authorization.k8s.io/v1
 kind: SubjectAccessReview
 spec:
@@ -136,6 +136,17 @@ spec:
 YAML
   fi
 done
+if [ $np = 0 ]; then
+  echo "  ClusterRoleBindings reaching the meter ServiceAccount (name, role):"
+  k get clusterrolebindings -o json | python3 -c '
+import json,sys
+sa,ns=sys.argv[1].split(":")[-1],sys.argv[1].split(":")[-2]
+for b in json.load(sys.stdin)["items"]:
+    for s in b.get("subjects") or []:
+        if (s["kind"]=="ServiceAccount" and s["name"]==sa and s.get("namespace")==ns) or (s["kind"]=="Group" and s["name"] in ("system:serviceaccounts","system:authenticated","system:serviceaccounts:"+ns)) or (s["kind"]=="User" and s["name"]==sys.argv[1]):
+            print("   ",b["metadata"]["name"],"->",b["roleRef"]["name"],"via",s["kind"],s["name"])' $METER_SA
+  k get clusterrole hm-cmp-usage-collector-host-meter -o jsonpath='{.rules}' | sed 's/^/  rendered ClusterRole rules: /'; echo
+fi
 [ $np = 1 ] && pass "meter has no nodes/proxy (its GET reaches the kubelet's exec), no pods/exec, no pods/attach" || fail "meter can reach the node proxy or exec"
 ! can get configmaps -n krateo-system --as=$METER_SA && pass "meter reads the rollout record by name only" || fail "meter reads every ConfigMap in krateo-system"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
