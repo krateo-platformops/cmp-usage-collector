@@ -169,8 +169,6 @@ spec:
               value: {{ $hm.index.namespace | quote }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_INTERVAL
               value: {{ $w.interval | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_ADAPTER_BLUEPRINTS
-              value: {{ join "," $w.adapterBlueprints | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAMESPACE
               value: {{ $hm.rollout.namespace | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAME

@@ -584,14 +584,6 @@
                   "minLength": 1
                 }
               }
-            },
-            "adapterBlueprints": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "uniqueItems": true
             }
           }
         },

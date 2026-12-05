@@ -293,10 +293,6 @@ hostMeter:
       name: cmp-usage-collector-index-writer
     # Sandbox run namespaces are short-lived, so they are polled, not swept hourly.
     interval: 15s
-    # Blueprints metered by a provider-side adapter (index mode adapter): the meter skips their
-    # containers so nothing is billed twice. Every other blueprint is host-metered. The blueprint
-    # record carries no metering key, so this is explicit configuration.
-    adapterBlueprints: []
     # Read status.chartImages of the CompositionDefinitions.
     compositionDefinitions: true
     resources:

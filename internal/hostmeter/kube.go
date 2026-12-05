@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
@@ -17,8 +20,10 @@ import (
 
 // Kube is the Cluster backed by a Kubernetes API client. Every call is a read.
 type Kube struct {
-	Reader         client.Reader
-	Clientset      kubernetes.Interface
+	Reader client.Reader
+	// HTTP carries the pod's ServiceAccount token and trusts the cluster CA only (rest.HTTPClientFor).
+	// The kubelet's serving certificate is verified against that CA; there is no insecure mode.
+	HTTP           *http.Client
 	IndexNamespace string
 	// RolloutNamespace and RolloutName locate the blueprint rollout ConfigMap.
 	RolloutNamespace, RolloutName string
@@ -85,9 +90,24 @@ type summary struct {
 	} `json:"pods"`
 }
 
-// Summary reads every node's kubelet stats through the API server's node proxy
-// (nodes/proxy get). A node that cannot be read is reported in the error; the others still
-// answer.
+// kubeletURL is the node's kubelet stats endpoint, on its InternalIP (the address the kubelet's
+// serving certificate carries as a SAN), never through the API server's node proxy.
+func kubeletURL(n *corev1.Node) (string, error) {
+	port := int(n.Status.DaemonEndpoints.KubeletEndpoint.Port)
+	if port == 0 {
+		port = 10250
+	}
+	for _, a := range n.Status.Addresses {
+		if a.Type == corev1.NodeInternalIP && a.Address != "" {
+			return "https://" + net.JoinHostPort(a.Address, strconv.Itoa(port)) + "/stats/summary", nil
+		}
+	}
+	return "", errors.New("node has no InternalIP")
+}
+
+// Summary reads every node's kubelet stats directly (https://<InternalIP>:10250/stats/summary;
+// the kubelet authorizes /stats/* as nodes/stats get). A node that cannot be read is reported in
+// the error; the others still answer.
 func (k *Kube) Summary(ctx context.Context) (map[string]map[string]ContainerStat, error) {
 	var nodes corev1.NodeList
 	if err := k.Reader.List(ctx, &nodes); err != nil {
@@ -95,8 +115,9 @@ func (k *Kube) Summary(ctx context.Context) (map[string]map[string]ContainerStat
 	}
 	out := map[string]map[string]ContainerStat{}
 	var errs []error
-	for _, n := range nodes.Items {
-		raw, err := k.Clientset.CoreV1().RESTClient().Get().Resource("nodes").Name(n.Name).SubResource("proxy", "stats", "summary").DoRaw(ctx)
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		raw, err := k.fetch(ctx, n)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
 			continue
@@ -147,4 +168,24 @@ func (k *Kube) Index(ctx context.Context) (*blueprintindex.Index, error) {
 		return nil, fmt.Errorf("index entries do not decode (refusing to attribute from a partial index): %v", bad)
 	}
 	return ix, nil
+}
+
+func (k *Kube) fetch(ctx context.Context, n *corev1.Node) ([]byte, error) {
+	u, err := kubeletURL(n)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := k.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("kubelet answered %s", resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 }

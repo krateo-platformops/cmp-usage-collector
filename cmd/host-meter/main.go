@@ -25,7 +25,7 @@ import (
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -72,7 +72,6 @@ func main() {
 	httpTimeout := fs.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each showback request.")
 	// index-writer
 	writerEvery := fs.Duration("writer-interval", env.Duration(e("INDEX_WRITER_INTERVAL"), 15*time.Second), "How often sandbox namespaces and the records are read (sandbox namespaces are short-lived).")
-	adapters := fs.String("adapter-blueprints", env.String(e("INDEX_WRITER_ADAPTER_BLUEPRINTS"), ""), "Comma-separated blueprints metered by a provider-side adapter (index mode adapter); every other blueprint is host-metered.")
 	cdSource := fs.Bool("composition-definitions", env.Bool(e("INDEX_WRITER_COMPOSITION_DEFINITIONS"), true), "Read status.chartImages of the CompositionDefinitions.")
 	_ = fs.Parse(os.Args[2:])
 
@@ -95,9 +94,11 @@ func main() {
 	if err != nil {
 		fail(err, "cannot create client")
 	}
-	cs, err := kubernetes.NewForConfig(cfg)
+	// The kubelets are read directly (nodes/stats), with the pod's own ServiceAccount token and the
+	// cluster CA from the same rest config: the kubelet's serving certificate is verified, never skipped.
+	kubeletHTTP, err := rest.HTTPClientFor(cfg)
 	if err != nil {
-		fail(err, "cannot create clientset")
+		fail(err, "cannot create the kubelet HTTP client")
 	}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
@@ -132,7 +133,7 @@ func main() {
 		r := &hostmeter.Runner{
 			Cfg: hostmeter.Config{Org: *org, Source: *source, Interval: *interval, Grace: *grace, MaxLate: *maxLate,
 				Metrics: set, PlatformBlueprint: *platformBP, DryRun: *dryRun},
-			Cluster: &hostmeter.Kube{Reader: kc, Clientset: cs, IndexNamespace: *indexNS, RolloutNamespace: *rolloutNS, RolloutName: *rolloutName},
+			Cluster: &hostmeter.Kube{Reader: kc, HTTP: kubeletHTTP, IndexNamespace: *indexNS, RolloutNamespace: *rolloutNS, RolloutName: *rolloutName},
 			Sink:    newShowbackClient(*showbackURL, *tokenFile, *httpTimeout),
 			Log:     log.WithName("host-meter"),
 			Metrics: hostmeter.NewMetrics(reg),
@@ -140,13 +141,7 @@ func main() {
 		log.Info("starting", "mode", mode, "version", build, "showback", *showbackURL, "org", *org, "interval", interval.String(), "metrics", *metricSet, "dryRun", *dryRun)
 		_ = r.Start(ctx, *tick)
 	case "index-writer":
-		var adapterList []string
-		for _, a := range strings.Split(*adapters, ",") {
-			if a = strings.TrimSpace(a); a != "" {
-				adapterList = append(adapterList, a)
-			}
-		}
-		w := &indexwriter.Writer{Client: kc, Namespace: *indexNS, AdapterBlueprints: adapterList,
+		w := &indexwriter.Writer{Client: kc, Namespace: *indexNS,
 			RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
 			Log: log.WithName("index-writer"), Metrics: indexwriter.NewMetrics(reg)}
 		if *cdSource {

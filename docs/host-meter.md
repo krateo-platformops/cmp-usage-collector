@@ -35,7 +35,7 @@ For each started container of each pod in a tenant namespace:
    `blueprint=_platform`.
 2. The imageID's digest is looked up in the index, and only blueprints **granted to this tenant** count
    (stage `all`, or stage `selected` with the tenant listed in `<blueprint>.tenants`; stage `platform`, an
-   unknown stage or no stage grant nothing). The platform entry and adapter-metered blueprints are not
+   unknown stage or no stage grant nothing). The platform entry and adapter-mode blueprints are not
    filtered by grants.
    - Not found, found only in blueprints the tenant does not hold, or no digest yet:
      `blueprint=_unattributed` (billed at the compute rate, no blueprint fee, never dropped).
@@ -61,8 +61,17 @@ Window `[floor(now/5m)*5m, +5m)` UTC, closed `grace` after it ends. One record p
 | `storage.pvc` | GiB | mean bound capacity; the blueprint of the pods mounting the claim, `_unattributed` if none |
 | `blueprint.active` | instance | 1 per (tenant, blueprint) and window with at least one matched running container of the blueprint (real blueprints only, never `_unattributed` or `_platform`). A level held over the window, like every metric; the hourly fee is converted in the price list |
 
-**CPU counter.** Each tick reads every node's `/stats/summary` (through the API server's node proxy,
-`nodes/proxy get`) and adds, per container, the counter's delta since the previous reading to the
+**CPU counter.** Each tick reads every node's kubelet directly,
+`https://<node InternalIP>:10250/stats/summary`, with the meter's ServiceAccount token. The kubelet
+authorizes `/stats/*` as `nodes/stats get`, so that is the whole grant (plus `nodes get, list`).
+**`nodes/proxy` is deliberately not granted**: a GET on it reaches the kubelet's full API, including
+exec over a WebSocket upgrade, which is node-level code execution. The kubelet's serving certificate
+is verified against the cluster CA (the pod's `ca.crt`); there is no insecure mode. A cluster whose
+kubelets serve a self-signed certificate (kubeadm's default, and kind's) must enable
+`serverTLSBootstrap` so the kubelet's certificate is issued by the cluster CA; GKE kubelets already
+are. If the certificate does not verify, the meter reads no CPU for that node (counted, logged) and
+bills requests only. Where NetworkPolicies are enforced, allow the meter's egress to node IPs on
+10250 (the chart ships no NetworkPolicy). Then it adds, per container, the counter's delta since the previous reading to the
 windows that interval covers (split in proportion to time). A container first seen mid-life is
 baselined at its counter value; one whose `startTime` is inside a still-open window counts from 0
 (so a meter restart recovers what it can); a new start time or a counter that went down is a new
@@ -107,8 +116,9 @@ data:
 - An entry exists only for a blueprint that has a record
   `krateo-blueprint-records/blueprint-record-<name>`, and only under that record's
   `approved.digest`.
-- `metering` is `adapter` for the blueprints named in `hostMeter.indexWriter.adapterBlueprints`, `host`
-  for every other. The blueprint record has no metering key today, so this is explicit configuration.
+- `metering` is `host` for every blueprint until the blueprint record carries a metering key; the
+  writer will copy it from the record (an absent key stays `host`). There is no configuration list:
+  the record is the single source. The meter already skips an entry whose mode is `adapter`.
 - Who may write the ConfigMaps is enforced by an admission policy shipped separately; the writer's
   ServiceAccount is the one identity it admits.
 

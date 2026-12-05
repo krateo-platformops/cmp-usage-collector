@@ -4,7 +4,8 @@ Same app.kubernetes.io/name as the collector, so showback's ingress NetworkPolic
 admits it; app.kubernetes.io/component tells the pods apart.
 
 Reads, all read-only: tenant Namespaces, Pods, PersistentVolumeClaims and Nodes cluster-wide; the
-kubelets' /stats/summary through the node proxy (nodes/proxy get: the cumulative CPU counter);
+kubelets' /stats/summary read directly on the node's InternalIP:10250 (nodes/stats get: the
+cumulative CPU counter; never nodes/proxy, whose GET reaches the kubelet's exec);
 the index ConfigMaps in hostMeter.index.namespace; and the one blueprint rollout ConfigMap by
 name. No Secret, no write anywhere.
 */ -}}
@@ -33,7 +34,7 @@ rules:
     resources: [namespaces, pods, persistentvolumeclaims, nodes]
     verbs: [get, list]
   - apiGroups: [""]
-    resources: [nodes/proxy]
+    resources: [nodes/stats]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

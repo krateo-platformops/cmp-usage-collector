@@ -11,6 +11,7 @@ spec:
   selector:
     matchLabels:
       {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: collector
   template:
     metadata:
       labels:

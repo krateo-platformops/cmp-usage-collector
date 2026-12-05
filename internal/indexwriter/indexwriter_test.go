@@ -96,12 +96,11 @@ func TestNoRecordNoEntry(t *testing.T) {
 func TestSandboxObservationsAndAppendOnly(t *testing.T) {
 	objs := append(sandbox("run1", "bp", i1, i2), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved}))
 	w, c := newWriter(nil, objs...)
-	w.AdapterBlueprints = []string{"bp"}
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	b := entry(t, c, "bp")
-	if len(b.Charts[approved]) != 2 || b.Mode != blueprintindex.ModeAdapter {
+	if len(b.Charts[approved]) != 2 || b.Mode != blueprintindex.ModeHost {
 		t.Fatalf("%v %q", b.Charts, b.Mode)
 	}
 	// The sandbox namespace is deleted; the index keeps what it learned.

@@ -52,7 +52,20 @@ if [ "$FREE_G" -lt 10 ]; then echo "less than 10G free: not starting"; exit 3; f
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then echo "cluster $CLUSTER already exists and is not ours: not touching it"; exit 3; fi
 
 step "1. cluster, binaries"
-kind create cluster --name "$CLUSTER" --kubeconfig "$KCFG" --wait 180s >/dev/null 2>&1 || { fail "kind create"; exit 1; }
+# The kubelet's serving certificate must be verifiable against the cluster CA (the meter never skips
+# verification): kind's kubelet serves a self-signed certificate by default, so it requests a
+# certificate from the cluster CA instead (serverTLSBootstrap), and its CSR is approved below.
+cat >"$WORK/kind-config.yaml" <<'YAML'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: KubeletConfiguration
+        serverTLSBootstrap: true
+YAML
+kind create cluster --name "$CLUSTER" --config "$WORK/kind-config.yaml" --kubeconfig "$KCFG" --wait 180s >/dev/null 2>&1 || { fail "kind create"; exit 1; }
 CREATED=1
 k get nodes >/dev/null 2>&1 && pass "kind cluster $CLUSTER up" || { fail "cluster not reachable"; exit 1; }
 (cd "$ROOT" && go build -o "$WORK/host-meter" ./cmd/host-meter && go build -o "$WORK/fake-showback" ./hack/fake-showback) \
@@ -85,15 +98,33 @@ PY
 }
 METER_SA=system:serviceaccount:krateo-system:hm-cmp-usage-collector-host-meter
 WRITER_SA=system:serviceaccount:krateo-system:cmp-usage-collector-index-writer
-mkas $METER_SA "$WORK/as-meter.kubeconfig"; mkas $WRITER_SA "$WORK/as-writer.kubeconfig"
+mkas $WRITER_SA "$WORK/as-writer.kubeconfig"
+# The meter reads the kubelet directly, and the kubelet ignores impersonation headers, so the meter
+# runs with a real ServiceAccount token of the rendered ServiceAccount, minted on demand by an
+# exec credential plugin (the token is never written to a file).
+cat >"$WORK/meter-token.sh" <<SH
+#!/usr/bin/env bash
+t=\$(kubectl --kubeconfig "$KCFG" -n krateo-system create token hm-cmp-usage-collector-host-meter --duration 1h)
+printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"%s"}}' "\$t"
+SH
+chmod +x "$WORK/meter-token.sh"
+python3 - "$KCFG" "$WORK/meter-token.sh" "$WORK/as-meter.kubeconfig" <<'PY'
+import json,subprocess,sys
+cfg=json.loads(subprocess.check_output(["kubectl","--kubeconfig",sys.argv[1],"config","view","--raw","-o","json"]))
+for u in cfg["users"]:
+    u["user"]={"exec":{"apiVersion":"client.authentication.k8s.io/v1","command":sys.argv[2],"interactiveMode":"Never"}}
+json.dump(cfg,open(sys.argv[3],"w"))
+PY
 can() { k auth can-i "$@" >/dev/null 2>&1; }
 ok=1
 for spec in "list pods --all-namespaces" "list namespaces" "list persistentvolumeclaims --all-namespaces" "list configmaps -n krateo-blueprint-records"; do
   can $spec --as=$METER_SA || { echo "  meter cannot: $spec"; ok=0; }
 done
-k --as=$METER_SA get --raw "/api/v1/nodes/$CLUSTER-control-plane/proxy/stats/summary" >/dev/null 2>&1 || { echo "  meter cannot read the kubelet stats summary"; ok=0; }
+can get nodes/stats --as=$METER_SA && can list nodes --as=$METER_SA || { echo "  meter cannot read nodes or nodes/stats"; ok=0; }
 can get configmaps/blueprint-rollout -n krateo-system --as=$METER_SA || { echo "  meter cannot read the rollout record"; ok=0; }
 [ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, the kubelet stats, the index and the rollout record" || fail "meter read grants"
+! can get nodes/proxy --as=$METER_SA && ! can create nodes/proxy --as=$METER_SA && ! can create pods/exec -n default --as=$METER_SA \
+  && pass "meter has no nodes/proxy (its GET reaches the kubelet's exec) and no pods/exec" || fail "meter can reach the node proxy"
 ! can get configmaps -n krateo-system --as=$METER_SA && pass "meter reads the rollout record by name only" || fail "meter reads every ConfigMap in krateo-system"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
   && ! can get secrets --all-namespaces --as=$METER_SA && ! can delete pods -n default --as=$METER_SA && ! can get configmaps -n kube-system --as=$METER_SA; } \
@@ -101,6 +132,24 @@ can get configmaps/blueprint-rollout -n krateo-system --as=$METER_SA || { echo "
 can create configmaps -n krateo-blueprint-records --as=$WRITER_SA && can update configmaps -n krateo-blueprint-records --as=$WRITER_SA \
   && ! can delete configmaps -n krateo-blueprint-records --as=$WRITER_SA && ! can create configmaps -n kube-system --as=$WRITER_SA && ! can get secrets --all-namespaces --as=$WRITER_SA \
   && pass "writer writes the index namespace only, never deletes, reads no Secret" || fail "writer grants"
+
+step "2a. the kubelet, read directly, with its serving certificate verified"
+NODE_IP=$(k get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+python3 - "$KCFG" >"$WORK/ca.crt" <<'PY'
+import json,subprocess,sys,base64
+cfg=json.loads(subprocess.check_output(["kubectl","--kubeconfig",sys.argv[1],"config","view","--raw","-o","json"]))
+print(base64.b64decode(cfg["clusters"][0]["cluster"]["certificate-authority-data"]).decode())
+PY
+for i in $(seq 40); do
+  pend=$(k get csr -o jsonpath='{range .items[?(@.spec.signerName=="kubernetes.io/kubelet-serving")]}{.metadata.name}{"\n"}{end}' 2>/dev/null)
+  [ -n "$pend" ] && echo "$pend" | xargs -r kubectl --kubeconfig "$KCFG" certificate approve >/dev/null 2>&1
+  code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/ca.crt" -H "Authorization: Bearer $(k -n krateo-system create token hm-cmp-usage-collector-host-meter --duration 10m)" "https://$NODE_IP:10250/stats/summary" 2>/dev/null)
+  [ "$code" = 200 ] && break; sleep 3
+done
+[ "$code" = 200 ] && pass "meter ServiceAccount reads https://<InternalIP>:10250/stats/summary, certificate verified against the cluster CA (HTTP $code)" \
+  || fail "kubelet read with the cluster CA: HTTP $code (cert verification or nodes/stats grant): $(curl -sS -o /dev/null --cacert "$WORK/ca.crt" "https://$NODE_IP:10250/stats/summary" 2>&1 | head -3)"
+code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WORK/ca.crt" -H "Authorization: Bearer $(k -n krateo-system create token hm-cmp-usage-collector-index-writer --duration 10m)" "https://$NODE_IP:10250/stats/summary" 2>/dev/null)
+[ "$code" = 403 ] && pass "a ServiceAccount without nodes/stats is refused by the kubelet (HTTP 403)" || fail "writer ServiceAccount on the kubelet: HTTP $code"
 
 step "2b. the collector's Service selects the collector pods only"
 helm template hm "$CHART/cmp-usage-collector" -n krateo-system --set showback.url=http://$SB_ADDR \
@@ -116,6 +165,18 @@ for d in yaml.safe_load_all(open(sys.argv[1])):
         print(json.dumps(pod))
     elif d["kind"]=="Service":
         print(json.dumps(d))
+PY
+python3 - "$WORK/full.yaml" <<'PY' && pass "the three Deployment selectors are pairwise disjoint and each matches only its own pod template" || fail "Deployment selectors overlap"
+import sys,yaml
+ds={d["metadata"]["name"]:d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"]=="Deployment"}
+assert len(ds)==3, list(ds)
+sel={n:d["spec"]["selector"]["matchLabels"] for n,d in ds.items()}
+lab={n:d["spec"]["template"]["metadata"]["labels"] for n,d in ds.items()}
+match=lambda s,l: all(l.get(k)==v for k,v in s.items())
+bad=[(a,b) for a in ds for b in ds if (a==b)!=match(sel[a],lab[b])]
+comp={n:s.get("app.kubernetes.io/component") for n,s in sel.items()}
+if bad or sorted(comp.values())!=["collector","host-meter","index-writer"]:
+    print("overlap/mismatch:",bad,comp); sys.exit(1)
 PY
 k apply -f "$WORK/svcpods.yaml" >/dev/null
 for p in $(k -n krateo-system get pods -o name); do k -n krateo-system wait --for=condition=Ready $p --timeout=120s >/dev/null 2>&1; done
@@ -160,7 +221,7 @@ APPROVED=sha256:$(printf 'a%.0s' $(seq 64)); OTHER=sha256:$(printf 'b%.0s' $(seq
 record() { k -n krateo-blueprint-records create configmap "blueprint-record-$1" --from-literal=approved.digest=$APPROVED --from-literal=chart.digest=$APPROVED >/dev/null; }
 sandbox r1 bpx "$IMG_X"; sandbox r2 bpy "$IMG_Y" "$SLEEP"; sandbox r3 openstack "$IMG_OS"; sandbox r4 platform "$IMG_PLAT" "$SLEEP"
 record bpx; record bpy; record openstack; record platform
-# the platform's blueprint rollout record: bpx for everyone, bpy only for alice; openstack for everyone (adapter-metered)
+# the platform's blueprint rollout record: bpx for everyone, bpy only for alice; openstack for everyone
 k -n krateo-system create configmap blueprint-rollout --from-literal=bpx.stage=all --from-literal=bpy.stage=selected \
   --from-literal=bpy.tenants=alice --from-literal=openstack.stage=all >/dev/null
 # a sandbox of an unapproved blueprint (no record): never indexed
@@ -231,7 +292,7 @@ done
 case "$out" in *"only the blueprint image index writer"*) pass "the guard is serving refusals";; *) fail "guard never became active: $out";; esac
 
 step "4. the index writer builds the index (as its ServiceAccount, through the guard)"
-KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --adapter-blueprints openstack --writer-interval 5s --metrics-addr 127.0.0.1:18082 >"$WORK/writer.log" 2>&1 &
+KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --writer-interval 5s --metrics-addr 127.0.0.1:18082 >"$WORK/writer.log" 2>&1 &
 WPID=$!; PIDS+=("$WPID")
 for i in $(seq 40); do
   [ "$(k -n krateo-blueprint-records get cm -l krateo.io/blueprint-images=true -o name 2>/dev/null | wc -l)" -ge 4 ] && break; sleep 3
@@ -242,7 +303,7 @@ echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "bpx entry holds the sandbox-
 idx bpx "$KEYX" | grep -q "$D_U" && fail "an image of a NON-approved chart was indexed for bpx" || pass "chartImages of a non-approved chart digest were refused"
 echo "$(idx bpy "$KEYX")" | grep -q "$D_Y" && pass "bpy entry holds the digest (sandbox and chartImages agree, one line)" || fail "bpy entry"
 [ "$(idx bpy "$KEYX" | tr , '\n' | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
-[ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes: openstack=adapter (from --adapter-blueprints), bpx=host (default)" || fail "metering modes"
+[ "$(idx openstack metering)" = host ] && [ "$(idx bpx metering)" = host ] && pass "metering mode: host while the record carries no metering key" || fail "metering modes"
 k -n krateo-blueprint-records get cm blueprint-images-ghost >/dev/null 2>&1 && fail "an entry exists for a blueprint with no record" || pass "no record, no entry (ghost sandbox ignored)"
 k -n krateo-blueprint-records get cm blueprint-images-bpx -o jsonpath='{.metadata.labels}' | grep -q 'krateo.io/blueprint-images' && pass "index labels set" || fail "index labels"
 # append-only: delete the sandbox run of bpx; the entry keeps the digest after the next passes
@@ -262,7 +323,6 @@ pod hm-alice ay "$IMG_Y" 1 10m 16Mi "$BURN"
 pod hm-alice au "$IMG_U" 1 20m 16Mi
 pod hm-alice ap "$IMG_X" 0 50m 16Mi        # not synced: the child's host-side control plane
 pod hm-alice apl "$IMG_PLAT" 1 50m 16Mi "$SLEEP"     # synced, digest in the platform entry
-pod hm-alice aos "$IMG_OS" 1 500m 128Mi     # adapter-metered blueprint: skipped
 pod hm-bob bx "$IMG_X" 1 200m 32Mi
 pod hm-bob by "$IMG_Y" 1 100m 16Mi "$SLEEP"          # a blueprint bob is NOT granted (bpy is selected for alice only)
 pod hm-plain px "$IMG_X" 1 1 1Gi            # namespace without the tenant label: out of scope
@@ -290,12 +350,12 @@ spec:
       volumeMounts: [{name: d, mountPath: /data}]
   volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]
 YAML
-for p in ax ay au ap apl aos; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=120s >/dev/null 2>&1 || fail "pod $p not Ready"; done
+for p in ax ay au ap apl; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=120s >/dev/null 2>&1 || fail "pod $p not Ready"; done
 k -n hm-bob wait --for=condition=Ready pod/bx pod/by --timeout=120s >/dev/null 2>&1; k -n hm-plain wait --for=condition=Ready pod/px --timeout=120s >/dev/null 2>&1
 pass "tenant pods running"
 kill "$WPID" >/dev/null 2>&1
 
-step "6. the meter (as its ServiceAccount, kubelet stats through the node proxy) against a fake showback that refuses the first POST"
+step "6. the meter (as its ServiceAccount, kubelet stats read directly) against a fake showback that refuses the first POST"
 "$WORK/fake-showback" -addr $SB_ADDR -log "$WORK/showback.jsonl" -fail-first 1 >"$WORK/showback.log" 2>&1 &
 PIDS+=("$!")
 sleep 1
@@ -343,7 +403,6 @@ for r in recs:
     need(r.get("source")=="host-meter","source %s"%r.get("source"))
     need(r["org"]=="e2e","org")
     need(r["tenant"] in ("alice","bob"),"tenant %s (out-of-scope namespace metered?)"%r["tenant"])
-    need(r["blueprint"]!="openstack" and "openstack" not in r["resourceId"],"adapter-mode blueprint metered")
     need(r["blueprint"] in ("bpx","bpy","_unattributed","_platform"),"blueprint %s"%r["blueprint"])
     need(r["blueprint"] not in ("_unattributed","_platform") or r["metric"]!="blueprint.active","blueprint.active on a fallback bucket")
 # dedupe by id (a re-post replaces); take the last windows
@@ -382,7 +441,6 @@ if errs:
     print("\n".join("  ASSERT: "+e for e in errs if e)); sys.exit(1)
 print("  windows:",len(wins),"records:",len(rows),"retried ids:",len(badids))
 PY
-grep -q '^host_meter_skipped_containers_total{reason="adapter"} [1-9]' "$WORK/meter.metrics" && pass "adapter-mode containers counted as skipped" || fail "skipped counter"
 grep -q '^host_meter_unattributed_containers_total{reason="not_indexed"} [1-9]' "$WORK/meter.metrics" && pass "unattributed containers counted" || fail "unattributed counter"
 { grep -iq 'secret' "$WORK/meter.log" "$WORK/writer.log"; } && fail "a log mentions secrets" || pass "no Secret access attempted"
 

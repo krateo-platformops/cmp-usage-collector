@@ -110,7 +110,6 @@ the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
 | `hostMeter.indexWriter.enabled` | | `false` | Deploy the index writer (own ServiceAccount, the only one with write on the index). |
 | `hostMeter.indexWriter.serviceAccount.name` | | `cmp-usage-collector-index-writer` | Fixed name (not release-derived); the writer's username is `system:serviceaccount:<release namespace>:<name>`. |
 | `hostMeter.indexWriter.interval` | `INDEX_WRITER_INTERVAL` | `15s` | Poll period. |
-| `hostMeter.indexWriter.adapterBlueprints` | `INDEX_WRITER_ADAPTER_BLUEPRINTS` | `[]` | Blueprints metered by a provider-side adapter (index mode `adapter`); the meter skips them. The record has no metering key. |
 | `hostMeter.indexWriter.compositionDefinitions` | `INDEX_WRITER_COMPOSITION_DEFINITIONS` | `true` | Read `status.chartImages`. |
 ## Authorizing the collector in showback
 

@@ -85,10 +85,6 @@ type Writer struct {
 	Charts ChartImagesSource
 	// Namespace holds the records and the index (default blueprintindex.Namespace).
 	Namespace string
-	// AdapterBlueprints are the blueprints metered by a provider-side adapter (mode adapter);
-	// every other blueprint is host-metered. The blueprint record carries no metering key, so
-	// this is explicit configuration, not something read from the record.
-	AdapterBlueprints []string
 	// RolloutNamespace and RolloutName locate the blueprint rollout ConfigMap, whose
 	// <name>.tested-digest says which chart digest the sandbox test ran against.
 	RolloutNamespace, RolloutName string
@@ -267,12 +263,9 @@ func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission)
 	added := map[string]int{}
 	added["chart"] = next.Merge(rec.approved, keys(a.chart))
 	added["sandbox"] = next.Merge(rec.approved, keys(a.sandbox))
+	// The record carries no metering key yet, so every blueprint is host-metered. When the
+	// record contract gains one, it is read here (an absent key stays host).
 	mode := blueprintindex.ModeHost
-	for _, a := range w.AdapterBlueprints {
-		if a == bp {
-			mode = blueprintindex.ModeAdapter
-		}
-	}
 	modeChanged := next.Mode != mode
 	next.Mode = mode
 
