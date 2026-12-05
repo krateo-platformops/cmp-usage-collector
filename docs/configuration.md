@@ -15,6 +15,7 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | Value | Env | Default | Meaning |
 |---|---|---|---|
 | `showback.url` | `SHOWBACK_URL` | (required) | showback base URL |
+| `showback.tokenAudience` | (projected volume) | `showback` | audience of the ServiceAccount token the collector sends to showback as `Authorization: Bearer`; must equal showback's `auth.audience`. The chart projects it (`expirationSeconds: 3600`) at `/var/run/secrets/showback/token` (`SHOWBACK_TOKEN_FILE`); the collector re-reads the file on every request, because the kubelet rotates it |
 | `record.org` | `ORG` | `default` | `UsageRecord.org` |
 | `record.blueprint` | `BLUEPRINT` | `openstack` | `UsageRecord.blueprint` and the health rows' `blueprint`; the price list is keyed on it. Renamed from `record.service` / `SERVICE`: the old value key is refused by the chart schema, the old variable is ignored |
 | `record.source` | `SOURCE` | `cmp-usage-collector` | `UsageRecord.source` |
@@ -87,3 +88,21 @@ Never grant on `default.*`: that includes `default.krateo_audit`.
 
 Logs are OTel-shaped JSON on stderr (provider-runtime `logging.NewOTelHandler`). The container
 runs as UID 65532 with a read-only root filesystem and no capabilities.
+
+## Authorizing the collector in showback
+
+showback refuses writes without a valid token (`401`) and from a caller that is not mapped to the
+source it sends (`403`). Its values must list this release's ServiceAccount, with the `source`
+every record of this collector carries (`record.source`, default `cmp-usage-collector`; the
+health rows go to ClickHouse and are not affected):
+
+```yaml
+# showback values
+auth:
+  writers:
+    - user: system:serviceaccount:<release-namespace>:<serviceAccount.name>   # default name: cmp-usage-collector
+      sources: [cmp-usage-collector]                                          # = record.source
+```
+
+Without that entry the collector's writes fail with `401`/`403` (a permanent refusal: counted and
+reported, not retried in a loop). Changing `record.source` requires the same change there.

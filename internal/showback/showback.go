@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -90,6 +91,26 @@ func (e *PermanentError) Error() string {
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+	// TokenFile is the projected ServiceAccount token (audience showback) sent as a Bearer
+	// token. It is re-read on EVERY request, because the kubelet rotates the file in place well
+	// before the token expires. Empty: no Authorization header (a showback with auth.mode=off).
+	TokenFile string
+}
+
+// bearer reads the current token. The token is never logged, and never part of an error.
+func (c *Client) bearer() (string, error) {
+	if c.TokenFile == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(c.TokenFile)
+	if err != nil {
+		return "", fmt.Errorf("reading the showback token (is the projected ServiceAccount token mounted?): %w", err)
+	}
+	t := strings.TrimSpace(string(b))
+	if t == "" {
+		return "", fmt.Errorf("the showback token file %s is empty", c.TokenFile)
+	}
+	return t, nil
 }
 
 // Post sends the records as one JSON array. showback answers 202 for an accepted batch; the
@@ -112,6 +133,13 @@ func (c *Client) Post(ctx context.Context, records []UsageRecord) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	token, err := c.bearer()
+	if err != nil {
+		return err // not a PermanentError: the file may appear (or be rotated in) on the next try
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	hc := c.HTTP
 	if hc == nil {
 		hc = http.DefaultClient

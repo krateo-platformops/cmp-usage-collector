@@ -73,6 +73,11 @@
           "type": "string",
           "description": "showback base URL, e.g. http://showback.krateo-system.svc:8080. Required at install (the Deployment template fails without it).",
           "pattern": "^(https?://.+)?$"
+        },
+        "tokenAudience": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Audience of the projected ServiceAccount token sent to showback; must equal showback's auth.audience."
         }
       }
     },

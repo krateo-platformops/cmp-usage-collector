@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -126,5 +129,89 @@ func TestPost5xxIsRetryable(t *testing.T) {
 	var pe *PermanentError
 	if err == nil || errors.As(err, &pe) {
 		t.Fatalf("want retryable error, got %v", err)
+	}
+}
+
+func TestPostSendsTheTokenReadFreshEveryTime(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "token")
+	c := &Client{BaseURL: srv.URL, TokenFile: file}
+
+	if err := os.WriteFile(file, []byte("first-tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Post(context.Background(), []UsageRecord{record()}); err != nil {
+		t.Fatal(err)
+	}
+	// The kubelet rotates the file in place: the next request must carry the new value.
+	if err := os.WriteFile(file, []byte("second-tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Post(context.Background(), []UsageRecord{record()}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != "Bearer first-tok" || seen[1] != "Bearer second-tok" {
+		t.Errorf("Authorization headers: %q", seen)
+	}
+}
+
+func TestPostWithoutATokenFileSendsNoAuthorization(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := r.Header.Get("Authorization"); h != "" {
+			t.Errorf("unexpected Authorization %q", h)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	if err := (&Client{BaseURL: srv.URL}).Post(context.Background(), []UsageRecord{record()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A missing or empty token file is retried, not counted as a permanent refusal, and nothing is sent.
+func TestPostMissingOrEmptyTokenFileIsRetryableAndSendsNothing(t *testing.T) {
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "token")
+	c := &Client{BaseURL: srv.URL, TokenFile: file}
+
+	err := c.Post(context.Background(), []UsageRecord{record()})
+	var perm *PermanentError
+	if err == nil || errors.As(err, &perm) {
+		t.Fatalf("missing file: %v", err)
+	}
+	if err := os.WriteFile(file, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Post(context.Background(), []UsageRecord{record()}); err == nil || errors.As(err, &perm) {
+		t.Fatalf("empty file: %v", err)
+	}
+	if hit {
+		t.Error("a request was sent without a token")
+	}
+}
+
+func TestPost401And403ArePermanentAndNeverEchoTheToken(t *testing.T) {
+	for _, code := range []int{401, 403} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, `{"error":"nope"}`, code)
+		}))
+		file := filepath.Join(t.TempDir(), "token")
+		_ = os.WriteFile(file, []byte("SECRET-TOK"), 0o600)
+		err := (&Client{BaseURL: srv.URL, TokenFile: file}).Post(context.Background(), []UsageRecord{record()})
+		srv.Close()
+		var perm *PermanentError
+		if !errors.As(err, &perm) || perm.Status != code {
+			t.Errorf("%d: %v", code, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "SECRET-TOK") {
+			t.Error("the token is in the error")
+		}
 	}
 }

@@ -91,6 +91,12 @@ jobs:
           refuse --set showback.url=http://x $H --set notAKey=1
           refuse --set showback.url=http://x $H --namespace krateo-system --set reader.store.namespace=krateo-system
           absent "$(helm template t $c --set showback.url=http://x $H --set integrity.enabled=false --set alert.enabled=false)" 'metrics.k8s.io'
+          # showback's write token: projected, audience showback, 3600 s, mounted read-only.
+          echo "$out" | grep -q 'audience: "showback"'
+          echo "$out" | grep -q 'expirationSeconds: 3600'
+          echo "$out" | grep -A1 'CMP_USAGE_COLLECTOR_SHOWBACK_TOKEN_FILE' | grep -q '/var/run/secrets/showback/token'
+          helm template t $c --set showback.url=http://x $H --set showback.tokenAudience=other | grep -q 'audience: "other"'
+          refuse --set showback.url=http://x $H --set showback.tokenAudience=
           refuse                                                   # no showback URL
           refuse --set showback.url=http://x $H --set collection.capacity=zero
           refuse --set showback.url=http://x $H --set bogus=1
