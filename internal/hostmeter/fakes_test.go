@@ -2,6 +2,7 @@ package hostmeter
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,12 +19,16 @@ import (
 type blueprintIndex = blueprintindex.Index
 
 type fakeCluster struct {
-	tenants             map[string]string
-	pods                []corev1.Pod
-	pvcs                []corev1.PersistentVolumeClaim
-	usage               map[string]map[string]Usage
-	metricsErr, podsErr error
-	index               *blueprintIndex
+	tenants map[string]string
+	pods    []corev1.Pod
+	pvcs    []corev1.PersistentVolumeClaim
+	// ctrs are the kubelet's containers by "ns/pod/container": the counter is rate x (clock - start).
+	ctrs     map[string]fakeCtr
+	clock    *time.Time
+	statsErr error
+	podsErr  error
+	grants   *Grants
+	index    *blueprintIndex
 }
 
 func (f *fakeCluster) TenantNamespaces(context.Context) (map[string]string, error) {
@@ -35,8 +40,38 @@ func (f *fakeCluster) Pods(_ context.Context, _ []string) ([]corev1.Pod, error) 
 func (f *fakeCluster) PVCs(context.Context, []string) ([]corev1.PersistentVolumeClaim, error) {
 	return f.pvcs, nil
 }
-func (f *fakeCluster) PodMetrics(context.Context, []string) (map[string]map[string]Usage, error) {
-	return f.usage, f.metricsErr
+
+type fakeCtr struct {
+	start    time.Time
+	rate     float64 // cores
+	memBytes float64
+}
+
+func (f *fakeCluster) Summary(context.Context) (map[string]map[string]ContainerStat, error) {
+	out := map[string]map[string]ContainerStat{}
+	for k, c := range f.ctrs {
+		parts := strings.SplitN(k, "/", 3)
+		pk := parts[0] + "/" + parts[1]
+		if out[pk] == nil {
+			out[pk] = map[string]ContainerStat{}
+		}
+		var nanos uint64
+		if f.clock.After(c.start) {
+			nanos = uint64(c.rate * f.clock.Sub(c.start).Seconds() * 1e9)
+		}
+		out[pk][parts[2]] = ContainerStat{Start: c.start, CPUNanos: nanos, MemBytes: c.memBytes}
+	}
+	return out, f.statsErr
+}
+
+// allGranted is the default rollout: both test blueprints rolled out to everyone.
+var allGranted = ParseGrants(map[string]string{"bpx.stage": "all", "bpy.stage": "all"})
+
+func (f *fakeCluster) Grants(context.Context) (*Grants, error) {
+	if f.grants == nil {
+		return allGranted, nil
+	}
+	return f.grants, nil
 }
 func (f *fakeCluster) Index(context.Context) (*blueprintIndex, error) { return f.index, nil }
 
@@ -115,6 +150,9 @@ type entry = struct {
 }
 
 func newRunner(fc *fakeCluster, sink Sink, clock *time.Time) *Runner {
+	if fc.clock == nil {
+		fc.clock = clock
+	}
 	return &Runner{
 		Cfg: Config{Org: "org", Source: DefaultSource, Interval: 5 * time.Minute, Grace: 30 * time.Second, MaxLate: 10 * time.Minute,
 			Metrics: map[string]bool{MetricCPU: true, MetricMemory: true, MetricPVC: true, MetricActive: true}, PlatformBlueprint: "platform"},

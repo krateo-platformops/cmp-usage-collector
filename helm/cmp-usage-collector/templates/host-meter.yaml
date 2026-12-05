@@ -3,8 +3,10 @@ The host meter (docs/host-meter.md): a second Deployment with its own read-only 
 Same app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already
 admits it; app.kubernetes.io/component tells the pods apart.
 
-Reads: tenant Namespaces, Pods, PersistentVolumeClaims, metrics.k8s.io pods (cluster-wide, read
-only) and the index ConfigMaps in hostMeter.index.namespace. No Secret, no write anywhere.
+Reads, all read-only: tenant Namespaces, Pods, PersistentVolumeClaims and Nodes cluster-wide; the
+kubelets' /stats/summary through the node proxy (nodes/proxy get: the cumulative CPU counter);
+the index ConfigMaps in hostMeter.index.namespace; and the one blueprint rollout ConfigMap by
+name. No Secret, no write anywhere.
 */ -}}
 {{- if .Values.hostMeter.enabled }}
 {{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
@@ -28,11 +30,11 @@ metadata:
     app.kubernetes.io/component: host-meter
 rules:
   - apiGroups: [""]
-    resources: [namespaces, pods, persistentvolumeclaims]
+    resources: [namespaces, pods, persistentvolumeclaims, nodes]
     verbs: [get, list]
-  - apiGroups: [metrics.k8s.io]
-    resources: [pods]
-    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [nodes/proxy]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -75,6 +77,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $fn }}-host-meter-index
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-host-meter
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-host-meter-rollout
+  namespace: {{ $hm.rollout.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $hm.rollout.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-host-meter-rollout
+  namespace: {{ $hm.rollout.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-meter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-host-meter-rollout
 subjects:
   - kind: ServiceAccount
     name: {{ $fn }}-host-meter
@@ -148,6 +181,10 @@ spec:
               value: {{ $hm.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
               value: {{ $hm.index.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAMESPACE
+              value: {{ $hm.rollout.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAME
+              value: {{ $hm.rollout.name | quote }}
             - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_DEBUG

@@ -11,6 +11,9 @@ spec:
   type: ClusterIP
   selector:
     {{- include "cmp-usage-collector.selectorLabels" . | nindent 4 }}
+    # Only the collector: the host meter and the index writer share the name label (the showback
+    # NetworkPolicy peer) but are not scraped through this Service.
+    app.kubernetes.io/component: collector
   ports:
     - name: metrics
       port: 8080

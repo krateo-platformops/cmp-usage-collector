@@ -85,14 +85,19 @@ type Writer struct {
 	Charts ChartImagesSource
 	// Namespace holds the records and the index (default blueprintindex.Namespace).
 	Namespace string
-	// DefaultMode is the metering mode of a blueprint whose record names none.
-	DefaultMode string
-	Log         logr.Logger
-	Metrics     *Metrics
+	// AdapterBlueprints are the blueprints metered by a provider-side adapter (mode adapter);
+	// every other blueprint is host-metered. The blueprint record carries no metering key, so
+	// this is explicit configuration, not something read from the record.
+	AdapterBlueprints []string
+	// RolloutNamespace and RolloutName locate the blueprint rollout ConfigMap, whose
+	// <name>.tested-digest says which chart digest the sandbox test ran against.
+	RolloutNamespace, RolloutName string
+	Log                           logr.Logger
+	Metrics                       *Metrics
 }
 
 type record struct {
-	approved, tested, mode string
+	approved, tested string
 }
 
 func (w *Writer) ns() string {
@@ -112,6 +117,9 @@ type admission struct {
 func (w *Writer) Reconcile(ctx context.Context) error {
 	records, err := w.records(ctx)
 	if err != nil {
+		return err
+	}
+	if err := w.addTested(ctx, records); err != nil {
 		return err
 	}
 	adm := map[string]*admission{}
@@ -184,8 +192,6 @@ func (w *Writer) records(ctx context.Context) (map[string]record, error) {
 		}
 		rec := record{
 			approved: strings.TrimSpace(cm.Data[blueprintindex.KeyApproved]),
-			tested:   strings.TrimSpace(cm.Data[blueprintindex.KeyTested]),
-			mode:     strings.TrimSpace(cm.Data[blueprintindex.KeyRecordMode]),
 		}
 		if !blueprintindex.ValidDigest(rec.approved) {
 			rec.approved = ""
@@ -211,7 +217,7 @@ func (w *Writer) observeSandboxes(ctx context.Context, records map[string]record
 			w.Metrics.refused.WithLabelValues("sandbox_no_approved_record").Inc()
 			continue
 		case rec.tested != "" && rec.tested != rec.approved:
-			// The sandbox passed another chart than the approved one.
+			// The sandbox test ran against another chart than the approved one.
 			w.Metrics.refused.WithLabelValues("sandbox_tested_not_approved").Inc()
 			continue
 		}
@@ -261,20 +267,11 @@ func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission)
 	added := map[string]int{}
 	added["chart"] = next.Merge(rec.approved, keys(a.chart))
 	added["sandbox"] = next.Merge(rec.approved, keys(a.sandbox))
-	// The metering mode follows the record; a blueprint whose record names none keeps what it
-	// has, or the default.
-	mode := rec.mode
-	if mode == "" {
-		mode = next.Mode
-	}
-	if mode == "" {
-		mode = w.DefaultMode
-	}
-	if mode == "" {
-		mode = blueprintindex.ModeHost
-	}
-	if mode != blueprintindex.ModeHost && mode != blueprintindex.ModeAdapter {
-		return fmt.Errorf("metering mode %q is neither %s nor %s", mode, blueprintindex.ModeHost, blueprintindex.ModeAdapter)
+	mode := blueprintindex.ModeHost
+	for _, a := range w.AdapterBlueprints {
+		if a == bp {
+			mode = blueprintindex.ModeAdapter
+		}
 	}
 	modeChanged := next.Mode != mode
 	next.Mode = mode
@@ -312,4 +309,25 @@ func keys(m map[string]struct{}) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// addTested fills record.tested from the rollout ConfigMap's <name>.tested-digest, which only
+// the platform writes. A missing ConfigMap or key leaves it empty: the sandbox runs before its
+// result is written, so an absent value must not block the observation.
+func (w *Writer) addTested(ctx context.Context, records map[string]record) error {
+	if w.RolloutName == "" {
+		return nil
+	}
+	var cm corev1.ConfigMap
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.RolloutNamespace, Name: w.RolloutName}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("rollout record: %w", err)
+	}
+	for name, rec := range records {
+		rec.tested = strings.TrimSpace(cm.Data[name+".tested-digest"])
+		records[name] = rec
+	}
+	return nil
 }

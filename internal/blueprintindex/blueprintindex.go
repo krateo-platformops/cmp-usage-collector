@@ -33,10 +33,8 @@ const (
 	LabelIndex     = "krateo.io/blueprint-images"
 	LabelBlueprint = "krateo.io/blueprint"
 
-	KeyMetering   = "metering"
-	KeyApproved   = "approved.digest"
-	KeyTested     = "tested.digest"
-	KeyRecordMode = "metering"
+	KeyMetering = "metering"
+	KeyApproved = "approved.digest"
 
 	ModeHost    = "host"
 	ModeAdapter = "adapter"

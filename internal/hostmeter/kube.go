@@ -2,23 +2,26 @@ package hostmeter
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
 )
 
-var podMetricsGVK = schema.GroupVersionKind{Group: "metrics.k8s.io", Version: "v1beta1", Kind: "PodMetricsList"}
-
 // Kube is the Cluster backed by a Kubernetes API client. Every call is a read.
 type Kube struct {
 	Reader         client.Reader
+	Clientset      kubernetes.Interface
 	IndexNamespace string
+	// RolloutNamespace and RolloutName locate the blueprint rollout ConfigMap.
+	RolloutNamespace, RolloutName string
 }
 
 // TenantNamespaces lists the namespaces that carry krateo.io/tenant-user.
@@ -62,42 +65,75 @@ func (k *Kube) PVCs(ctx context.Context, namespaces []string) ([]corev1.Persiste
 	return out, nil
 }
 
-// PodMetrics reads metrics.k8s.io pod metrics of the namespaces.
-func (k *Kube) PodMetrics(ctx context.Context, namespaces []string) (map[string]map[string]Usage, error) {
-	out := map[string]map[string]Usage{}
-	for _, ns := range namespaces {
-		pm := &unstructured.UnstructuredList{}
-		pm.SetGroupVersionKind(podMetricsGVK)
-		if err := k.Reader.List(ctx, pm, client.InNamespace(ns)); err != nil {
-			return nil, fmt.Errorf("metrics.k8s.io namespace %s: %w", ns, err)
+// summary is the part of the kubelet's /stats/summary the meter reads.
+type summary struct {
+	Pods []struct {
+		PodRef struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"podRef"`
+		Containers []struct {
+			Name      string    `json:"name"`
+			StartTime time.Time `json:"startTime"`
+			CPU       struct {
+				UsageCoreNanoSeconds *uint64 `json:"usageCoreNanoSeconds"`
+			} `json:"cpu"`
+			Memory struct {
+				WorkingSetBytes *uint64 `json:"workingSetBytes"`
+			} `json:"memory"`
+		} `json:"containers"`
+	} `json:"pods"`
+}
+
+// Summary reads every node's kubelet stats through the API server's node proxy
+// (nodes/proxy get). A node that cannot be read is reported in the error; the others still
+// answer.
+func (k *Kube) Summary(ctx context.Context) (map[string]map[string]ContainerStat, error) {
+	var nodes corev1.NodeList
+	if err := k.Reader.List(ctx, &nodes); err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]ContainerStat{}
+	var errs []error
+	for _, n := range nodes.Items {
+		raw, err := k.Clientset.CoreV1().RESTClient().Get().Resource("nodes").Name(n.Name).SubResource("proxy", "stats", "summary").DoRaw(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
+			continue
 		}
-		for _, it := range pm.Items {
-			cs, _, _ := unstructured.NestedSlice(it.Object, "containers")
-			m := map[string]Usage{}
-			for _, c := range cs {
-				cm, ok := c.(map[string]any)
-				if !ok {
+		var sm summary
+		if err := json.Unmarshal(raw, &sm); err != nil {
+			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
+			continue
+		}
+		for _, p := range sm.Pods {
+			m := map[string]ContainerStat{}
+			for _, c := range p.Containers {
+				if c.CPU.UsageCoreNanoSeconds == nil {
 					continue
 				}
-				name, _ := cm["name"].(string)
-				u, _ := cm["usage"].(map[string]any)
-				var us Usage
-				if s, ok := u["cpu"].(string); ok {
-					if q, err := resource.ParseQuantity(s); err == nil {
-						us.CPUCores = q.AsApproximateFloat64()
-					}
+				st := ContainerStat{Start: c.StartTime.UTC(), CPUNanos: *c.CPU.UsageCoreNanoSeconds}
+				if c.Memory.WorkingSetBytes != nil {
+					st.MemBytes = float64(*c.Memory.WorkingSetBytes)
 				}
-				if s, ok := u["memory"].(string); ok {
-					if q, err := resource.ParseQuantity(s); err == nil {
-						us.MemBytes = float64(q.Value())
-					}
-				}
-				m[name] = us
+				m[c.Name] = st
 			}
-			out[ns+"/"+it.GetName()] = m
+			out[p.PodRef.Namespace+"/"+p.PodRef.Name] = m
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
+}
+
+// Grants reads the blueprint rollout ConfigMap. Absent means nothing is rolled out to anyone.
+func (k *Kube) Grants(ctx context.Context) (*Grants, error) {
+	var cm corev1.ConfigMap
+	if err := k.Reader.Get(ctx, client.ObjectKey{Namespace: k.RolloutNamespace, Name: k.RolloutName}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ParseGrants(nil), nil
+		}
+		return nil, err
+	}
+	return ParseGrants(cm.Data), nil
 }
 
 // Index reads every blueprint image ConfigMap.

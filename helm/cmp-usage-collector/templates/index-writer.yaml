@@ -6,7 +6,8 @@ separately, pins writes to this ServiceAccount.
 A Deployment that polls, not a CronJob: sandbox run namespaces (bp-sbx-<runId>) are deleted when
 the run ends, so a periodic job can miss the pods whose imageIDs it exists to record.
 
-Reads: Namespaces, Pods (sandbox runs) and CompositionDefinitions (status.chartImages).
+Reads: Namespaces, Pods (sandbox runs), CompositionDefinitions (status.chartImages) and the one
+blueprint rollout ConfigMap by name (<name>.tested-digest).
 Writes: ConfigMaps in the index namespace only (no resourceNames: the names are per blueprint and
 not known up front, and RBAC cannot restrict create by name, so the admission guard narrows it to
 blueprint-images-*); no delete, no Secret. The username is fixed:
@@ -89,6 +90,37 @@ subjects:
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-index-writer-rollout
+  namespace: {{ $hm.rollout.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $hm.rollout.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-index-writer-rollout
+  namespace: {{ $hm.rollout.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: index-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-index-writer-rollout
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -137,8 +169,12 @@ spec:
               value: {{ $hm.index.namespace | quote }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_INTERVAL
               value: {{ $w.interval | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_DEFAULT_METERING
-              value: {{ $w.defaultMetering | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_ADAPTER_BLUEPRINTS
+              value: {{ join "," $w.adapterBlueprints | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAMESPACE
+              value: {{ $hm.rollout.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAME
+              value: {{ $hm.rollout.name | quote }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_DEFINITIONS
               value: {{ $w.compositionDefinitions | quote }}
             - name: CMP_USAGE_COLLECTOR_DEBUG

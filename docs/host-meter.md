@@ -20,7 +20,8 @@ It is `source=host-meter`, off by default (`hostMeter.enabled: false`), and neve
 |---|---|---|
 | tenant | label `krateo.io/tenant-user` of the host namespace | tenants cannot change namespace labels; a pod in a namespace without it is out of scope |
 | blueprint | `status.containerStatuses[].imageID` (init containers too), looked up in the image index | written by the host kubelet; the tenant can only run an image, not relabel it |
-| quantity | pod and container timestamps times pod-spec requests; metrics.k8s.io usage; bound PVC capacity | host-measured |
+| entitlement | the platform's blueprint rollout ConfigMap (read-only) | written by the platform, never by a tenant |
+| quantity | pod and container timestamps times pod-spec requests; the kubelet's cumulative CPU counter and memory working set (`/stats/summary`); bound PVC capacity | host-measured |
 
 Nothing read from inside the child (labels, annotations, names, namespaces) decides a blueprint.
 Only the digest is used: tags and the `image` field are tenant-writable and mutable.
@@ -32,8 +33,12 @@ For each started container of each pod in a tenant namespace:
 1. The pod has no `vcluster.loft.sh/managed-by` label (the syncer sets it on every pod it syncs and
    overwrites a tenant label of that name): it is the child's host-side control plane, so
    `blueprint=_platform`.
-2. The imageID's digest is looked up in the index.
-   - Not found, or no digest yet: `blueprint=_unattributed` (billed, never dropped).
+2. The imageID's digest is looked up in the index, and only blueprints **granted to this tenant** count
+   (stage `all`, or stage `selected` with the tenant listed in `<blueprint>.tenants`; stage `platform`, an
+   unknown stage or no stage grant nothing). The platform entry and adapter-metered blueprints are not
+   filtered by grants.
+   - Not found, found only in blueprints the tenant does not hold, or no digest yet:
+     `blueprint=_unattributed` (billed at the compute rate, no blueprint fee, never dropped).
    - Found in several blueprints' entries: the digest proves none of them, `_unattributed`.
    - Found in the entry named by `hostMeter.platformBlueprint` (default `platform`): `_platform`
      (the child's synced platform components).
@@ -51,10 +56,18 @@ Window `[floor(now/5m)*5m, +5m)` UTC, closed `grace` after it ends. One record p
 
 | metric | unit | quantity |
 |---|---|---|
-| `compute.cpu` | core | max(sum of requests x seconds running in the window / window, mean of the metrics.k8s.io samples) |
-| `compute.memory` | GiB | the same rule |
+| `compute.cpu` | core | max(requested, used). Requested: sum of container CPU requests x seconds running in the window / window. Used: CPU seconds consumed inside the window / window seconds, an average core level, from deltas of the kubelet's cumulative `usageCoreNanoSeconds` counter |
+| `compute.memory` | GiB | max(requested, used); used is the mean of the sampled working set |
 | `storage.pvc` | GiB | mean bound capacity; the blueprint of the pods mounting the claim, `_unattributed` if none |
-| `blueprint.active` | instance-hour | hours in the window with at least one matched running container of the blueprint (real blueprints only, never `_unattributed` or `_platform`) |
+| `blueprint.active` | instance | 1 per (tenant, blueprint) and window with at least one matched running container of the blueprint (real blueprints only, never `_unattributed` or `_platform`). A level held over the window, like every metric; the hourly fee is converted in the price list |
+
+**CPU counter.** Each tick reads every node's `/stats/summary` (through the API server's node proxy,
+`nodes/proxy get`) and adds, per container, the counter's delta since the previous reading to the
+windows that interval covers (split in proportion to time). A container first seen mid-life is
+baselined at its counter value; one whose `startTime` is inside a still-open window counts from 0
+(so a meter restart recovers what it can); a new start time or a counter that went down is a new
+instance, counted from 0. A missed tick loses nothing, because the next delta covers the gap.
+Memory and PVC capacity are sampled gauges averaged over the window's ticks.
 
 Requests of a pod deleted before its window closes are billed up to the last time it was seen
 (the meter keeps a snapshot per pod). `resourceId` is `<namespace>/<blueprint>` (storage:
@@ -64,7 +77,7 @@ Tags carry `index_version` (the index content the attribution used), `namespace`
 (`requests` or `usage`, which side of the maximum won).
 
 Failure rules: an unreadable host writes nothing for the window (retried for `maxLate`, then a
-counted gap); a metrics.k8s.io outage bills on requests only; an index that does not decode
+counted gap); a kubelet stats outage bills on requests only for that tick, and loses no CPU (the counter's next delta covers the gap); an index that does not decode
 fails the sample rather than attributing from a partial index. No window is backfilled when the
 meter starts, and a closed window is never re-attributed.
 
@@ -94,7 +107,8 @@ data:
 - An entry exists only for a blueprint that has a record
   `krateo-blueprint-records/blueprint-record-<name>`, and only under that record's
   `approved.digest`.
-- `metering` follows the record's `metering` key when present, else the writer's default.
+- `metering` is `adapter` for the blueprints named in `hostMeter.indexWriter.adapterBlueprints`, `host`
+  for every other. The blueprint record has no metering key today, so this is explicit configuration.
 - Who may write the ConfigMaps is enforced by an admission policy shipped separately; the writer's
   ServiceAccount is the one identity it admits.
 
@@ -117,8 +131,12 @@ Sources, both admitted only for the record's `approved.digest`:
    label, else its name.
 2. **Sandbox runs**: namespaces `bp-sbx-<runId>` labelled `krateo.io/sandbox-run-id` and annotated
    `krateo.io/blueprint`. The imageIDs the kubelet reported for their pods (init containers
-   included) are the ground truth of what actually ran. If the record carries a `tested.digest`
-   that differs from `approved.digest`, the observation is refused.
+   included) are the ground truth of what actually ran. The test digest lives in the blueprint
+   rollout ConfigMap (`<name>.tested-digest`, written by the platform only): if it is present and
+   differs from `approved.digest`, the observation is refused; if absent (the sandbox runs before its
+   result is written) it is admitted. A sandbox namespace carries no chart digest of its own, so a run of
+   a newer, unapproved chart while an older one is approved would be indexed under the approved digest:
+   the namespace should carry the chart digest it ran (open point).
 
 ## What this does not prove
 

@@ -9,8 +9,11 @@
 //   - blueprint: status.containerStatuses[].imageID looked up in the parent-side blueprint image
 //     index (package blueprintindex). Labels, annotations, names and the pod's image field are
 //     tenant-writable and never read for attribution.
-//   - quantity: pod and container timestamps times pod-spec requests, and metrics.k8s.io usage,
-//     whichever is greater per window.
+//   - entitlement: a digest match counts for blueprint X only if the pod's tenant is granted X in
+//     the blueprint rollout record; otherwise the container is _unattributed.
+//   - quantity: pod and container timestamps times pod-spec requests, and the kubelet's
+//     cumulative CPU counter (usageCoreNanoSeconds) as deltas, whichever is greater per window;
+//     memory working set and PVC capacity are sampled gauges.
 package hostmeter
 
 import (
@@ -24,9 +27,9 @@ const (
 	MetricPVC    = "storage.pvc"
 	MetricActive = "blueprint.active"
 
-	UnitCore         = "core"
-	UnitGiB          = "GiB"
-	UnitInstanceHour = "instance-hour"
+	UnitCore     = "core"
+	UnitGiB      = "GiB"
+	UnitInstance = "instance"
 
 	DefaultSource = "host-meter"
 

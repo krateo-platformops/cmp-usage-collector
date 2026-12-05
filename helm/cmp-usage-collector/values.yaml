@@ -243,7 +243,7 @@ hostMeter:
   source: host-meter
   # The usage window: must equal the price list's window (same rule as collection.interval).
   interval: 5m
-  # Sampling period of metrics.k8s.io, pods and PVCs inside a window.
+  # Sampling period of the kubelet stats, pods and PVCs inside a window.
   tick: 30s
   # A window is closed (written) this long after it ends, so the last kubelet status is in.
   grace: 30s
@@ -260,6 +260,12 @@ hostMeter:
   index:
     # Where the blueprint records and the image index live.
     namespace: krateo-blueprint-records
+  # The platform's blueprint rollout ConfigMap, read-only by name: <blueprint>.stage and
+  # <blueprint>.tenants say which tenants hold which blueprint (the meter bills a blueprint's
+  # fee only to a tenant that holds it); <blueprint>.tested-digest gates sandbox observations.
+  rollout:
+    namespace: krateo-system
+    name: blueprint-rollout
   resources:
     requests:
       cpu: 20m
@@ -277,8 +283,10 @@ hostMeter:
       name: cmp-usage-collector-index-writer
     # Sandbox run namespaces are short-lived, so they are polled, not swept hourly.
     interval: 15s
-    # Metering mode of a blueprint whose record names none: host | adapter.
-    defaultMetering: host
+    # Blueprints metered by a provider-side adapter (index mode adapter): the meter skips their
+    # containers so nothing is billed twice. Every other blueprint is host-metered. The blueprint
+    # record carries no metering key, so this is explicit configuration.
+    adapterBlueprints: []
     # Read status.chartImages of the CompositionDefinitions.
     compositionDefinitions: true
     resources:

@@ -15,8 +15,13 @@ import (
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
 
-// Usage is one container's metrics.k8s.io sample.
-type Usage struct{ CPUCores, MemBytes float64 }
+// ContainerStat is one container's kubelet stats (/stats/summary): the cumulative CPU counter
+// and the memory working set, with the container's start time.
+type ContainerStat struct {
+	Start    time.Time
+	CPUNanos uint64
+	MemBytes float64
+}
 
 // Cluster is what the meter reads from the host cluster. Read-only by construction.
 type Cluster interface {
@@ -24,9 +29,12 @@ type Cluster interface {
 	TenantNamespaces(ctx context.Context) (map[string]string, error)
 	Pods(ctx context.Context, namespaces []string) ([]corev1.Pod, error)
 	PVCs(ctx context.Context, namespaces []string) ([]corev1.PersistentVolumeClaim, error)
-	// PodMetrics returns usage by "<namespace>/<pod>" then container name.
-	PodMetrics(ctx context.Context, namespaces []string) (map[string]map[string]Usage, error)
+	// Summary returns the kubelets' container stats by "<namespace>/<pod>" then container name. A
+	// non-nil error with a non-nil map is a partial answer (some node unreadable).
+	Summary(ctx context.Context) (map[string]map[string]ContainerStat, error)
 	Index(ctx context.Context) (*blueprintindex.Index, error)
+	// Grants reads the blueprint rollout record (which blueprints each tenant holds).
+	Grants(ctx context.Context) (*Grants, error)
 }
 
 // Sink is where records go (showback.Client).
@@ -40,16 +48,24 @@ type pvcKey struct {
 	class string
 }
 
-// windowAcc accumulates the sampled series of one window.
+// windowAcc accumulates one window: CPU seconds from counter deltas, and the sampled gauges.
 type windowAcc struct {
-	usageTicks int
-	cpu, mem   map[bucketKey]float64 // sum over ticks of the bucket's usage
+	cpuSeconds map[bucketKey]float64 // CPU time used inside the window (counter deltas)
+	memTicks   int
+	mem        map[bucketKey]float64 // sum over ticks of the working set, bytes
 	pvcTicks   int
 	pvc        map[pvcKey]float64 // sum over ticks of bound capacity, GiB
 }
 
 func newAcc() *windowAcc {
-	return &windowAcc{cpu: map[bucketKey]float64{}, mem: map[bucketKey]float64{}, pvc: map[pvcKey]float64{}}
+	return &windowAcc{cpuSeconds: map[bucketKey]float64{}, mem: map[bucketKey]float64{}, pvc: map[pvcKey]float64{}}
+}
+
+// ctrCounter is the last reading of one container's cumulative CPU counter.
+type ctrCounter struct {
+	start time.Time
+	nanos uint64
+	at    time.Time
 }
 
 // Runner is the meter loop.
@@ -63,6 +79,7 @@ type Runner struct {
 	Now func() time.Time
 
 	snaps    map[types.UID]*podSnap
+	counters map[string]*ctrCounter // podUID/container
 	wins     map[time.Time]*windowAcc
 	next     time.Time // oldest window not yet written
 	lastOK   time.Time // the last successful sample
@@ -94,7 +111,7 @@ func (r *Runner) Start(ctx context.Context, tick time.Duration) error {
 func (r *Runner) Tick(ctx context.Context) {
 	now := r.now()
 	if r.snaps == nil {
-		r.snaps, r.wins = map[types.UID]*podSnap{}, map[time.Time]*windowAcc{}
+		r.snaps, r.wins, r.counters = map[types.UID]*podSnap{}, map[time.Time]*windowAcc{}, map[string]*ctrCounter{}
 	}
 	if r.next.IsZero() {
 		// No backfill: the first window is the one now running (its early samples are lost, so
@@ -137,11 +154,16 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return r.fail("pvcs", err)
 	}
-	usage, uerr := r.Cluster.PodMetrics(ctx, nss)
-	if uerr != nil {
-		// Not fatal: requests still bill. The window then has fewer usage ticks.
-		r.Metrics.sampleFail.WithLabelValues("metrics").Inc()
-		r.Log.Info("metrics.k8s.io unavailable this tick; billing on requests", "err", uerr.Error())
+	gr, err := r.Cluster.Grants(ctx)
+	if err != nil {
+		return r.fail("rollout", err)
+	}
+	stats, serr := r.Cluster.Summary(ctx)
+	if serr != nil {
+		// Not fatal: requests still bill, and a missed tick loses no CPU (the counter's next
+		// delta covers the gap). Memory is not sampled on a partial tick.
+		r.Metrics.sampleFail.WithLabelValues("stats").Inc()
+		r.Log.Info("kubelet stats unavailable (in part) this tick; billing on requests where missing", "err", serr.Error())
 	}
 	r.indexVer = ix.Version
 
@@ -153,6 +175,7 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 	}
 
 	seen := map[types.UID]bool{}
+	seenCtr := map[string]bool{}
 	podBuckets := map[string][]string{} // ns/pod -> blueprints of its metered containers
 	for i := range pods {
 		p := &pods[i]
@@ -160,26 +183,32 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		if !ok || tenant == "" {
 			continue
 		}
-		snap, verdicts := r.snapshotPod(p, tenant, ix, now)
+		snap, verdicts := r.snapshotPod(p, tenant, ix, gr, now)
 		seen[p.UID] = true
 		r.snaps[p.UID] = snap
 		for _, c := range snap.ctrs {
 			podBuckets[p.Namespace+"/"+p.Name] = append(podBuckets[p.Namespace+"/"+p.Name], c.blueprint)
 		}
-		if uerr == nil {
-			for cname, u := range usage[p.Namespace+"/"+p.Name] {
-				v, ok := verdicts[cname]
-				if !ok || v.skip {
-					continue
-				}
-				k := bucketKey{tenant, p.Namespace, v.blueprint}
-				acc.cpu[k] += u.CPUCores
-				acc.mem[k] += u.MemBytes
+		for cname, st := range stats[p.Namespace+"/"+p.Name] {
+			v, ok := verdicts[cname]
+			if !ok || v.skip {
+				continue
 			}
+			k := bucketKey{tenant, p.Namespace, v.blueprint}
+			r.addCounter(string(p.UID)+"/"+cname, k, st, now)
+			if serr == nil {
+				acc.mem[k] += st.MemBytes
+			}
+			seenCtr[string(p.UID)+"/"+cname] = true
 		}
 	}
-	if uerr == nil {
-		acc.usageTicks++
+	if serr == nil {
+		acc.memTicks++
+	}
+	for key := range r.counters {
+		if !seenCtr[key] {
+			delete(r.counters, key)
+		}
 	}
 	// A pod that vanished keeps its snapshot, closed at the last time it was seen.
 	for uid, s := range r.snaps {
@@ -332,8 +361,8 @@ type quantities struct {
 }
 
 // records computes the window's usage records. quantity = max(requests x time running in the
-// window, mean of the metrics.k8s.io samples); blueprint.active is the hours at least one
-// matched container of a real blueprint ran.
+// window, CPU seconds used in the window / window); blueprint.active is 1 when at least one
+// matched container of a real blueprint ran in the window.
 func (r *Runner) records(ws, we time.Time) []showback.UsageRecord {
 	win := we.Sub(ws).Seconds()
 	acc := r.wins[ws]
@@ -364,7 +393,7 @@ func (r *Runner) records(ws, we time.Time) []showback.UsageRecord {
 	for k := range req {
 		keys[k] = true
 	}
-	for k := range acc.cpu {
+	for k := range acc.cpuSeconds {
 		keys[k] = true
 	}
 	var out []showback.UsageRecord
@@ -387,17 +416,21 @@ func (r *Runner) records(ws, we time.Time) []showback.UsageRecord {
 		if q == nil {
 			q = &quantities{}
 		}
-		var usedCPU, usedMem float64
-		if acc.usageTicks > 0 {
-			usedCPU, usedMem = acc.cpu[k]/float64(acc.usageTicks), acc.mem[k]/float64(acc.usageTicks)
+		// used CPU is an average core level: CPU seconds of the counter's deltas over the window.
+		usedCPU := acc.cpuSeconds[k] / win
+		var usedMem float64
+		if acc.memTicks > 0 {
+			usedMem = acc.mem[k] / float64(acc.memTicks)
 		}
 		cpu, basis := max2(q.cpuReq, usedCPU)
 		emit(k, res, MetricCPU, UnitCore, cpu, map[string]string{"basis": basis})
 		memReq := q.memReqBytes / (1 << 30)
 		mem, basis := max2(memReq, usedMem/(1<<30))
 		emit(k, res, MetricMemory, UnitGiB, mem, map[string]string{"basis": basis})
-		if hrs := unionSeconds(q.active, ws, we) / 3600; hrs > 0 {
-			emit(k, res, MetricActive, UnitInstanceHour, hrs, map[string]string{})
+		// A level, like every metric: 1 instance held over the window when at least one matched
+		// container of the blueprint ran in it. The hourly fee is converted in the price list.
+		if unionSeconds(q.active, ws, we) > 0 {
+			emit(k, res, MetricActive, UnitInstance, 1, map[string]string{})
 		}
 	}
 	if acc.pvcTicks > 0 {
@@ -419,4 +452,47 @@ func max2(req, used float64) (float64, string) {
 		return used, "usage"
 	}
 	return req, "requests"
+}
+
+// addCounter folds one container's cumulative CPU counter into the windows. The delta since the
+// previous reading is spread over the windows the interval covers. A container first seen
+// mid-life is baselined at its counter (the earlier use belongs to no window of ours), but one
+// that started inside a still-open window counts from 0, so a meter restart loses nothing it can
+// still recover. A different start time or a counter that went down is a new instance, from 0.
+func (r *Runner) addCounter(key string, k bucketKey, st ContainerStat, now time.Time) {
+	prev := r.counters[key]
+	r.counters[key] = &ctrCounter{start: st.Start, nanos: st.CPUNanos, at: now}
+	var from time.Time
+	var nanos uint64
+	switch {
+	case prev == nil:
+		if st.Start.IsZero() || st.Start.Before(r.next) {
+			return
+		}
+		from, nanos = st.Start, st.CPUNanos
+	case !prev.start.Equal(st.Start) || st.CPUNanos < prev.nanos:
+		from, nanos = st.Start, st.CPUNanos
+	default:
+		from, nanos = prev.at, st.CPUNanos-prev.nanos
+	}
+	if !now.After(from) || nanos == 0 {
+		return
+	}
+	secs := float64(nanos) / 1e9
+	total := now.Sub(from).Seconds()
+	for ws, _ := Window(from, r.Cfg.Interval); ws.Before(now); ws = ws.Add(r.Cfg.Interval) {
+		if ws.Before(r.next) {
+			continue
+		}
+		ov := overlap(from, now, ws, ws.Add(r.Cfg.Interval))
+		if ov <= 0 {
+			continue
+		}
+		acc := r.wins[ws]
+		if acc == nil {
+			acc = newAcc()
+			r.wins[ws] = acc
+		}
+		acc.cpuSeconds[k] += secs * ov / total
+	}
 }

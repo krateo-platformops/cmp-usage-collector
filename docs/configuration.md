@@ -104,9 +104,10 @@ the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
 | `hostMeter.metrics` | `HOST_METER_METRICS` | all four | Emitted metrics: `compute.cpu`, `compute.memory`, `storage.pvc`, `blueprint.active`. |
 | `hostMeter.platformBlueprint` | `HOST_METER_PLATFORM_BLUEPRINT` | `platform` | Index entry whose digests are metered as `_platform`. |
 | `hostMeter.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
+| `hostMeter.rollout.namespace`, `.name` | `HOST_METER_ROLLOUT_NAMESPACE`, `_NAME` | `krateo-system`, `blueprint-rollout` | The blueprint rollout ConfigMap (read-only, by name): grants and `<name>.tested-digest`. |
 | `hostMeter.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Records and index namespace. |
 | `hostMeter.indexWriter.enabled` | | `false` | Deploy the index writer (own ServiceAccount, the only one with write on the index). |
 | `hostMeter.indexWriter.serviceAccount.name` | | `cmp-usage-collector-index-writer` | Fixed name (not release-derived); the writer's username is `system:serviceaccount:<release namespace>:<name>`. |
 | `hostMeter.indexWriter.interval` | `INDEX_WRITER_INTERVAL` | `15s` | Poll period. |
-| `hostMeter.indexWriter.defaultMetering` | `INDEX_WRITER_DEFAULT_METERING` | `host` | Mode of a blueprint whose record names none. |
+| `hostMeter.indexWriter.adapterBlueprints` | `INDEX_WRITER_ADAPTER_BLUEPRINTS` | `[]` | Blueprints metered by a provider-side adapter (index mode `adapter`); the meter skips them. The record has no metering key. |
 | `hostMeter.indexWriter.compositionDefinitions` | `INDEX_WRITER_COMPOSITION_DEFINITIONS` | `true` | Read `status.chartImages`. |

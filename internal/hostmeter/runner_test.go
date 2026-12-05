@@ -92,7 +92,10 @@ func TestAttributionAndBuckets(t *testing.T) {
 	}
 	near(t, find(recs, "t-alice/bpx", MetricCPU).Quantity, 0.5, "bpx cpu")
 	near(t, find(recs, "t-alice/bpx", MetricMemory).Quantity, 1, "bpx mem GiB")
-	near(t, find(recs, "t-alice/bpx", MetricActive).Quantity, 5.0/60, "bpx active hours")
+	near(t, find(recs, "t-alice/bpx", MetricActive).Quantity, 1, "bpx active: one instance held over the window")
+	if find(recs, "t-alice/bpx", MetricActive).Unit != UnitInstance {
+		t.Fatal("unit")
+	}
 	near(t, find(recs, "t-alice/bpy", MetricCPU).Quantity, 0.25, "bpy cpu")
 	if find(recs, "t-alice/bpy", MetricCPU).Blueprint != "bpy" || find(recs, "t-alice/bpx", MetricCPU).Blueprint != "bpx" {
 		t.Fatal("blueprint field")
@@ -122,16 +125,16 @@ func TestWindowMath(t *testing.T) {
 func TestMaxOfRequestsAndUsage(t *testing.T) {
 	start := t0.Add(-time.Hour)
 	p := ctrPod("t-a", "p", true, start, time.Time{}, "500m", "1Gi", [2]string{"c", imgID(dX)})
+	// CPU: a counter running at 2 cores, above the request; memory below the request.
 	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(),
-		// usage: CPU above the request, memory below it
-		usage: map[string]map[string]Usage{"t-a/p": {"c": {CPUCores: 2, MemBytes: 256 << 20}}}}
+		ctrs: map[string]fakeCtr{"t-a/p/c": {start: start, rate: 2, memBytes: 256 << 20}}}
 	sink := &fakeSink{}
 	var clock time.Time
 	r := newRunner(fc, sink, &clock)
-	drive(r, &clock, t0.Add(10*time.Second), t0.Add(5*time.Minute+40*time.Second))
+	drive(r, &clock, t0, t0.Add(5*time.Minute+40*time.Second))
 	recs := sink.all()
 	cpu := find(recs, "t-a/bpx", MetricCPU)
-	near(t, cpu.Quantity, 2, "cpu takes the larger usage")
+	near(t, cpu.Quantity, 2, "cpu takes the larger usage: counter delta over the window / window seconds")
 	if cpu.Tags["basis"] != "usage" {
 		t.Fatalf("basis %v", cpu.Tags)
 	}
@@ -142,14 +145,127 @@ func TestMaxOfRequestsAndUsage(t *testing.T) {
 	}
 }
 
-func TestMetricsUnavailableBillsRequests(t *testing.T) {
+func TestKubeletStatsUnavailableBillsRequests(t *testing.T) {
 	p := ctrPod("t-a", "p", true, t0.Add(-time.Hour), time.Time{}, "500m", "1Gi", [2]string{"c", imgID(dX)})
-	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(), metricsErr: errors.New("not served")}
+	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(), statsErr: errors.New("node unreadable")}
 	sink := &fakeSink{}
 	var clock time.Time
 	r := newRunner(fc, sink, &clock)
 	drive(r, &clock, t0.Add(10*time.Second), t0.Add(5*time.Minute+40*time.Second))
 	near(t, find(sink.all(), "t-a/bpx", MetricCPU).Quantity, 0.5, "cpu")
+}
+
+// A missed tick loses no CPU: the counter's next delta covers the gap.
+func TestCounterDeltaSurvivesMissedTicks(t *testing.T) {
+	start := t0.Add(-time.Hour)
+	p := ctrPod("t-a", "p", true, start, time.Time{}, "10m", "1Mi", [2]string{"c", imgID(dX)})
+	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(),
+		ctrs: map[string]fakeCtr{"t-a/p/c": {start: start, rate: 1}}}
+	sink := &fakeSink{}
+	var clock time.Time
+	r := newRunner(fc, sink, &clock)
+	drive(r, &clock, t0, t0.Add(time.Minute))
+	fc.podsErr = errors.New("down")
+	drive(r, &clock, t0.Add(90*time.Second), t0.Add(4*time.Minute))
+	fc.podsErr = nil
+	drive(r, &clock, t0.Add(4*time.Minute+30*time.Second), t0.Add(5*time.Minute+40*time.Second))
+	near(t, find(sink.all(), "t-a/bpx", MetricCPU).Quantity, 1, "cpu across a 2.5 minute outage")
+}
+
+// A meter that starts mid-life baselines a long-running container at its counter, so CPU used
+// before it started measuring is not billed into the window.
+func TestRestartBaselinesLongRunningContainer(t *testing.T) {
+	start := t0.Add(-time.Hour)
+	p := ctrPod("t-a", "p", true, start, time.Time{}, "10m", "1Mi", [2]string{"c", imgID(dX)})
+	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(),
+		ctrs: map[string]fakeCtr{"t-a/p/c": {start: start, rate: 1}}}
+	sink := &fakeSink{}
+	var clock time.Time
+	r := newRunner(fc, sink, &clock)
+	drive(r, &clock, t0.Add(150*time.Second), t0.Add(5*time.Minute+40*time.Second))
+	near(t, find(sink.all(), "t-a/bpx", MetricCPU).Quantity, 0.5, "cpu measured from the baseline on")
+}
+
+// A container that STARTED inside the open window counts from 0 even when first seen late.
+func TestContainerStartedInWindowCountsFromZero(t *testing.T) {
+	start := t0.Add(60 * time.Second)
+	p := ctrPod("t-a", "p", true, start, time.Time{}, "10m", "1Mi", [2]string{"c", imgID(dX)})
+	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(),
+		ctrs: map[string]fakeCtr{"t-a/p/c": {start: start, rate: 1}}}
+	sink := &fakeSink{}
+	var clock time.Time
+	r := newRunner(fc, sink, &clock)
+	drive(r, &clock, t0.Add(200*time.Second), t0.Add(6*time.Minute))
+	near(t, find(sink.all(), "t-a/bpx", MetricCPU).Quantity, 240.0/300, "cpu from the container's own start")
+}
+
+// A container instance that restarts (new start time, counter back to 0) counts from 0.
+func TestNewInstanceCountsFromZero(t *testing.T) {
+	s1 := t0.Add(-time.Hour)
+	p := ctrPod("t-a", "p", true, s1, time.Time{}, "10m", "1Mi", [2]string{"c", imgID(dX)})
+	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(),
+		ctrs: map[string]fakeCtr{"t-a/p/c": {start: s1, rate: 0}}}
+	sink := &fakeSink{}
+	var clock time.Time
+	r := newRunner(fc, sink, &clock)
+	drive(r, &clock, t0, t0.Add(2*time.Minute))
+	fc.ctrs["t-a/p/c"] = fakeCtr{start: t0.Add(2*time.Minute + 30*time.Second), rate: 1}
+	drive(r, &clock, t0.Add(3*time.Minute), t0.Add(5*time.Minute+40*time.Second))
+	near(t, find(sink.all(), "t-a/bpx", MetricCPU).Quantity, 150.0/300, "new instance from 0")
+}
+
+func TestEntitlementFilter(t *testing.T) {
+	mk := func(grants map[string]string, tenant string) []showback.UsageRecord {
+		p := ctrPod("t-"+tenant, "p", true, t0.Add(-time.Hour), time.Time{}, "100m", "1Mi", [2]string{"c", imgID(dX)})
+		fc := &fakeCluster{tenants: map[string]string{"t-" + tenant: tenant}, pods: []corev1.Pod{p}, index: baseIndex(), grants: ParseGrants(grants)}
+		sink := &fakeSink{}
+		var clock time.Time
+		r := newRunner(fc, sink, &clock)
+		drive(r, &clock, t0.Add(10*time.Second), t0.Add(5*time.Minute+40*time.Second))
+		return sink.all()
+	}
+	cases := []struct {
+		name   string
+		grants map[string]string
+		want   string
+	}{
+		{"stage all", map[string]string{"bpx.stage": "all"}, "bpx"},
+		{"selected and listed", map[string]string{"bpx.stage": "selected", "bpx.tenants": "other, alice"}, "bpx"},
+		{"selected, not listed", map[string]string{"bpx.stage": "selected", "bpx.tenants": "bob"}, BlueprintUnattributed},
+		{"platform stage is not a tenant grant", map[string]string{"bpx.stage": "platform"}, BlueprintUnattributed},
+		{"no stage", map[string]string{}, BlueprintUnattributed},
+		{"unknown stage", map[string]string{"bpx.stage": "later"}, BlueprintUnattributed},
+	}
+	for _, c := range cases {
+		recs := mk(c.grants, "alice")
+		if find(recs, "t-alice/"+c.want, MetricCPU) == nil {
+			t.Errorf("%s: no cpu row for %s: %+v", c.name, c.want, recs)
+		}
+		if c.want != "bpx" && find(recs, "t-alice/bpx", MetricActive) != nil {
+			t.Errorf("%s: blueprint fee metric emitted without a grant", c.name)
+		}
+	}
+	// the platform entry and adapter blueprints are not filtered by grants
+	p := ctrPod("t-a", "p", true, t0.Add(-time.Hour), time.Time{}, "100m", "1Mi", [2]string{"c", imgID(dP)}, [2]string{"d", imgID(dO)})
+	fc := &fakeCluster{tenants: map[string]string{"t-a": "a"}, pods: []corev1.Pod{p}, index: baseIndex(), grants: ParseGrants(nil)}
+	sink := &fakeSink{}
+	var clock time.Time
+	r := newRunner(fc, sink, &clock)
+	drive(r, &clock, t0.Add(10*time.Second), t0.Add(5*time.Minute+40*time.Second))
+	if find(sink.all(), "t-a/_platform", MetricCPU) == nil || find(sink.all(), "t-a/openstack", MetricCPU) != nil || find(sink.all(), "t-a/_unattributed", MetricCPU) != nil {
+		t.Fatalf("platform/adapter filtering: %+v", sink.all())
+	}
+}
+
+func TestGrantsParse(t *testing.T) {
+	g := ParseGrants(map[string]string{"a.stage": "selected", "a.tenants": " x ,y,, ", "b.stage": "all", "b.last-test": "Passed;1;2"})
+	if !g.Granted("a", "x") || !g.Granted("a", "y") || g.Granted("a", "z") || !g.Granted("b", "anyone") || g.Granted("c", "x") {
+		t.Fatal("grants")
+	}
+	var nilG *Grants
+	if nilG.Granted("a", "x") {
+		t.Fatal("nil grants grant nothing")
+	}
 }
 
 func TestPartialLifetimeAndDeletedPod(t *testing.T) {
@@ -169,7 +285,7 @@ func TestPartialLifetimeAndDeletedPod(t *testing.T) {
 	drive(r, &clock, t0.Add(2*time.Minute+40*time.Second), t0.Add(5*time.Minute+40*time.Second))
 	recs := sink.all()
 	near(t, find(recs, "t-a/bpx", MetricCPU).Quantity, 0.5, "late pod")
-	near(t, find(recs, "t-a/bpx", MetricActive).Quantity, 150.0/3600, "late active hours")
+	near(t, find(recs, "t-a/bpx", MetricActive).Quantity, 1, "late pod still counts as one active instance")
 	near(t, find(recs, "t-a/bpy", MetricCPU).Quantity, 60.0/300, "short job, exact from timestamps")
 	near(t, find(recs, "t-a/_unattributed", MetricCPU).Quantity, 130.0/300, "deleted pod billed until last seen")
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -54,6 +55,8 @@ func main() {
 	debug := fs.Bool("debug", env.Bool(e("DEBUG"), false), "Debug logging.")
 	indexNS := fs.String("index-namespace", env.String(e("HOST_METER_INDEX_NAMESPACE"), blueprintindex.Namespace), "Namespace of the blueprint records and the image index.")
 	metricsAddr := fs.String("metrics-addr", env.String(e("HOST_METER_METRICS_ADDR"), ":8080"), "Address of /metrics and /healthz.")
+	rolloutNS := fs.String("rollout-namespace", env.String(e("HOST_METER_ROLLOUT_NAMESPACE"), "krateo-system"), "Namespace of the blueprint rollout ConfigMap.")
+	rolloutName := fs.String("rollout-name", env.String(e("HOST_METER_ROLLOUT_NAME"), "blueprint-rollout"), "Name of the blueprint rollout ConfigMap (read-only: which blueprints each tenant holds; <name>.tested-digest).")
 	// meter
 	showbackURL := fs.String("showback-url", env.String(e("SHOWBACK_URL"), ""), "showback base URL (meter; required).")
 	org := fs.String("org", env.String(e("ORG"), "default"), "UsageRecord.org.")
@@ -68,7 +71,7 @@ func main() {
 	httpTimeout := fs.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each showback request.")
 	// index-writer
 	writerEvery := fs.Duration("writer-interval", env.Duration(e("INDEX_WRITER_INTERVAL"), 15*time.Second), "How often sandbox namespaces and the records are read (sandbox namespaces are short-lived).")
-	defaultMode := fs.String("default-metering", env.String(e("INDEX_WRITER_DEFAULT_METERING"), blueprintindex.ModeHost), "Metering mode of a blueprint whose record names none: host or adapter.")
+	adapters := fs.String("adapter-blueprints", env.String(e("INDEX_WRITER_ADAPTER_BLUEPRINTS"), ""), "Comma-separated blueprints metered by a provider-side adapter (index mode adapter); every other blueprint is host-metered.")
 	cdSource := fs.Bool("composition-definitions", env.Bool(e("INDEX_WRITER_COMPOSITION_DEFINITIONS"), true), "Read status.chartImages of the CompositionDefinitions.")
 	_ = fs.Parse(os.Args[2:])
 
@@ -90,6 +93,10 @@ func main() {
 	kc, err := client.New(cfg, client.Options{})
 	if err != nil {
 		fail(err, "cannot create client")
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		fail(err, "cannot create clientset")
 	}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
@@ -124,7 +131,7 @@ func main() {
 		r := &hostmeter.Runner{
 			Cfg: hostmeter.Config{Org: *org, Source: *source, Interval: *interval, Grace: *grace, MaxLate: *maxLate,
 				Metrics: set, PlatformBlueprint: *platformBP, DryRun: *dryRun},
-			Cluster: &hostmeter.Kube{Reader: kc, IndexNamespace: *indexNS},
+			Cluster: &hostmeter.Kube{Reader: kc, Clientset: cs, IndexNamespace: *indexNS, RolloutNamespace: *rolloutNS, RolloutName: *rolloutName},
 			Sink:    newShowbackClient(*showbackURL, *httpTimeout),
 			Log:     log.WithName("host-meter"),
 			Metrics: hostmeter.NewMetrics(reg),
@@ -132,10 +139,14 @@ func main() {
 		log.Info("starting", "mode", mode, "version", build, "showback", *showbackURL, "org", *org, "interval", interval.String(), "metrics", *metricSet, "dryRun", *dryRun)
 		_ = r.Start(ctx, *tick)
 	case "index-writer":
-		if *defaultMode != blueprintindex.ModeHost && *defaultMode != blueprintindex.ModeAdapter {
-			fail(fmt.Errorf("default metering %q", *defaultMode), "default metering must be host or adapter")
+		var adapterList []string
+		for _, a := range strings.Split(*adapters, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				adapterList = append(adapterList, a)
+			}
 		}
-		w := &indexwriter.Writer{Client: kc, Namespace: *indexNS, DefaultMode: *defaultMode,
+		w := &indexwriter.Writer{Client: kc, Namespace: *indexNS, AdapterBlueprints: adapterList,
+			RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
 			Log: log.WithName("index-writer"), Metrics: indexwriter.NewMetrics(reg)}
 		if *cdSource {
 			w.Charts = &indexwriter.CompositionDefinitions{Reader: kc}

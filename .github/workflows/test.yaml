@@ -118,5 +118,9 @@ jobs:
           absent "$(helm template t $c $hm)" 'index-writer'
           [ "$(echo "$out3" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # only the writer, only configmaps
           refuse $hm --set 'hostMeter.metrics={bogus}'
-          refuse $hm --set hostMeter.indexWriter.defaultMetering=none
+          refuse $hm --set-json 'hostMeter.indexWriter.adapterBlueprints=[1]'
+          # the collector's Service selects the collector only, never the meter or the writer
+          echo "$out3" | grep -A25 '^kind: Service$' | grep -q 'app.kubernetes.io/component: collector'
+          [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: collector$')" -ge 2 ]   # Service selector and the collector pod template
+          echo "$out3" | grep -B2 -A6 'nodes/proxy' | grep -q 'verbs: \[get\]'
           refuse $hm --set hostMeter.bogus=1

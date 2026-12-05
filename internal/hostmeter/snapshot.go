@@ -37,7 +37,7 @@ type verdict struct {
 // classify decides the blueprint of one container. The only input read from the pod is the
 // host kubelet's imageID, and the syncer-written managed-by label to tell a synced child pod
 // from the host-side control plane.
-func (r *Runner) classify(pod *corev1.Pod, imageID string, ix *blueprintindex.Index) verdict {
+func (r *Runner) classify(pod *corev1.Pod, tenant, imageID string, ix *blueprintindex.Index, gr *Grants) verdict {
 	if _, synced := pod.Labels[ManagedByLabel]; !synced {
 		return verdict{blueprint: BlueprintPlatform}
 	}
@@ -45,7 +45,18 @@ func (r *Runner) classify(pod *corev1.Pod, imageID string, ix *blueprintindex.In
 	if !ok {
 		return verdict{blueprint: BlueprintUnattributed, reason: "no_digest"}
 	}
-	bps := ix.Lookup(digest)
+	all := ix.Lookup(digest)
+	// Entitlement: a blueprint counts only if rolled out to this tenant. The platform entry and
+	// adapter-metered blueprints are not tenant-granted products and are never filtered.
+	var bps []string
+	for _, b := range all {
+		if b == r.Cfg.PlatformBlueprint || ix.Mode(b) != blueprintindex.ModeHost || gr.Granted(b, tenant) {
+			bps = append(bps, b)
+		}
+	}
+	if len(bps) == 0 && len(all) > 0 {
+		return verdict{blueprint: BlueprintUnattributed, reason: "not_entitled"}
+	}
 	switch len(bps) {
 	case 0:
 		return verdict{blueprint: BlueprintUnattributed, reason: "not_indexed"}
@@ -66,7 +77,7 @@ func (r *Runner) classify(pod *corev1.Pod, imageID string, ix *blueprintindex.In
 // snapshotPod records the pod's started containers (init and regular), each attributed on its
 // own so a pod mixing two blueprints' images is split, not mislabelled. It returns the snapshot
 // and the per-container verdicts by container name.
-func (r *Runner) snapshotPod(pod *corev1.Pod, tenant string, ix *blueprintindex.Index, now time.Time) (*podSnap, map[string]verdict) {
+func (r *Runner) snapshotPod(pod *corev1.Pod, tenant string, ix *blueprintindex.Index, gr *Grants, now time.Time) (*podSnap, map[string]verdict) {
 	s := &podSnap{ns: pod.Namespace, tenant: tenant, lastSeen: now}
 	verdicts := map[string]verdict{}
 	add := func(specs []corev1.Container, statuses []corev1.ContainerStatus) {
@@ -94,7 +105,7 @@ func (r *Runner) snapshotPod(pod *corev1.Pod, tenant string, ix *blueprintindex.
 			if start.IsZero() {
 				continue
 			}
-			v := r.classify(pod, cs.ImageID, ix)
+			v := r.classify(pod, tenant, cs.ImageID, ix, gr)
 			verdicts[c.Name] = v
 			if v.skip {
 				r.Metrics.skipped(v.reason)

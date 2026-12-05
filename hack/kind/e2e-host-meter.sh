@@ -8,6 +8,9 @@
 # are asserted. Both binaries run on this machine as the chart's ServiceAccounts (kubeconfig
 # impersonation), so the chart's RBAC is what is exercised, and it is read-only for the meter.
 #
+# The index guard (the platform's Kyverno policy on blueprint-images-*) is installed from the chart at a
+# pinned commit, so the writer's index writes go through the real guard and its limits are asserted.
+#
 # No image is built or pushed. Run it inside ONE heavy.sh call:
 #   ~/krateo/heavy.sh bash hack/kind/e2e-host-meter.sh
 # The cluster lives and dies inside this script (trap), by its exact name; a cluster that already
@@ -19,7 +22,9 @@ ROOT=$(cd "$HERE/../.." && pwd)
 CLUSTER=${CLUSTER:-hostmeter-e2e}
 WORK=${WORK:-$ROOT/hack/.work/host-meter}
 KCFG="$WORK/kind.kubeconfig"
-METRICS_SERVER_VERSION=3.13.0
+GUARD_REPO=krateo-blueprints/krateo-selfservice-blueprint
+GUARD_SHA=d84932110ffbfb1a1fb4f63457857a6f1bb06077 # blueprint-rollout chart with the image index guard
+KYVERNO_CHART=3.9.2
 SB_ADDR=127.0.0.1:18081
 INTERVAL=1m
 CREATED=0
@@ -52,10 +57,7 @@ CREATED=1
 k get nodes >/dev/null 2>&1 && pass "kind cluster $CLUSTER up" || { fail "cluster not reachable"; exit 1; }
 (cd "$ROOT" && go build -o "$WORK/host-meter" ./cmd/host-meter && go build -o "$WORK/fake-showback" ./hack/fake-showback) \
   && pass "host-meter and fake-showback built" || { fail "go build"; exit 1; }
-helm --kubeconfig "$KCFG" install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ \
-  --version $METRICS_SERVER_VERSION -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 5m >/dev/null 2>&1 \
-  && k wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=180s >/dev/null 2>&1 \
-  && pass "metrics-server up, metrics.k8s.io served" || fail "metrics-server"
+python3 -c "import yaml" 2>/dev/null || pip install --user -q pyyaml
 
 step "2. the chart's RBAC, applied as rendered, and the identities the binaries run as"
 CHART="$WORK/chart"; rm -rf "$CHART"; mkdir -p "$CHART"; cp -r "$ROOT/helm/cmp-usage-collector" "$CHART/"
@@ -89,14 +91,41 @@ ok=1
 for spec in "list pods --all-namespaces" "list namespaces" "list persistentvolumeclaims --all-namespaces" "list configmaps -n krateo-blueprint-records"; do
   can $spec --as=$METER_SA || { echo "  meter cannot: $spec"; ok=0; }
 done
-k --as=$METER_SA get --raw /apis/metrics.k8s.io/v1beta1/namespaces/kube-system/pods >/dev/null 2>&1 || { echo "  meter cannot read metrics.k8s.io"; ok=0; }
-[ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, metrics.k8s.io and the index" || fail "meter read grants"
+k --as=$METER_SA get --raw "/api/v1/nodes/$CLUSTER-control-plane/proxy/stats/summary" >/dev/null 2>&1 || { echo "  meter cannot read the kubelet stats summary"; ok=0; }
+can get configmaps/blueprint-rollout -n krateo-system --as=$METER_SA || { echo "  meter cannot read the rollout record"; ok=0; }
+[ $ok = 1 ] && pass "meter can read pods, namespaces, PVCs, the kubelet stats, the index and the rollout record" || fail "meter read grants"
+! can get configmaps -n krateo-system --as=$METER_SA && pass "meter reads the rollout record by name only" || fail "meter reads every ConfigMap in krateo-system"
 { ! can create configmaps -n krateo-blueprint-records --as=$METER_SA && ! can update configmaps -n krateo-blueprint-records --as=$METER_SA \
   && ! can get secrets --all-namespaces --as=$METER_SA && ! can delete pods -n default --as=$METER_SA && ! can get configmaps -n kube-system --as=$METER_SA; } \
   && pass "meter cannot write the index, read Secrets, delete, or read ConfigMaps elsewhere" || fail "meter is over-privileged"
 can create configmaps -n krateo-blueprint-records --as=$WRITER_SA && can update configmaps -n krateo-blueprint-records --as=$WRITER_SA \
   && ! can delete configmaps -n krateo-blueprint-records --as=$WRITER_SA && ! can create configmaps -n kube-system --as=$WRITER_SA && ! can get secrets --all-namespaces --as=$WRITER_SA \
   && pass "writer writes the index namespace only, never deletes, reads no Secret" || fail "writer grants"
+
+step "2b. the collector's Service selects the collector pods only"
+helm template hm "$CHART/cmp-usage-collector" -n krateo-system --set showback.url=http://$SB_ADDR \
+  --set health.clickhouse.existingSecret=x --set hostMeter.enabled=true --set hostMeter.indexWriter.enabled=true >"$WORK/full.yaml"
+# stand-ins: one pause pod per rendered Deployment, carrying exactly that Deployment's pod-template labels
+python3 - "$WORK/full.yaml" >"$WORK/svcpods.yaml" <<'PY'
+import sys,yaml,json
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if not d: continue
+    if d["kind"]=="Deployment":
+        pod={"apiVersion":"v1","kind":"Pod","metadata":{"name":d["metadata"]["name"]+"-pod","namespace":"krateo-system","labels":d["spec"]["template"]["metadata"]["labels"]},
+             "spec":{"containers":[{"name":"c","image":"registry.k8s.io/pause:3.10","ports":[{"name":"metrics","containerPort":8080}]}]}}
+        print(json.dumps(pod))
+    elif d["kind"]=="Service":
+        print(json.dumps(d))
+PY
+k apply -f "$WORK/svcpods.yaml" >/dev/null
+for p in $(k -n krateo-system get pods -o name); do k -n krateo-system wait --for=condition=Ready $p --timeout=120s >/dev/null 2>&1; done
+SVC=hm-cmp-usage-collector
+for i in $(seq 30); do
+  TARGETS=$(k -n krateo-system get endpointslices -l kubernetes.io/service-name=$SVC -o json | python3 -c 'import json,sys; print(" ".join(sorted(e["targetRef"]["name"] for s in json.load(sys.stdin)["items"] for e in s.get("endpoints",[]))))')
+  [ -n "$TARGETS" ] && break; sleep 2
+done
+[ "$TARGETS" = "hm-cmp-usage-collector-pod" ] && pass "Service endpoints are the collector pod only: $TARGETS" || fail "Service endpoints: '$TARGETS' (the meter or writer is selected)"
+k -n krateo-system delete pod --all --wait=false >/dev/null 2>&1
 
 step "3. workloads: sandbox runs (known images), records, a CompositionDefinition, tenant pods"
 pod() { # ns name image synced(1|0) cpu mem [cmd...]  (a pod that runs the image)
@@ -128,9 +157,12 @@ sandbox() { # run blueprint image [command...]
   pod "bp-sbx-$run" probe "$img" 0 10m 8Mi "$@"
 }
 APPROVED=sha256:$(printf 'a%.0s' $(seq 64)); OTHER=sha256:$(printf 'b%.0s' $(seq 64))
-record() { k -n krateo-blueprint-records create configmap "blueprint-record-$1" --from-literal=approved.digest=$APPROVED ${2:+--from-literal=metering=$2} >/dev/null; }
+record() { k -n krateo-blueprint-records create configmap "blueprint-record-$1" --from-literal=approved.digest=$APPROVED --from-literal=chart.digest=$APPROVED >/dev/null; }
 sandbox r1 bpx "$IMG_X"; sandbox r2 bpy "$IMG_Y" "$SLEEP"; sandbox r3 openstack "$IMG_OS"; sandbox r4 platform "$IMG_PLAT" "$SLEEP"
-record bpx; record bpy; record openstack adapter; record platform
+record bpx; record bpy; record openstack; record platform
+# the platform's blueprint rollout record: bpx for everyone, bpy only for alice; openstack for everyone (adapter-metered)
+k -n krateo-system create configmap blueprint-rollout --from-literal=bpx.stage=all --from-literal=bpy.stage=selected \
+  --from-literal=bpy.tenants=alice --from-literal=openstack.stage=all >/dev/null
 # a sandbox of an unapproved blueprint (no record): never indexed
 sandbox r5 ghost "$IMG_U"
 # a CompositionDefinition publishing chart images: bpx's approved chart lists nothing new; a chart
@@ -181,8 +213,25 @@ YAML
 # the status stanza is only kept if the CRD has no status subresource (it has none here)
 k get compositiondefinitions.core.krateo.io bpy -o jsonpath='{.status.chartImages.chartDigest}' | grep -q sha256 && pass "CompositionDefinition status.chartImages stored" || fail "CD status"
 
-step "4. the index writer builds the index (as its ServiceAccount)"
-KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --writer-interval 5s --metrics-addr 127.0.0.1:18082 >"$WORK/writer.log" 2>&1 &
+step "3b. the index guard (Kyverno + the blueprint-rollout chart at a pinned commit)"
+GUARD="$WORK/guard"; rm -rf "$GUARD"; mkdir -p "$GUARD"
+(cd "$GUARD" && git init -q . && git fetch -q --depth 1 https://github.com/$GUARD_REPO.git $GUARD_SHA && git checkout -q FETCH_HEAD) && pass "guard chart fetched at $GUARD_SHA" || { fail "fetch guard chart"; exit 1; }
+sed -i.b 's/CHART_VERSION/0.0.0-ci/' "$GUARD/blueprint-rollout/Chart.yaml"
+helm --kubeconfig "$KCFG" install kyverno kyverno --repo https://kyverno.github.io/kyverno --version $KYVERNO_CHART -n kyverno --create-namespace \
+  --wait --timeout 8m --set cleanupController.enabled=false --set reportsController.enabled=false --set admissionController.replicas=1 >/dev/null 2>&1 \
+  && pass "Kyverno $KYVERNO_CHART up" || { fail "kyverno install"; exit 1; }
+k label namespace krateo-blueprint-records app.kubernetes.io/part-of=krateo-blueprint-rollout --overwrite >/dev/null
+helm --kubeconfig "$KCFG" install blueprint-rollout "$GUARD/blueprint-rollout" --set createRecordNamespace=false \
+  --set "imageIndex.writers={${WRITER_SA}}" >/dev/null 2>&1 && pass "blueprint-rollout guard installed (writer: $WRITER_SA)" || { fail "guard install"; exit 1; }
+k wait --for=jsonpath='{.status.conditionStatus.ready}'=true validatingpolicy/krateo-blueprint-image-index --timeout=180s >/dev/null 2>&1 || fail "image index policy not ready"
+for i in $(seq 60); do
+  out=$(k -n krateo-blueprint-records create configmap blueprint-images-probe --from-literal=metering=host 2>&1 || true)
+  case "$out" in *"only the blueprint image index writer"*) break;; esac; sleep 2
+done
+case "$out" in *"only the blueprint image index writer"*) pass "the guard is serving refusals";; *) fail "guard never became active: $out";; esac
+
+step "4. the index writer builds the index (as its ServiceAccount, through the guard)"
+KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --adapter-blueprints openstack --writer-interval 5s --metrics-addr 127.0.0.1:18082 >"$WORK/writer.log" 2>&1 &
 WPID=$!; PIDS+=("$WPID")
 for i in $(seq 40); do
   [ "$(k -n krateo-blueprint-records get cm -l krateo.io/blueprint-images=true -o name 2>/dev/null | wc -l)" -ge 4 ] && break; sleep 3
@@ -193,12 +242,18 @@ echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "bpx entry holds the sandbox-
 idx bpx "$KEYX" | grep -q "$D_U" && fail "an image of a NON-approved chart was indexed for bpx" || pass "chartImages of a non-approved chart digest were refused"
 echo "$(idx bpy "$KEYX")" | grep -q "$D_Y" && pass "bpy entry holds the digest (sandbox and chartImages agree, one line)" || fail "bpy entry"
 [ "$(idx bpy "$KEYX" | tr , '\n' | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
-[ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes: openstack=adapter (from the record), bpx=host (default)" || fail "metering modes"
+[ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes: openstack=adapter (from --adapter-blueprints), bpx=host (default)" || fail "metering modes"
 k -n krateo-blueprint-records get cm blueprint-images-ghost >/dev/null 2>&1 && fail "an entry exists for a blueprint with no record" || pass "no record, no entry (ghost sandbox ignored)"
 k -n krateo-blueprint-records get cm blueprint-images-bpx -o jsonpath='{.metadata.labels}' | grep -q 'krateo.io/blueprint-images' && pass "index labels set" || fail "index labels"
 # append-only: delete the sandbox run of bpx; the entry keeps the digest after the next passes
 k delete namespace bp-sbx-r1 --wait=true >/dev/null 2>&1; sleep 12
 echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "append-only: the digest outlives its sandbox run" || fail "digest dropped after the sandbox ended"
+
+F="the image index writer can change image indexes only"
+out=$(k --as=$WRITER_SA -n krateo-blueprint-records patch configmap blueprint-record-bpx --type merge -p '{"data":{"note":"x"}}' 2>&1); rc=$?
+{ [ $rc -ne 0 ] && case "$out" in *"$F"*) true;; *) false;; esac; } && pass "guard: the writer cannot patch a blueprint record" || fail "writer patched a record or was refused for another reason (rc=$rc): $out"
+out=$(k -n krateo-blueprint-records patch configmap blueprint-images-bpx --type merge -p '{"data":{"metering":"adapter"}}' 2>&1); rc=$?
+{ [ $rc -ne 0 ] && case "$out" in *"only the blueprint image index writer"*) true;; *) false;; esac; } && pass "guard: cluster-admin cannot edit an index" || fail "cluster-admin edited an index (rc=$rc): $out"
 
 step "5. tenant namespaces and pods (every blueprint-shaped label on them lies)"
 ns() { k create namespace "$1" >/dev/null; [ -n "${2:-}" ] && k label namespace "$1" krateo.io/tenant-user="$2" >/dev/null; }
@@ -209,6 +264,7 @@ pod hm-alice ap "$IMG_X" 0 50m 16Mi        # not synced: the child's host-side c
 pod hm-alice apl "$IMG_PLAT" 1 50m 16Mi "$SLEEP"     # synced, digest in the platform entry
 pod hm-alice aos "$IMG_OS" 1 500m 128Mi     # adapter-metered blueprint: skipped
 pod hm-bob bx "$IMG_X" 1 200m 32Mi
+pod hm-bob by "$IMG_Y" 1 100m 16Mi "$SLEEP"          # a blueprint bob is NOT granted (bpy is selected for alice only)
 pod hm-plain px "$IMG_X" 1 1 1Gi            # namespace without the tenant label: out of scope
 cat <<YAML | k apply -f - >/dev/null
 apiVersion: v1
@@ -235,11 +291,11 @@ spec:
   volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]
 YAML
 for p in ax ay au ap apl aos; do k -n hm-alice wait --for=condition=Ready pod/$p --timeout=120s >/dev/null 2>&1 || fail "pod $p not Ready"; done
-k -n hm-bob wait --for=condition=Ready pod/bx --timeout=120s >/dev/null 2>&1; k -n hm-plain wait --for=condition=Ready pod/px --timeout=120s >/dev/null 2>&1
+k -n hm-bob wait --for=condition=Ready pod/bx pod/by --timeout=120s >/dev/null 2>&1; k -n hm-plain wait --for=condition=Ready pod/px --timeout=120s >/dev/null 2>&1
 pass "tenant pods running"
 kill "$WPID" >/dev/null 2>&1
 
-step "6. the meter (as its ServiceAccount) against a fake showback that refuses the first POST"
+step "6. the meter (as its ServiceAccount, kubelet stats through the node proxy) against a fake showback that refuses the first POST"
 "$WORK/fake-showback" -addr $SB_ADDR -log "$WORK/showback.jsonl" -fail-first 1 >"$WORK/showback.log" 2>&1 &
 PIDS+=("$!")
 sleep 1
@@ -307,13 +363,17 @@ def approx(r,want,what,tol=0.02):
     if r is not None: need(abs(r["quantity"]-want)<=max(tol*want,1e-6),"%s = %s, want %s"%(what,r["quantity"],want))
 r=q("alice","bpx","compute.cpu");   approx(r,0.1,"alice bpx cpu (the labels claiming bpy are ignored)")
 r=q("alice","bpx","compute.memory"); approx(r,64/1024,"alice bpx memory GiB")
-r=q("alice","bpx","blueprint.active"); approx(r,1/60,"alice bpx active hours (1m window)")
+r=q("alice","bpx","blueprint.active"); approx(r,1,"alice bpx active: 1 instance per window")
 r=q("alice","bpx","storage.pvc");   approx(r,1.0,"alice bpx pvc GiB (the claim is mounted by the bpx pod)")
 need(r is None or r["resourceId"].startswith("hm-alice/bpx/"),"pvc resource id %s"%(r and r["resourceId"]))
 r=q("alice","_unattributed","compute.cpu"); approx(r,0.02,"alice unattributed cpu")
 r=q("alice","_platform","compute.cpu"); approx(r,0.1,"alice platform cpu (control-plane pod + platform-digest pod)")
 r=q("bob","bpx","compute.cpu"); approx(r,0.2,"bob bpx cpu")
-# the burner uses far more than it requests, in at least one window once metrics-server serves
+# bob runs bpy's image without the grant: compute rate, no blueprint fee, no bpy rows at all
+r=q("bob","_unattributed","compute.cpu"); approx(r,0.1,"bob runs bpy's image without a grant: _unattributed")
+need(not [x for x in rows if x["tenant"]=="bob" and x["blueprint"]=="bpy"],"bob (no grant) billed as bpy")
+need(get(w,"bob","bpx","blueprint.active") is not None and get(w,"bob","_unattributed","blueprint.active") is None,"blueprint.active on an ungranted tenant")
+# the burner uses far more than it requests, in at least one window from the kubelet counter
 burn=[get(x,"alice","bpy","compute.cpu") for x in wins]
 burn=[b for b in burn if b]
 need(any(b["quantity"]>0.05 and b["tags"].get("basis")=="usage" for b in burn),"no window billed the burner on usage: %s"%[(b["quantity"],b["tags"]) for b in burn])

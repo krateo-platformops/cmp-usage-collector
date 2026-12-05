@@ -94,8 +94,9 @@ func TestNoRecordNoEntry(t *testing.T) {
 }
 
 func TestSandboxObservationsAndAppendOnly(t *testing.T) {
-	objs := append(sandbox("run1", "bp", i1, i2), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved, blueprintindex.KeyRecordMode: "adapter"}))
+	objs := append(sandbox("run1", "bp", i1, i2), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved}))
 	w, c := newWriter(nil, objs...)
+	w.AdapterBlueprints = []string{"bp"}
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +141,10 @@ func TestSandboxObservationsAndAppendOnly(t *testing.T) {
 }
 
 func TestSandboxTestedDigestMismatchRefused(t *testing.T) {
-	objs := append(sandbox("run1", "bp", i1), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved, blueprintindex.KeyTested: other}))
+	rollout := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "blueprint-rollout", Namespace: "krateo-system"}, Data: map[string]string{"bp.tested-digest": other}}
+	objs := append(sandbox("run1", "bp", i1), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved}), rollout)
 	w, c := newWriter(nil, objs...)
+	w.RolloutNamespace, w.RolloutName = "krateo-system", "blueprint-rollout"
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -193,4 +196,19 @@ func pad(i int) string {
 		i >>= 4
 	}
 	return string(b)
+}
+
+func TestSandboxAdmittedWhenTestedDigestMatchesOrIsAbsent(t *testing.T) {
+	for name, data := range map[string]map[string]string{"equal": {"bp.tested-digest": approved}, "absent": {"other.tested-digest": approved}} {
+		rollout := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "blueprint-rollout", Namespace: "krateo-system"}, Data: data}
+		objs := append(sandbox("run1", "bp", i1), mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved}), rollout)
+		w, c := newWriter(nil, objs...)
+		w.RolloutNamespace, w.RolloutName = "krateo-system", "blueprint-rollout"
+		if err := w.Reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if b := entry(t, c, "bp"); len(b.Charts[approved]) != 1 {
+			t.Fatalf("%s: %v", name, b.Charts)
+		}
+	}
 }
