@@ -14,4 +14,4 @@ permissions:
 
 jobs:
   security:
-    uses: krateo-platformops/.github/.github/workflows/security.yml@ce0789323d6a51a9928d574b420a0e57385c1498 # main 2026-11-23
+    uses: krateo-platformops/.github/.github/workflows/security.yml@b963a32a7dc993fb2b342f4b5caed765e6ec2fea # main 2026-11-23
