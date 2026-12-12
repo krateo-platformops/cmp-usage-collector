@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -233,5 +236,64 @@ func TestMeteringComesFromTheApprovedRecordKey(t *testing.T) {
 	_ = c.List(context.Background(), &l, client.InNamespace(blueprintindex.Namespace), client.MatchingLabels{blueprintindex.LabelIndex: "true"})
 	if len(l.Items) != 0 {
 		t.Fatal("an index was written for an invalid approved.metering")
+	}
+}
+
+// TestRenderedWithAcceptedSet drives a CompositionDefinition through the real source and the
+// writer, and asserts what the index holds.
+func TestRenderedWithAcceptedSet(t *testing.T) {
+	for _, tc := range []struct {
+		renderedWith string
+		indexed      bool
+	}{
+		{"defaults", true},
+		{"defaults+render-values", true},
+		{"", false},
+		{"values", false},
+		{"defaults+other", false},
+		{"Defaults", false},
+	} {
+		t.Run("renderedWith="+tc.renderedWith, func(t *testing.T) {
+			cd := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "core.krateo.io/v1alpha1", "kind": "CompositionDefinition",
+				"metadata": map[string]any{"name": "bp", "namespace": "default"},
+				"status": map[string]any{"chartImages": map[string]any{
+					"chartDigest": approved, "renderedWith": tc.renderedWith,
+					"images": []any{map[string]any{"ref": "reg/app@" + i1, "digest": i1}},
+				}},
+			}}
+			cdc := fake.NewClientBuilder().WithObjects(cd).Build()
+			w, c := newWriter(&CompositionDefinitions{Reader: cdc}, mkRecord("bp", map[string]string{blueprintindex.KeyApproved: approved}))
+			if err := w.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			cm := &corev1.ConfigMap{}
+			err := c.Get(context.Background(), client.ObjectKey{Namespace: blueprintindex.Namespace, Name: blueprintindex.CMPrefix + "bp"}, cm)
+			if !tc.indexed {
+				// nothing admitted: either no entry was written, or it holds no image
+				if err == nil {
+					b, derr := blueprintindex.Decode(cm)
+					if derr != nil {
+						t.Fatal(derr)
+					}
+					if len(b.Charts[approved]) != 0 {
+						t.Fatalf("renderedWith %q must not be indexed, got %v", tc.renderedWith, b.Charts)
+					}
+				} else if !apierrors.IsNotFound(err) {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, derr := blueprintindex.Decode(cm)
+			if derr != nil {
+				t.Fatal(derr)
+			}
+			if _, ok := b.Charts[approved][i1]; !ok || len(b.Charts[approved]) != 1 {
+				t.Fatalf("renderedWith %q: want exactly %s indexed, got %v", tc.renderedWith, i1, b.Charts)
+			}
+		})
 	}
 }

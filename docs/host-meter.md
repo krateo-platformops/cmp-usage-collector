@@ -166,9 +166,11 @@ leader election, since each pass is a read-merge-write with the resourceVersion 
 
 Sources, both admitted only for the record's `approved.digest`:
 
-1. **`status.chartImages`** of a CompositionDefinition: `{chartDigest, renderedWith: defaults,
+1. **`status.chartImages`** of a CompositionDefinition: `{chartDigest, renderedWith,
    images: [{ref, digest?}]}`. Admitted when `chartDigest` equals the approved digest and
-   `renderedWith` is `defaults`. An image with no digest (a bare tag) is not indexed: resolving a
+   `renderedWith` is exactly `defaults` or `defaults+render-values` (the chart rendered with a
+   render-only values file shipped inside the chart package, named by its `krateo.io/render-values`
+   annotation, so the approved digest covers it). Any other value, or none, is skipped. An image with no digest (a bare tag) is not indexed: resolving a
    tag needs the registry, and a tag is mutable. The writer reads it through the
    `ChartImagesSource` interface (`internal/indexwriter`); the CompositionDefinition field is
    being added to core-provider, and the blueprint is the definition's `krateo.io/blueprint`

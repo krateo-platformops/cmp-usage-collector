@@ -11,6 +11,16 @@ import (
 
 var compositionDefinitionList = schema.GroupVersionKind{Group: "core.krateo.io", Version: "v1alpha1", Kind: "CompositionDefinitionList"}
 
+// acceptedRenderedWith is the set of status.chartImages.renderedWith values whose images the
+// index admits. "defaults" is the chart rendered with its own default values;
+// "defaults+render-values" adds the render-only values file that ships inside the chart package
+// (Chart.yaml annotation krateo.io/render-values), so the approved chart digest covers it too.
+// Any other value, including an empty one, is skipped: a new value needs an explicit opt-in here.
+var acceptedRenderedWith = map[string]struct{}{
+	"defaults":               {},
+	"defaults+render-values": {},
+}
+
 // CompositionDefinitions reads status.chartImages of the CompositionDefinitions. The blueprint
 // a definition belongs to is its krateo.io/blueprint label, else its name. A cluster that does
 // not serve the CRD, or a definition that has no status.chartImages yet (the field is being
@@ -38,7 +48,7 @@ func (c *CompositionDefinitions) ChartImages(ctx context.Context) (map[string][]
 		ci := ChartImages{}
 		ci.ChartDigest, _, _ = unstructured.NestedString(raw, "chartDigest")
 		ci.RenderedWith, _, _ = unstructured.NestedString(raw, "renderedWith")
-		if ci.RenderedWith != "defaults" {
+		if _, ok := acceptedRenderedWith[ci.RenderedWith]; !ok {
 			continue
 		}
 		imgs, _, _ := unstructured.NestedSlice(raw, "images")

@@ -295,6 +295,23 @@ status:
     images:
       - {ref: "registry.k8s.io/pause@$D_U", digest: "$D_U"}
 YAML
+# bpy also has a chart rendered with a chart-shipped render values file (admitted) and one with a
+# renderedWith the writer does not know (skipped); the digests are made up, no pod runs them
+D_RV=sha256:$(printf 'c%.0s' $(seq 64)); D_UNK=sha256:$(printf 'd%.0s' $(seq 64))
+for cd in "bpy-rv:defaults+render-values:$D_RV" "bpy-unk:defaults+future-value:$D_UNK"; do
+IFS=: read -r cdname rw dg <<<"$cd"
+cat <<YAML | k apply -f - >/dev/null
+apiVersion: core.krateo.io/v1alpha1
+kind: CompositionDefinition
+metadata: {name: $cdname, namespace: default, labels: {krateo.io/blueprint: bpy}}
+status:
+  chartImages:
+    chartDigest: $APPROVED
+    renderedWith: "$rw"
+    images:
+      - {ref: "example.invalid/app@$dg", digest: "$dg"}
+YAML
+done
 # the status stanza is only kept if the CRD has no status subresource (it has none here)
 k get compositiondefinitions.core.krateo.io bpy -o jsonpath='{.status.chartImages.chartDigest}' | grep -q sha256 && pass "CompositionDefinition status.chartImages stored" || fail "CD status"
 
@@ -324,6 +341,8 @@ echo "$(idx bpx "$KEYX")" | grep -q "$D_X" && pass "bpx entry holds the sandbox-
 idx bpx "$KEYX" | grep -q "$D_U" && fail "an image of a NON-approved chart was indexed for bpx" || pass "chartImages of a non-approved chart digest were refused"
 echo "$(idx bpy "$KEYX")" | grep -q "$D_Y" && pass "bpy entry holds the digest (sandbox and chartImages agree, one line)" || fail "bpy entry"
 [ "$(idx bpy "$KEYX" | tr , '\n' | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
+idx bpy "$KEYX" | grep -q "$D_RV" && pass "renderedWith defaults+render-values is attributed" || fail "defaults+render-values chartImages not indexed for bpy"
+idx bpy "$KEYX" | grep -q "$D_UNK" && fail "an unknown renderedWith was indexed for bpy" || pass "an unknown renderedWith is skipped"
 [ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes come from approved.metering: openstack=adapter, bpx=host (its pending chart.metering=adapter ignored)" || fail "metering modes"
 k -n krateo-blueprint-records get cm blueprint-images-ghost >/dev/null 2>&1 && fail "an entry exists for a blueprint with no record" || pass "no record, no entry (ghost sandbox ignored)"
 k -n krateo-blueprint-records get cm blueprint-images-bpx -o jsonpath='{.metadata.labels}' | grep -q 'krateo.io/blueprint-images' && pass "index labels set" || fail "index labels"
