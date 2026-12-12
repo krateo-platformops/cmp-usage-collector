@@ -9,6 +9,13 @@ timestamp: 2026-11-14T00:00:00Z
 
 # Log
 
+## 2026-12-12 — index writer accepts `renderedWith: defaults+render-values`
+
+The index writer admits a CompositionDefinition's `status.chartImages` when `renderedWith` is
+`defaults` or `defaults+render-values` (a chart that ships its own render-only values file, which
+the approved chart digest covers); every other value stays skipped, so a new value needs an
+explicit opt-in. See [host-meter.md](host-meter.md).
+
 ## 2026-12-05 — host meter selectors disjoint; kubelet read directly
 
 The meter reads each kubelet at `<InternalIP>:10250` (`nodes/stats get`) instead of through the API
