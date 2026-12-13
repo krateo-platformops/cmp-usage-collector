@@ -1,0 +1,303 @@
+package indexwriter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/childimages"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/hostmeter"
+)
+
+// CompositionImages reads what a child's compositions report running (package childimages).
+type CompositionImages interface {
+	Compositions(ctx context.Context, ch discovery.Child, kinds map[string]struct{}) ([]childimages.Composition, error)
+}
+
+// TenantClaimsWriter records, per tenant, image digests the tenant's own compositions run and the
+// global index does not know (an image the tenant chose, such as an overridden digest). The
+// tenant's compositions live in its child and the tenant administers that child, so what they
+// report is only a hint. A claim is stored only when ALL of these hold:
+//
+//   - the blueprint is derived from the PARENT's approved records (the composition's Kind, never a
+//     label, annotation or name the child supplies), and is host-metered;
+//   - the tenant holds that blueprint's grant in the rollout record;
+//   - the host kubelet ran that digest in the tenant's own host namespace, in a pod the syncer
+//     labelled managed-by (a digest the host never saw is inert);
+//   - the global index holds nothing for the digest (the global index wins; a shadowed claim is
+//     counted and dropped), and the field is not listed in the composition's unrefreshedFields.
+//
+// A composition whose field is absent says nothing, and an earlier claim is never removed: the
+// table is append-only. Nothing here touches the global entries (blueprint-images-*).
+type TenantClaimsWriter struct {
+	Client    client.Client
+	Discovery discovery.Options
+	Images    CompositionImages
+	// PlatformBlueprint is the reserved platform entry name: never a claim target.
+	PlatformBlueprint string
+	// Namespace holds records, index and claims (default blueprintindex.Namespace).
+	Namespace                     string
+	RolloutNamespace, RolloutName string
+	Log                           logr.Logger
+	Metrics                       *Metrics
+	// Now is the clock (tests).
+	Now func() time.Time
+}
+
+func (w *TenantClaimsWriter) ns() string {
+	if w.Namespace != "" {
+		return w.Namespace
+	}
+	return blueprintindex.Namespace
+}
+
+// KindOf is the composition Kind a blueprint's chart yields: each hyphen-separated part of the
+// chart name capitalised and joined (web-app becomes WebApp), the convention core-provider
+// uses for the generated composition CRD.
+func KindOf(blueprint string) string {
+	var b strings.Builder
+	for _, p := range strings.Split(blueprint, "-") {
+		if p == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(p[:1]) + p[1:])
+	}
+	return b.String()
+}
+
+// kindsOf maps each host-metered, approved blueprint's Kind to the blueprint. Two blueprints that
+// yield one Kind are both dropped: the Kind would not identify a blueprint.
+func (w *TenantClaimsWriter) kindsOf(ctx context.Context) (map[string]string, error) {
+	var l corev1.ConfigMapList
+	if err := w.Client.List(ctx, &l, client.InNamespace(w.ns())); err != nil {
+		return nil, fmt.Errorf("list records: %w", err)
+	}
+	out := map[string]string{}
+	clash := map[string]bool{}
+	for i := range l.Items {
+		name, ok := strings.CutPrefix(l.Items[i].Name, blueprintindex.RecordPrefix)
+		if !ok || (w.PlatformBlueprint != "" && name == w.PlatformBlueprint) {
+			continue
+		}
+		rec := blueprintindex.ParseRecord(&l.Items[i])
+		if rec.Approved == "" || rec.Metering != blueprintindex.ModeHost {
+			continue
+		}
+		k := KindOf(name)
+		if prev, dup := out[k]; dup && prev != name {
+			clash[k] = true
+		}
+		out[k] = name
+	}
+	for k := range clash {
+		delete(out, k)
+	}
+	return out, nil
+}
+
+func (w *TenantClaimsWriter) index(ctx context.Context) (*blueprintindex.Index, error) {
+	var l corev1.ConfigMapList
+	if err := w.Client.List(ctx, &l, client.InNamespace(w.ns()), client.MatchingLabels{blueprintindex.LabelIndex: "true"}); err != nil {
+		return nil, fmt.Errorf("list index: %w", err)
+	}
+	ix, bad := blueprintindex.Build(l.Items)
+	if len(bad) > 0 {
+		// The "global wins" check needs the whole index.
+		return nil, fmt.Errorf("index entries do not decode: %v", bad)
+	}
+	return ix, nil
+}
+
+func (w *TenantClaimsWriter) grants(ctx context.Context) (*hostmeter.Grants, error) {
+	var cm corev1.ConfigMap
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.RolloutNamespace, Name: w.RolloutName}, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return hostmeter.ParseGrants(nil), nil
+		}
+		return nil, fmt.Errorf("rollout record: %w", err)
+	}
+	return hostmeter.ParseGrants(cm.Data), nil
+}
+
+// observed is the digests the host kubelet reported in the tenant's host namespace, in pods the
+// vcluster syncer labelled as synced from a child.
+func (w *TenantClaimsWriter) observed(ctx context.Context, hostNamespace string) (map[string]struct{}, error) {
+	var pods corev1.PodList
+	if err := w.Client.List(ctx, &pods, client.InNamespace(hostNamespace), client.HasLabels{hostmeter.ManagedByLabel}); err != nil {
+		return nil, err
+	}
+	out := map[string]struct{}{}
+	for _, p := range pods.Items {
+		for _, cs := range append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
+			if d, ok := blueprintindex.ParseImageID(cs.ImageID); ok {
+				out[d] = struct{}{}
+			}
+		}
+	}
+	return out, nil
+}
+
+// Reconcile runs one pass over every child. A child that cannot be read keeps its earlier claims
+// and does not stop the others.
+func (w *TenantClaimsWriter) Reconcile(ctx context.Context) error {
+	kinds, err := w.kindsOf(ctx)
+	if err != nil {
+		return err
+	}
+	ix, err := w.index(ctx)
+	if err != nil {
+		return err
+	}
+	gr, err := w.grants(ctx)
+	if err != nil {
+		return err
+	}
+	children, _, err := discovery.Discover(ctx, w.Client, w.Discovery)
+	if err != nil {
+		return err
+	}
+	wanted := map[string]struct{}{}
+	for k := range kinds {
+		wanted[k] = struct{}{}
+	}
+	var errs []error
+	for _, ch := range children {
+		if err := w.reconcileChild(ctx, ch, kinds, wanted, ix, gr); err != nil {
+			errs = append(errs, fmt.Errorf("child %s/%s: %w", ch.HostNamespace, ch.VCluster, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (w *TenantClaimsWriter) now() time.Time {
+	if w.Now != nil {
+		return w.Now()
+	}
+	return time.Now()
+}
+
+func (w *TenantClaimsWriter) reconcileChild(ctx context.Context, ch discovery.Child, kinds map[string]string, wanted map[string]struct{}, ix *blueprintindex.Index, gr *hostmeter.Grants) error {
+	if len(wanted) == 0 {
+		return nil
+	}
+	comps, err := w.Images.Compositions(ctx, ch, wanted)
+	if err != nil {
+		w.Metrics.refused.WithLabelValues("child_unreadable").Inc()
+		return err
+	}
+	seen, err := w.observed(ctx, ch.HostNamespace)
+	if err != nil {
+		return fmt.Errorf("host pods: %w", err)
+	}
+	claims := blueprintindex.NewTenantClaims(ch.Tenant)
+	for _, c := range comps {
+		bp, ok := kinds[c.Kind]
+		switch {
+		case !ok:
+			w.Metrics.refused.WithLabelValues("claim_unknown_kind").Inc()
+			continue
+		case !c.HasField:
+			continue // no information, not an empty set
+		case c.Stale:
+			w.Metrics.refused.WithLabelValues("claim_stale").Inc()
+			continue
+		case !gr.Granted(bp, ch.Tenant):
+			w.Metrics.refused.WithLabelValues("claim_not_granted").Inc()
+			continue
+		}
+		for _, id := range c.ImageIDs {
+			d, ok := blueprintindex.ParseImageID(id)
+			switch {
+			case !ok:
+				w.Metrics.refused.WithLabelValues("claim_no_digest").Inc()
+			case len(ix.Lookup(d)) > 0:
+				w.Metrics.refused.WithLabelValues("tenant_claim_shadowed").Inc()
+			case !has(seen, d):
+				w.Metrics.refused.WithLabelValues("claim_not_observed").Inc()
+			default:
+				claims.Merge(bp, []string{d})
+			}
+		}
+	}
+	w.Metrics.lastRead.WithLabelValues(ch.Tenant).Set(float64(w.now().Unix()))
+	return w.apply(ctx, claims)
+}
+
+func has(m map[string]struct{}, k string) bool { _, ok := m[k]; return ok }
+
+// apply appends the claims to the tenant's ConfigMap with the resourceVersion it read, and
+// verifies the append-only invariant before writing.
+func (w *TenantClaimsWriter) apply(ctx context.Context, add *blueprintindex.TenantClaims) error {
+	total := 0
+	for _, set := range add.ByBlueprint {
+		total += len(set)
+	}
+	if total == 0 {
+		return nil
+	}
+	name := blueprintindex.TenantClaimsName(add.Tenant)
+	cm := &corev1.ConfigMap{}
+	exists := true
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.ns(), Name: name}, cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		exists = false
+		cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.ns()}}
+	}
+	cur, err := blueprintindex.DecodeTenantClaims(cm)
+	if err != nil {
+		return err
+	}
+	cur.Tenant = add.Tenant
+	next := blueprintindex.NewTenantClaims(add.Tenant)
+	for bp, set := range cur.ByBlueprint {
+		next.Merge(bp, sortedDigests(set))
+	}
+	added := 0
+	for bp, set := range add.ByBlueprint {
+		added += next.Merge(bp, sortedDigests(set))
+	}
+	if !next.Contains(cur) {
+		return errors.New("append-only invariant violated; refusing to write")
+	}
+	if added == 0 && exists {
+		return nil
+	}
+	if next.Size() > MaxEntryBytes {
+		w.Metrics.refused.WithLabelValues("entry_over_size_cap").Inc()
+		return fmt.Errorf("tenant claims would be %d bytes, over the %d cap; refused", next.Size(), MaxEntryBytes)
+	}
+	next.Encode(cm)
+	if exists {
+		err = w.Client.Update(ctx, cm)
+	} else {
+		err = w.Client.Create(ctx, cm)
+	}
+	if err != nil {
+		return err
+	}
+	w.Metrics.admitted.WithLabelValues("tenant_claim").Add(float64(added))
+	w.Log.Info("tenant claims appended", "tenant", add.Tenant, "added", added)
+	return nil
+}
+
+func sortedDigests(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

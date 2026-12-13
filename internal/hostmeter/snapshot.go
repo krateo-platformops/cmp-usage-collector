@@ -37,6 +37,10 @@ type verdict struct {
 // classify decides the blueprint of one container. The only input read from the pod is the
 // host kubelet's imageID, and the syncer-written managed-by label to tell a synced child pod
 // from the host-side control plane.
+//
+// The global index decides first. Only when it holds nothing at all for the digest (no platform,
+// adapter, granted, ungranted or shared entry) is this tenant's own claim table consulted, so a
+// tenant claim can never move a digest anyone else owns.
 func (r *Runner) classify(pod *corev1.Pod, tenant, imageID string, ix *blueprintindex.Index, gr *Grants) verdict {
 	if _, synced := pod.Labels[ManagedByLabel]; !synced {
 		return verdict{blueprint: BlueprintPlatform}
@@ -46,6 +50,9 @@ func (r *Runner) classify(pod *corev1.Pod, tenant, imageID string, ix *blueprint
 		return verdict{blueprint: BlueprintUnattributed, reason: "no_digest"}
 	}
 	all := ix.Lookup(digest)
+	if len(all) == 0 {
+		all = r.claimed(tenant, digest, ix)
+	}
 	// Entitlement: a blueprint counts only if rolled out to this tenant. The platform entry and
 	// adapter-metered blueprints are not tenant-granted products and are never filtered.
 	var bps []string
@@ -72,6 +79,20 @@ func (r *Runner) classify(pod *corev1.Pod, tenant, imageID string, ix *blueprint
 		// One digest in several blueprints proves none of them.
 		return verdict{blueprint: BlueprintUnattributed, reason: "shared"}
 	}
+}
+
+// claimed is the blueprints this tenant claims for a digest the global index does not know.
+// Claims are written only for host-metered blueprints; one that is not host-metered in the
+// index now is dropped here as well.
+func (r *Runner) claimed(tenant, digest string, ix *blueprintindex.Index) []string {
+	var out []string
+	for _, b := range r.claims.Lookup(tenant, digest) {
+		if b == r.Cfg.PlatformBlueprint || ix.Mode(b) != blueprintindex.ModeHost {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // snapshotPod records the pod's started containers (init and regular), each attributed on its

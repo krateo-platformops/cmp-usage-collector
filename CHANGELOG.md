@@ -2,6 +2,18 @@
 
 ## 0.4.1 (unreleased)
 
+- Tenant image claims (`hostMeter.indexWriter.tenantClaims.enabled`, default `false`): the index
+  writer reads each child's composition status (`status.runningImages`) through a read-only child
+  ServiceAccount (a per-tenant Secret `composition-images-reader`, keys `token` and `ca.crt`, never
+  the vcluster admin kubeconfig) and records, per tenant, the digests the host ran in that
+  tenant's namespace that the global index does not know, for blueprints the tenant holds
+  (`blueprint-tenant-images-<tenant>` in the index namespace). The meter consults a tenant's claims
+  only when the global lookup returns nothing. Fields listed in `status.unrefreshedFields` add no
+  claims. New counters: `index_writer_refused_total` reasons `tenant_claim_shadowed`,
+  `claim_not_observed`, `claim_not_granted`, `claim_unknown_kind`, `claim_stale`; gauge
+  `composition_images_last_read_timestamp_seconds{tenant}`. The index guard must admit the new
+  ConfigMap kind before this is turned on.
+
 - Index writer: a platform source (`hostMeter.indexWriter.platform.enabled`, default `false`). It
   reads one CompositionDefinition (default `krateo-system/installer`), uncached, and writes its
   digest-bearing `status.chartImages` into `blueprint-images-<hostMeter.platformBlueprint>` under

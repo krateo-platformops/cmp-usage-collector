@@ -45,6 +45,17 @@ rules:
     resources: [compositiondefinitions]
     verbs: [get, list]
   {{- end }}
+  {{- if $w.tenantClaims.enabled }}
+  # Child discovery (the vcluster Services in each tenant namespace) ...
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list]
+  # ... and the read-only child reader's token, by name only. Not the vc-<name> kubeconfig.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $w.tenantClaims.readerSecret | quote }}]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -211,6 +222,24 @@ spec:
               value: {{ $hm.rollout.name | quote }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_DEFINITIONS
               value: {{ $w.compositionDefinitions | quote }}
+            {{- if or $w.platform.enabled $w.tenantClaims.enabled }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_BLUEPRINT
+              value: {{ $hm.platformBlueprint | quote }}
+            {{- end }}
+            {{- if $w.tenantClaims.enabled }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_TENANT_CLAIMS_ENABLED
+              value: "true"
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_TENANT_CLAIMS_INTERVAL
+              value: {{ $w.tenantClaims.interval | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_CHILD_READER_SECRET
+              value: {{ $w.tenantClaims.readerSecret | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_GROUP
+              value: {{ $w.tenantClaims.compositionGroup | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_IMAGES_FIELD
+              value: {{ $w.tenantClaims.imagesField | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_CHILD_TIMEOUT
+              value: {{ $w.tenantClaims.childTimeout | quote }}
+            {{- end }}
             {{- if $w.platform.enabled }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_ENABLED
               value: "true"
@@ -218,8 +247,6 @@ spec:
               value: {{ $w.platform.compositionDefinition.namespace | quote }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_CD_NAME
               value: {{ $w.platform.compositionDefinition.name | quote }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_BLUEPRINT
-              value: {{ $hm.platformBlueprint | quote }}
             {{- end }}
             - name: CMP_USAGE_COLLECTOR_DEBUG
               value: {{ .Values.controller.debug | quote }}
