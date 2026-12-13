@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
@@ -287,5 +290,180 @@ func TestPlatformObjectValidate(t *testing.T) {
 		if p.Validate() == nil {
 			t.Fatalf("%+v accepted", p)
 		}
+	}
+}
+
+func staleWidget(listed any, digests ...any) *unstructured.Unstructured {
+	st := pimg(digests, 2, 0)
+	if listed != nil {
+		st["unrefreshedFields"] = listed
+	}
+	return widget(st)
+}
+
+func replaceWidget(t *testing.T, dc *dynfake.FakeDynamicClient, u *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	_ = dc.Resource(widgetGVR).Namespace(srcNS).Delete(ctx, srcName, metav1.DeleteOptions{})
+	if _, err := dc.Resource(widgetGVR).Namespace(srcNS).Create(ctx, u, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlatformStaleKeepsPreviousEntryAndRecovers(t *testing.T) {
+	ctx := context.Background()
+	dc := dynClient(staleWidget(nil, i1))
+	w, c := platformWriter(dc)
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 0 {
+		t.Fatalf("fresh gauge %v", v)
+	}
+	before := platformCM(t, c)
+
+	// The controller kept an old value and says so: a different set must not be written.
+	replaceWidget(t, dc, staleWidget([]any{"other", "platformImages"}, i1, i2))
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("stale")); n != 1 {
+		t.Fatalf("stale reads %v", n)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 1 {
+		t.Fatalf("stale gauge %v", v)
+	}
+	if after := platformCM(t, c); after.ResourceVersion != before.ResourceVersion || len(platformDigests(t, c)) != 1 {
+		t.Fatal("stale value was written")
+	}
+
+	// Recovery: the field is no longer listed, the new set is indexed, the gauge drops.
+	replaceWidget(t, dc, staleWidget([]any{}, i1, i2))
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 0 {
+		t.Fatalf("recovered gauge %v", v)
+	}
+	if len(platformDigests(t, c)) != 2 {
+		t.Fatal("fresh set not indexed after recovery")
+	}
+}
+
+func TestPlatformOtherUnrefreshedFieldIsNotStale(t *testing.T) {
+	for name, listed := range map[string]any{
+		"other path":  []any{"somethingElse"},
+		"not a list":  "platformImages",
+		"wrong items": []any{int64(1), map[string]any{"x": "y"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c := platformWriter(dynClient(staleWidget(listed, i1)))
+			if err := w.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if v := testutil.ToFloat64(w.Metrics.platformStale); v != 0 {
+				t.Fatalf("gauge %v", v)
+			}
+			if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("stale")); n != 0 {
+				t.Fatalf("stale reads %v", n)
+			}
+			if len(platformDigests(t, c)) != 1 {
+				t.Fatal("not indexed")
+			}
+		})
+	}
+}
+
+func TestPlatformStaleUsesLastSegmentOfStatusPath(t *testing.T) {
+	dc := dynClient(widget(map[string]any{"deep": map[string]any{"imgs": map[string]any{"digests": []any{i1}}}, "unrefreshedFields": []any{"imgs"}}))
+	src := source(dc)
+	src.StatusPath = "status.deep.imgs"
+	pi, err := src.PlatformImages(context.Background())
+	if err != nil || !pi.Stale {
+		t.Fatalf("stale=%v err=%v", pi != nil && pi.Stale, err)
+	}
+}
+
+func TestPlatformAbsentFieldSetsStaleGauge(t *testing.T) {
+	ctx := context.Background()
+	w, _ := platformWriter(dynClient(widget(map[string]any{"other": "x"})))
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("field_absent")); n != 1 {
+		t.Fatalf("field_absent %v", n)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 1 {
+		t.Fatalf("an enabled source with no data must set the gauge: %v", v)
+	}
+}
+
+// capture collects the log lines of a writer.
+type capture struct{ lines []string }
+
+func (c *capture) Enabled(int) bool                 { return true }
+func (c *capture) Info(_ int, msg string, _ ...any) { c.lines = append(c.lines, msg) }
+func (c *capture) Error(error, string, ...any)      {}
+func (c *capture) WithValues(...any) logr.LogSink   { return c }
+func (c *capture) WithName(string) logr.LogSink     { return c }
+func (c *capture) Init(logr.RuntimeInfo)            {}
+
+func (c *capture) markers() int {
+	n := 0
+	for _, l := range c.lines {
+		if strings.Contains(l, PlatformStaleMarker) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestPlatformStaleMarkerOnTransitionAndRepeats(t *testing.T) {
+	ctx := context.Background()
+	dc := dynClient(staleWidget([]any{"platformImages"}, i1))
+	w, _ := platformWriter(dc)
+	cap := &capture{}
+	w.Log = logr.New(cap)
+	now := time.Unix(1000, 0)
+	w.Now = func() time.Time { return now }
+	w.StaleRepeat = time.Minute
+	pass := func() {
+		t.Helper()
+		if err := w.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if cap.markers() != 1 {
+		t.Fatalf("marker on transition: %d", cap.markers())
+	}
+	now = now.Add(15 * time.Second)
+	pass()
+	if cap.markers() != 1 {
+		t.Fatalf("a pass inside the repeat period must be silent: %d", cap.markers())
+	}
+	now = now.Add(time.Minute)
+	pass()
+	if cap.markers() != 2 {
+		t.Fatalf("marker must repeat while stale: %d", cap.markers())
+	}
+	// Recovery logs no marker.
+	replaceWidget(t, dc, staleWidget(nil, i1))
+	now = now.Add(time.Minute)
+	pass()
+	if cap.markers() != 2 {
+		t.Fatalf("recovery must not log the marker: %d", cap.markers())
+	}
+}
+
+func TestPlatformAbsentFieldLogsStaleMarker(t *testing.T) {
+	w, _ := platformWriter(dynClient(widget(map[string]any{"other": "x"})))
+	cap := &capture{}
+	w.Log = logr.New(cap)
+	if err := w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if cap.markers() != 1 {
+		t.Fatalf("marker %d", cap.markers())
 	}
 }
