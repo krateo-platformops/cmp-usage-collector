@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
+
+**Breaking change (values):** `hostMeter.indexWriter.platform.compositionDefinition.{namespace,name}` is
+replaced by `hostMeter.indexWriter.platform.object.{group,version,resource,namespace,name}` plus
+`hostMeter.indexWriter.platform.statusPath`. The old key is refused by the values schema, with no alias.
+When `platform.enabled` is true, `object.version`, `object.namespace` and `object.name` are required.
+Update your values before upgrading.
+
+New metrics:
+
+- `host_meter_unattributed_digests{tenant}` (gauge)
+- `index_writer_platform_missing_image_id` (gauge)
+- `index_writer_platform_reads_total{result}` (counter)
+- `composition_images_projection_last_read_timestamp_seconds{tenant}` (gauge)
+- new `reason` values on `index_writer_refused_total`: `platform_invalid_digest`, `tenant_claim_shadowed`,
+  `claim_not_observed`, `claim_not_granted`, `claim_unknown_kind`, `claim_stale`, `claim_no_digest`,
+  `projection_unreadable`, `index_writer_platform_reads_total{result="stale"}`
+- `index_writer_platform_stale` (gauge, 1 while the platform value is stale or absent)
+- log marker `cmp.index.platform_stale`, counted by the new Alert `<release>-platform-stale`
+  (`hostMeter.indexWriter.platform.alert.*`; defaults 30 lines in 1h)
+
+Changes:
 
 - **Breaking (values):** the index writer's platform source no longer reads one CompositionDefinition's
   `status.chartImages` (it is per type and rendered at chart defaults, so installed overrides never
