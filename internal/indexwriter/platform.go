@@ -59,10 +59,11 @@ type PlatformObject struct {
 	Namespace, Name, StatusPath string
 }
 
-// Validate reports a missing required field. Version, resource, namespace and name have no default.
+// Validate reports a missing required field: the group, version, resource, namespace and name are
+// all needed (the chart defaults the group and the resource, the binary does not rely on it).
 func (p *PlatformObject) Validate() error {
 	var missing []string
-	for _, f := range []struct{ n, v string }{{"version", p.Version}, {"resource", p.Resource}, {"namespace", p.Namespace}, {"name", p.Name}} {
+	for _, f := range []struct{ n, v string }{{"group", p.Group}, {"version", p.Version}, {"resource", p.Resource}, {"namespace", p.Namespace}, {"name", p.Name}} {
 		if strings.TrimSpace(f.v) == "" {
 			missing = append(missing, f.n)
 		}

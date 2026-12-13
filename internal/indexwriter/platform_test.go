@@ -277,12 +277,12 @@ func TestPlatformSizeCapRefused(t *testing.T) {
 }
 
 func TestPlatformObjectValidate(t *testing.T) {
-	ok := PlatformObject{Version: "v9", Resource: "widgets", Namespace: "n", Name: "x"}
+	ok := PlatformObject{Group: "g.example", Version: "v9", Resource: "widgets", Namespace: "n", Name: "x"}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for _, mut := range []func(*PlatformObject){
-		func(p *PlatformObject) { p.Version = "" }, func(p *PlatformObject) { p.Resource = "" },
+		func(p *PlatformObject) { p.Group = "" }, func(p *PlatformObject) { p.Version = "" }, func(p *PlatformObject) { p.Resource = "" },
 		func(p *PlatformObject) { p.Namespace = "" }, func(p *PlatformObject) { p.Name = " " },
 	} {
 		p := ok

@@ -1,0 +1,56 @@
+name: crdgen-kind
+
+# The CRD core-provider generates from helm/cmp-usage-collector/values.schema.json, applied to a real kube-apiserver and
+# fed CRs (hack/crdgen-live.sh; its header says what is built and asserted, and how to bump the generator pin).
+# The chart is installed as a composition, so admission is decided by that CRD, not by the schema: helm render tests
+# cannot see what the generator dropped. Runs on a disposable kind cluster that the script creates and deletes.
+# A separate workflow: it needs the network and a Go build. The weekly run catches the pin falling behind.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "helm/**"
+      - "hack/crdgen*"
+      - ".github/workflows/crdgen-kind.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "helm/**"
+      - "hack/crdgen*"
+      - ".github/workflows/crdgen-kind.yaml"
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crdgen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install kind (no cluster; the script creates its own)
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+
+      - name: Read the pinned core-provider version
+        id: pin
+        run: echo "version=$(grep -v '^[[:space:]]*#' hack/crdgen/core-provider.version | head -1 | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch core-provider at the pin (for its go.mod and module cache key)
+        run: git clone -q --depth 1 --branch "${{ steps.pin.outputs.version }}" https://github.com/krateo-platformops/core-provider.git "$RUNNER_TEMP/core-provider"
+
+      - name: Set up Go (the version core-provider's go.mod asks for)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: ${{ runner.temp }}/core-provider/go/core-provider/go.mod
+          cache-dependency-path: ${{ runner.temp }}/core-provider/go/core-provider/go.sum
+
+      - name: Generated CRD against the schema and a kube-apiserver
+        env:
+          CORE_PROVIDER_DIR: ${{ runner.temp }}/core-provider
+        run: bash hack/crdgen-live.sh
