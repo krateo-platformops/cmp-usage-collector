@@ -16,7 +16,10 @@ New metrics:
 - `composition_images_projection_last_read_timestamp_seconds{tenant}` (gauge)
 - new `reason` values on `index_writer_refused_total`: `platform_invalid_digest`, `tenant_claim_shadowed`,
   `claim_not_observed`, `claim_not_granted`, `claim_unknown_kind`, `claim_stale`, `claim_no_digest`,
-  `projection_unreadable`
+  `projection_unreadable`, `index_writer_platform_reads_total{result="stale"}`
+- `index_writer_platform_stale` (gauge, 1 while the platform value is stale or absent)
+- log marker `cmp.index.platform_stale`, counted by the new Alert `<release>-platform-stale`
+  (`hostMeter.indexWriter.platform.alert.*`; defaults 30 lines in 1h)
 
 Changes:
 
