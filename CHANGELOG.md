@@ -3,16 +3,23 @@
 ## Unreleased
 
 - Tenant image claims (`hostMeter.indexWriter.tenantClaims.enabled`, default `false`): the index
-  writer reads each child's composition status (`status.runningImages`) through a read-only child
-  ServiceAccount (a per-tenant Secret `composition-images-reader`, key `config` holding a
-  validated read-only kubeconfig, never the vcluster admin kubeconfig) and records, per tenant, the digests the host ran in that
-  tenant's namespace that the global index does not know, for blueprints the tenant holds
-  (`blueprint-tenant-images-<tenant>` in the index namespace). The meter consults a tenant's claims
-  only when the global lookup returns nothing. Fields listed in `status.unrefreshedFields` add no
-  claims. New counters: `index_writer_refused_total` reasons `tenant_claim_shadowed`,
-  `claim_not_observed`, `claim_not_granted`, `claim_unknown_kind`, `claim_stale`; gauge
-  `composition_images_last_read_timestamp_seconds{tenant}`. The index guard must admit the new
-  ConfigMap kind before this is turned on.
+  writer records, per tenant, the digests the host ran in that tenant's namespace that the global
+  index does not know, for blueprints the tenant holds (`blueprint-tenant-images-<tenant>` in the
+  index namespace). The meter consults a tenant's claims only when the global lookup returns
+  nothing. A child is treated as another composition of the parent: the collector never reads into
+  a child, and no child kubeconfig or credential exists anywhere in it. The composition list is the
+  per-composition breakdown (`status.runningImagesByComposition`: `{compositionId, group, kind, namespace, images}`) projected on
+  the tenant's own parent object (`SelfserviceKrateo`, in its host namespace); the proof is the host
+  pods the vcluster syncer created there, which keep the `krateo.io/composition-id` label. A digest
+  is claimed only if a synced pod of that tenant's namespace carrying the claiming composition's id
+  ran it (init containers included); pods without the label, with another id, or in another tenant's
+  namespace prove nothing. Fields listed in `status.unrefreshedFields` add no claims. New counters:
+  `index_writer_refused_total` reasons `tenant_claim_shadowed`, `claim_not_observed`,
+  `claim_not_granted`, `claim_unknown_kind`, `claim_stale`, `claim_no_digest`,
+  `projection_unreadable`; gauge `composition_images_projection_last_read_timestamp_seconds{tenant}`.
+  Values: `tenantClaims.projectionGroup`, `projectionKind`, `projectionResource`, `imagesField`
+  (no reader Secret, group or timeout settings). RBAC: `list` on the projection resource, no
+  Service and no Secret. The index guard must admit the new ConfigMap kind before this is turned on.
 
 ## 0.6.0
 

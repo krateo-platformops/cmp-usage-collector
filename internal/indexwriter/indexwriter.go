@@ -66,19 +66,19 @@ type ChartImagesSource interface {
 type Metrics struct {
 	admitted *prometheus.CounterVec
 	refused  *prometheus.CounterVec
-	// lastRead is when a tenant's child compositions were last read for image claims.
-	lastRead *prometheus.GaugeVec
+	// lastProjectionRead is when a tenant's composition image projection was last read from the parent.
+	lastProjectionRead *prometheus.GaugeVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
 func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
-		admitted: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_digests_admitted_total", Help: "Image digests appended to the index."}, []string{"source"}),
-		refused:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_refused_total", Help: "Observations not admitted."}, []string{"reason"}),
-		lastRead: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "composition_images_last_read_timestamp_seconds", Help: "Unix time the tenant's child compositions were last read for image claims."}, []string{"tenant"}),
+		admitted:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_digests_admitted_total", Help: "Image digests appended to the index."}, []string{"source"}),
+		refused:            prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_refused_total", Help: "Observations not admitted."}, []string{"reason"}),
+		lastProjectionRead: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "composition_images_projection_last_read_timestamp_seconds", Help: "Unix time the tenant's composition image projection was last read from the parent for image claims."}, []string{"tenant"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.admitted, m.refused, m.lastRead)
+		reg.MustRegister(m.admitted, m.refused, m.lastProjectionRead)
 	}
 	return m
 }

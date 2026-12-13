@@ -6,7 +6,7 @@ separately, pins writes to this ServiceAccount.
 A Deployment that polls, not a CronJob: sandbox run namespaces (bp-sbx-<runId>) are deleted when
 the run ends, so a periodic job can miss the pods whose imageIDs it exists to record.
 
-Reads: Namespaces, Pods (sandbox runs), CompositionDefinitions (status.chartImages) and the one
+Reads: Namespaces, Pods (sandbox runs; with tenantClaims, the synced pods of tenant namespaces), CompositionDefinitions (status.chartImages) and the one
 blueprint rollout ConfigMap by name (<name>.tested-digest).
 With hostMeter.indexWriter.platform.enabled: get on that one CompositionDefinition, by name, in its
 own namespace (a Role, not the cluster-wide list).
@@ -46,15 +46,12 @@ rules:
     verbs: [get, list]
   {{- end }}
   {{- if $w.tenantClaims.enabled }}
-  # Child discovery (the vcluster Services in each tenant namespace) ...
-  - apiGroups: [""]
-    resources: [services]
+  # The per-composition image projection on the parent's own tenant object. Names of
+  # tenant namespaces are not known up front, so this is cluster-wide on this one kind. No Secret
+  # of any kind is read: the collector never opens a child.
+  - apiGroups: [{{ $w.tenantClaims.projectionGroup | quote }}]
+    resources: [{{ $w.tenantClaims.projectionResource | quote }}]
     verbs: [list]
-  # ... and the read-only child reader's token, by name only. Not the vc-<name> kubeconfig.
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: [{{ $w.tenantClaims.readerSecret | quote }}]
-    verbs: [get]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -231,14 +228,12 @@ spec:
               value: "true"
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_TENANT_CLAIMS_INTERVAL
               value: {{ $w.tenantClaims.interval | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_CHILD_READER_SECRET
-              value: {{ $w.tenantClaims.readerSecret | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_GROUP
-              value: {{ $w.tenantClaims.compositionGroup | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_IMAGES_FIELD
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PROJECTION_GROUP
+              value: {{ $w.tenantClaims.projectionGroup | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PROJECTION_KIND
+              value: {{ $w.tenantClaims.projectionKind | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PROJECTION_IMAGES_FIELD
               value: {{ $w.tenantClaims.imagesField | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_CHILD_TIMEOUT
-              value: {{ $w.tenantClaims.childTimeout | quote }}
             {{- end }}
             {{- if $w.platform.enabled }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_ENABLED
