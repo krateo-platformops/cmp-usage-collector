@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -263,5 +264,25 @@ func TestUnrefreshed(t *testing.T) {
 		if got := Unrefreshed(c.in, "runningImages"); got != c.want {
 			t.Errorf("Unrefreshed(%v) = %v", c.in, got)
 		}
+	}
+}
+
+// The certificate is verified against the host of the server URL exactly as exported: the reader
+// sets no server name of its own.
+func TestServerNameIsTheURLHostNotRewritten(t *testing.T) {
+	f := newFakeChild(t, "tok", nil)
+	cfg, err := parseReaderKubeconfig(kubeconfig(f, nil), "t-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "https://vc.t-alice.svc:443" {
+		t.Fatalf("host = %q", cfg.Host)
+	}
+	if cfg.TLSClientConfig.ServerName != "" || cfg.TLSClientConfig.Insecure {
+		t.Fatalf("server name %q insecure %v: the client must verify against the URL host", cfg.TLSClientConfig.ServerName, cfg.TLSClientConfig.Insecure)
+	}
+	u, _ := url.Parse(cfg.Host)
+	if u.Hostname() != "vc.t-alice.svc" {
+		t.Fatal(u.Hostname())
 	}
 }

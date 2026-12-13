@@ -120,16 +120,17 @@ func (r *Reader) config(ctx context.Context, ch disc.Child) (*rest.Config, error
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("%w: %s/%s has no key %q", ErrReaderMissing, ch.HostNamespace, name, keyConfig)
 	}
-	cfg, serverName, err := parseReaderKubeconfig(raw, ch.HostNamespace)
+	cfg, err := parseReaderKubeconfig(raw, ch.HostNamespace)
 	clear(raw)
 	if err != nil {
 		// The reason names the rule that failed, never any content of the kubeconfig.
 		return nil, fmt.Errorf("%w: %s/%s: %v", ErrReaderRefused, ch.HostNamespace, name, err)
 	}
 	if r.HostOverride != nil {
-		cfg.Host, serverName = r.HostOverride(ch)
+		// Tests only: point at a local server. Production verifies the certificate against the
+		// host of the server URL exactly as exported, with no server-name rewrite.
+		cfg.Host, cfg.TLSClientConfig.ServerName = r.HostOverride(ch)
 	}
-	cfg.TLSClientConfig.ServerName = serverName
 	cfg.Timeout = r.Timeout
 	cfg.UserAgent = "cmp-usage-collector"
 	return cfg, nil
@@ -139,13 +140,13 @@ func (r *Reader) config(ctx context.Context, ch disc.Child) (*rest.Config, error
 // as inline data, and a server inside the tenant's own host namespace (https://<svc>.<ns>.svc).
 // Anything that could make the collector run a program, read a file, skip verification, use a
 // proxy or reach another host is refused. The error never contains kubeconfig content.
-func parseReaderKubeconfig(raw []byte, hostNamespace string) (*rest.Config, string, error) {
+func parseReaderKubeconfig(raw []byte, hostNamespace string) (*rest.Config, error) {
 	kc, err := clientcmd.Load(raw)
 	if err != nil {
-		return nil, "", errors.New("unparseable kubeconfig")
+		return nil, errors.New("unparseable kubeconfig")
 	}
 	if len(kc.Clusters) != 1 || len(kc.AuthInfos) != 1 || len(kc.Contexts) != 1 {
-		return nil, "", errors.New("kubeconfig must hold exactly one cluster, user and context")
+		return nil, errors.New("kubeconfig must hold exactly one cluster, user and context")
 	}
 	var cl *clientcmdapi.Cluster
 	var au *clientcmdapi.AuthInfo
@@ -160,38 +161,36 @@ func parseReaderKubeconfig(raw []byte, hostNamespace string) (*rest.Config, stri
 		cx = v
 	}
 	if kc.Clusters[cx.Cluster] == nil || kc.AuthInfos[cx.AuthInfo] == nil {
-		return nil, "", errors.New("context does not name the cluster and user")
+		return nil, errors.New("context does not name the cluster and user")
 	}
 	switch {
 	case au.Exec != nil, au.AuthProvider != nil:
-		return nil, "", errors.New("exec and auth-provider plugins are refused")
+		return nil, errors.New("exec and auth-provider plugins are refused")
 	case au.ClientCertificate != "" || au.ClientKey != "" || len(au.ClientCertificateData) > 0 || len(au.ClientKeyData) > 0:
-		return nil, "", errors.New("client certificates are refused: token only")
+		return nil, errors.New("client certificates are refused: token only")
 	case au.TokenFile != "" || au.Username != "" || au.Password != "" || au.Impersonate != "" || len(au.ImpersonateGroups) > 0:
-		return nil, "", errors.New("only a bearer token is accepted")
+		return nil, errors.New("only a bearer token is accepted")
 	case strings.TrimSpace(au.Token) == "":
-		return nil, "", errors.New("no bearer token")
+		return nil, errors.New("no bearer token")
 	case cl.CertificateAuthority != "" || len(cl.CertificateAuthorityData) == 0:
-		return nil, "", errors.New("the CA must be inline data")
+		return nil, errors.New("the CA must be inline data")
 	case cl.InsecureSkipTLSVerify || cl.ProxyURL != "" || cl.TLSServerName != "":
-		return nil, "", errors.New("insecure, proxy and server-name settings are refused")
+		return nil, errors.New("insecure, proxy and server-name settings are refused")
 	}
 	u, err := url.Parse(cl.Server)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
-		return nil, "", errors.New("server must be an https URL")
+		return nil, errors.New("server must be an https URL")
 	}
 	host := u.Hostname()
 	suffix := "." + hostNamespace + ".svc"
 	if net.ParseIP(host) != nil || !strings.HasSuffix(host, suffix) || len(host) == len(suffix) || strings.Contains(strings.TrimSuffix(host, suffix), ".") {
-		return nil, "", fmt.Errorf("server host is not a Service of the tenant's namespace %s", hostNamespace)
+		return nil, fmt.Errorf("server host is not a Service of the tenant's namespace %s", hostNamespace)
 	}
-	// The vcluster certificate carries <svc>.<namespace> (not the .svc forms).
-	serverName := strings.TrimSuffix(host, ".svc")
 	return &rest.Config{
 		Host:            u.String(),
 		BearerToken:     strings.TrimSpace(au.Token),
 		TLSClientConfig: rest.TLSClientConfig{CAData: append([]byte(nil), cl.CertificateAuthorityData...)},
-	}, serverName, nil
+	}, nil
 }
 
 // Compositions lists every composition of the given Kinds in the child, across namespaces and

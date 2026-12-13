@@ -250,7 +250,7 @@ a kubeconfig in the Secret named `tenantClaims.readerSecret` in each tenant's ho
 with exactly one cluster, user and context, a bearer token, an inline CA, and a server that is a
 Service of that tenant's own namespace (`https://<svc>.<namespace>.svc`); exec and auth-provider
 plugins, client certificates, file references, impersonation and any other server are refused
-(`ErrReaderRefused`, with no kubeconfig content in the message). It is read per pass, kept in
+(`ErrReaderRefused`, with no kubeconfig content in the message). The certificate is verified against the server URL's host as exported, with no server-name override, so the vcluster certificate must carry that host as a SAN. It is read per pass, kept in
 memory, never logged, and the vcluster admin kubeconfig is never used for this path. The tenant administers its child, so everything
 read there is a claim, not a fact.
 
