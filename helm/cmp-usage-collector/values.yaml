@@ -330,13 +330,14 @@ hostMeter:
     # When enabled, version, namespace and name are required (no default, no discovery: the
     # served version of a composition changes per release, and an unqualified read can hit an old
     # one). The chart renders a Role with get on this one resource name, nothing wider.
-    platformSource:
+    platform:
       enabled: false
-      group: composition.krateo.io
-      version: ""
-      resource: installers
-      namespace: ""
-      name: ""
+      object:
+        group: composition.krateo.io
+        version: ""      # required when enabled, no default
+        resource: installers
+        namespace: ""    # required when enabled
+        name: ""         # required when enabled
       # Dotted path of the field on the object.
       statusPath: status.platformImages
     # Tenant-scoped image claims: images a tenant's own compositions run (an overridden image

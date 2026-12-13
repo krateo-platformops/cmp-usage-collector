@@ -78,8 +78,8 @@ sed -i.b 's/CHART_VERSION/0.0.0/g' "$CHART/cmp-usage-collector/Chart.yaml" "$CHA
 k create namespace krateo-system >/dev/null; k create namespace krateo-blueprint-records >/dev/null
 helm template hm "$CHART/cmp-usage-collector" -n krateo-system --set showback.url=http://$SB_ADDR \
   --set health.clickhouse.existingSecret=x --set hostMeter.enabled=true --set hostMeter.indexWriter.enabled=true \
-  --set hostMeter.indexWriter.platformSource.enabled=true --set hostMeter.indexWriter.platformSource.version=v1alpha1 \
-  --set hostMeter.indexWriter.platformSource.namespace=krateo-system --set hostMeter.indexWriter.platformSource.name=platform-obj \
+  --set hostMeter.indexWriter.platform.enabled=true --set hostMeter.indexWriter.platform.object.version=v1alpha1 \
+  --set hostMeter.indexWriter.platform.object.namespace=krateo-system --set hostMeter.indexWriter.platform.object.name=platform-obj \
   --show-only templates/host-meter.yaml --show-only templates/index-writer.yaml >"$WORK/rendered.yaml"
 python3 - "$WORK/rendered.yaml" >"$WORK/rbac.yaml" <<'PY'
 import sys,re

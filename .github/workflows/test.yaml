@@ -152,15 +152,15 @@ jobs:
           # Platform source of the index writer: off by default; on, one Role that gets the one
           # configured resource by name (never a wider grant), and the platform entry's name.
           # version, namespace and name have no default: enabling without them is refused.
-          ps="hostMeter.indexWriter.platformSource"
+          ps="hostMeter.indexWriter.platform"
           pw="$hm --set hostMeter.indexWriter.enabled=true --set $ps.enabled=true"
-          pf="$pw --set $ps.version=v9 --set $ps.namespace=ns1 --set $ps.name=obj1"
+          pf="$pw --set $ps.object.version=v9 --set $ps.object.namespace=ns1 --set $ps.object.name=obj1"
           absent "$out3" 'index-writer-platform'
           absent "$out3" 'INDEX_WRITER_PLATFORM'
           refuse $pw
-          refuse $pw --set $ps.version=v9 --set $ps.namespace=ns1
-          refuse $pw --set $ps.version=v9 --set $ps.name=obj1
-          refuse $pw --set $ps.namespace=ns1 --set $ps.name=obj1
+          refuse $pw --set $ps.object.version=v9 --set $ps.object.namespace=ns1
+          refuse $pw --set $ps.object.version=v9 --set $ps.object.name=obj1
+          refuse $pw --set $ps.object.namespace=ns1 --set $ps.object.name=obj1
           out5=$(helm template t $c $pf)
           echo "$out5" | grep -A12 'name: t-cmp-usage-collector-index-writer-platform$' | grep -q 'namespace: ns1$'
           echo "$out5" | grep -B2 -A2 'resourceNames: \["obj1"\]' | grep -q 'resources: \["installers"\]'
@@ -171,14 +171,15 @@ jobs:
           echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_ENABLED' | grep -q 'value: "true"'
           [ "$(echo "$out5" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # still only the writer's configmaps
           [ "$(echo "$out5" | grep -c 'resourceNames: \["obj1"\]')" = 1 ]
-          out5b=$(helm template t $c $pf --set $ps.group=g.example --set $ps.resource=things --set $ps.statusPath=status.imgs --set hostMeter.platformBlueprint=base)
+          out5b=$(helm template t $c $pf --set $ps.object.group=g.example --set $ps.object.resource=things --set $ps.statusPath=status.imgs --set hostMeter.platformBlueprint=base)
           echo "$out5b" | grep -q 'resources: \["things"\]'
           echo "$out5b" | grep -q 'apiGroups: \["g.example"\]'
           echo "$out5b" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH' | grep -q 'value: "status.imgs"'
           absent "$out5b" 'resources: \["\*"\]'
           refuse $pf --set $ps.bogus=1
           refuse $pf --set $ps.statusPath=
-          refuse $pf --set hostMeter.indexWriter.platform.enabled=true   # renamed to platformSource: no alias
+          refuse $pf --set $ps.compositionDefinition.name=x   # the old key: no alias
+          refuse $pf --set $ps.object.bogus=1
           # Footprint alert: off by default; on, a metric-free log Alert and the meter's env; never
           # on without a size (the default 0 is refused, there is no sane default).
           absent "$out3" 'platform-footprint'

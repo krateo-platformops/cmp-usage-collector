@@ -20,17 +20,17 @@ tests:
           count: 0
   - it: refuses to enable without version, namespace and name
     set:
-      hostMeter.indexWriter.platformSource.enabled: true
+      hostMeter.indexWriter.platform.enabled: true
     asserts:
       - failedTemplate: {}
   - it: grants get on the one configured resource by name, from values
     set:
-      hostMeter.indexWriter.platformSource.enabled: true
-      hostMeter.indexWriter.platformSource.version: v9
-      hostMeter.indexWriter.platformSource.namespace: ns1
-      hostMeter.indexWriter.platformSource.name: obj1
-      hostMeter.indexWriter.platformSource.group: g.example
-      hostMeter.indexWriter.platformSource.resource: things
+      hostMeter.indexWriter.platform.enabled: true
+      hostMeter.indexWriter.platform.object.version: v9
+      hostMeter.indexWriter.platform.object.namespace: ns1
+      hostMeter.indexWriter.platform.object.name: obj1
+      hostMeter.indexWriter.platform.object.group: g.example
+      hostMeter.indexWriter.platform.object.resource: things
     documentSelector:
       path: rules[0].resourceNames[0]
       value: obj1

@@ -4,12 +4,12 @@
 
 - **Breaking (values):** the index writer's platform source no longer reads one CompositionDefinition's
   `status.chartImages` (it is per type and rendered at chart defaults, so installed overrides never
-  reach it). `hostMeter.indexWriter.platform.{enabled,compositionDefinition.{namespace,name}}` and the
+  reach it). `hostMeter.indexWriter.platform.compositionDefinition.{namespace,name}` and the
   flags `--platform-cd-namespace` / `--platform-cd-name` (env `INDEX_WRITER_PLATFORM_CD_*`) are removed,
   with no alias. The source was off by default. It now reads a status field projected onto any one
-  object: `hostMeter.indexWriter.platformSource.{enabled, group, version, resource, namespace, name,
-  statusPath}` (defaults `composition.krateo.io`, `installers`, `status.platformImages`; `version`,
-  `namespace` and `name` required when enabled, no default, no discovery; enforced by the schema and
+  object: `hostMeter.indexWriter.platform.{enabled, object.{group, version, resource, namespace, name},
+  statusPath}` (defaults `composition.krateo.io`, `installers`, `status.platformImages`; `object.version`,
+  `object.namespace` and `object.name` required when enabled, no default, no discovery; enforced by the schema and
   at startup). Env `INDEX_WRITER_PLATFORM_SOURCE_*`; flags `--platform-source-*`. Digests must match
   `sha256:<64 hex>`, others are dropped and counted (`index_writer_refused_total{reason="platform_invalid_digest"}`);
   `missingImageID > 0` is logged and exposed (`index_writer_platform_missing_image_id`); an absent object

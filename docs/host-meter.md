@@ -193,10 +193,10 @@ Sources, both admitted only for the record's `approved.digest`:
 
 The entry named by `hostMeter.platformBlueprint` (default `platform`) is what makes a tenant
 container `_platform`. It has no blueprint record and no sandbox run, so the record-anchored sources
-cannot produce it. `hostMeter.indexWriter.platformSource.enabled` adds a source for it:
+cannot produce it. `hostMeter.indexWriter.platform.enabled` adds a source for it:
 
 - The writer gets one object, uncached, by exact group, version, resource, namespace and name
-  (`hostMeter.indexWriter.platformSource.*`; version, namespace and name are required, with no
+  (`hostMeter.indexWriter.platform.object.*`; version, namespace and name are required, with no
   default and no discovery), and reads the status field at `statusPath` (default
   `status.platformImages`): `{digests: ["sha256:<hex>", ...], pods: <int>, missingImageID: <int>}`.
   The field is projected onto the object by a RESTAction, from the images the platform's pods are
