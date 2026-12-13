@@ -193,32 +193,48 @@ Sources, both admitted only for the record's `approved.digest`:
 
 The entry named by `hostMeter.platformBlueprint` (default `platform`) is what makes a tenant
 container `_platform`. It has no blueprint record and no sandbox run, so the record-anchored sources
-cannot produce it. `hostMeter.indexWriter.platform.enabled` adds a source for it:
+cannot produce it. `hostMeter.indexWriter.platformSource.enabled` adds a source for it:
 
-- The writer gets the one CompositionDefinition `hostMeter.indexWriter.platform.compositionDefinition`
-  (default `krateo-system/installer`), uncached, and reads `status.chartImages`:
-  `{chartDigest, renderedWith, images: [{ref, digest?}]}`. `chartDigest` is the nested field; nothing
-  else of the status is read.
-- `renderedWith` must be exactly `defaults+render-values` (the chart rendered with the render-only
-  values file shipped inside the chart package, so the chart digest covers the image list). Anything
-  else, including `defaults`, is skipped without a write or an error: a log line (once per change) and
-  `index_writer_refused_total{reason="platform_rendered_with"}`. An invalid `chartDigest` is skipped
-  the same way (`platform_chart_digest`).
-- Only images that carry a digest (the `digest` field, or a `ref` of the form `name@sha256:<hex>`) are
-  taken; a bare tag is not (`tag_only_image`), as in the CompositionDefinition source above.
-- The digests go under the key `sha256-<hex of chartDigest>` of `blueprint-images-<platformBlueprint>`,
-  with `metering: host`. Every index rule holds: read-merge-write with the resourceVersion, append-only,
-  sorted comma-separated digests, the 900 KiB limit. Only digests the entry does not already hold under
-  any key are added (the meter unions every key), so a new chart digest does not copy the whole set;
-  the key itself is still written, possibly with an empty value.
+- The writer gets one object, uncached, by exact group, version, resource, namespace and name
+  (`hostMeter.indexWriter.platformSource.*`; version, namespace and name are required, with no
+  default and no discovery), and reads the status field at `statusPath` (default
+  `status.platformImages`): `{digests: ["sha256:<hex>", ...], pods: <int>, missingImageID: <int>}`.
+  The field is projected onto the object by a RESTAction, from the images the platform's pods are
+  actually running (overrides included), so nothing about the object is assumed beyond that path.
+- A digest must match `^sha256:[a-f0-9]{64}$`. Anything else is dropped and counted
+  (`index_writer_refused_total{reason="platform_invalid_digest"}`), never trusted.
+- `missingImageID` is the number of containers whose pod reported no imageID. Above 0 the list is
+  partial: the writer logs it and sets the gauge `index_writer_platform_missing_image_id`.
+- Absence never wipes the entry. A missing object, a missing field, an empty or all-invalid list
+  leave the previous `blueprint-images-<platformBlueprint>` exactly as it is; each is logged (once
+  per change) and counted in `index_writer_platform_reads_total{result}` (`ok`, `object_missing`,
+  `field_absent`, `empty`, `error`). A failed read is an error of the pass and writes nothing. (The
+  previous CompositionDefinition source skipped these silently, with neither a log nor a metric.)
+- The digests go under the key `sha256-<hex>` where the hex is the sha256 of the sorted,
+  comma-joined digest set, in `blueprint-images-<platformBlueprint>` with `metering: host`. The
+  source has no chart digest, so the set names its own key; an unchanged set writes nothing. Every
+  index rule holds: read-merge-write with the resourceVersion, append-only, sorted comma-separated
+  digests, the 900 KiB limit. Only digests the entry does not already hold under any key are added
+  (the meter unions every key). Append-only means a digest the platform no longer runs stays
+  indexed.
 - While the source is on, the platform name belongs to it alone: a blueprint record, a sandbox run or a
   CompositionDefinition labelled with that name never write the entry
   (`index_writer_refused_total{reason="platform_name_reserved"}`), and the writer never requires a record.
   With the source off nothing changes.
-- RBAC: the chart renders a Role in the CompositionDefinition's namespace with `get` on that one name.
+- RBAC: the chart renders a Role in the object's namespace with `get` on that one resource name,
+  from the same values. No wildcard.
 
 The index guard (the admission policy that pins writes to the writer) is shipped separately and
 must admit a platform key that is not a record's `approved.digest`.
+
+### Digests the index does not know
+
+`host_meter_unattributed_digests{tenant}` is the number of distinct container image digests the
+meter saw in that tenant's synced pods in its last sample that no index entry holds (the
+`not_indexed` case of `_unattributed`). A tenant that runs an older or newer platform version than
+the index knows shows a non-zero value here instead of being silently mis-billed. It is a gauge
+replaced every sample; a tenant with none has no series. (`host_meter_unattributed_containers_total{reason}`
+counts container observations by reason, not distinct digests per tenant.)
 
 ### Platform footprint
 

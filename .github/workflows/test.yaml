@@ -69,6 +69,14 @@ jobs:
           version: v3.19.0
       # `! cmd` never fails a step under bash -e (a negated command is exempt from errexit), so
       # every refusal below is an explicit if/exit.
+      - name: RBAC unit tests (helm unittest)
+        run: |
+          set -euo pipefail
+          c=helm/cmp-usage-collector
+          sed -i 's/CHART_VERSION/0.0.0/g' $c/Chart.yaml $c/values.yaml
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.0.3
+          helm unittest $c
+          git checkout -- $c/Chart.yaml $c/values.yaml
       - name: lint, render and refusals
         run: |
           set -euo pipefail
@@ -141,27 +149,36 @@ jobs:
           echo "$out3" | grep -B2 -A6 'nodes/stats' | grep -q 'verbs: \[get\]'
           absent "$out3" 'nodes/proxy'
           refuse $hm --set hostMeter.bogus=1
-          # Platform source of the index writer: off by default; on, one Role that reads the one
-          # CompositionDefinition by name (never a wider grant), and the platform entry's name.
-          pw="$hm --set hostMeter.indexWriter.enabled=true --set hostMeter.indexWriter.platform.enabled=true"
+          # Platform source of the index writer: off by default; on, one Role that gets the one
+          # configured resource by name (never a wider grant), and the platform entry's name.
+          # version, namespace and name have no default: enabling without them is refused.
+          ps="hostMeter.indexWriter.platformSource"
+          pw="$hm --set hostMeter.indexWriter.enabled=true --set $ps.enabled=true"
+          pf="$pw --set $ps.version=v9 --set $ps.namespace=ns1 --set $ps.name=obj1"
           absent "$out3" 'index-writer-platform'
           absent "$out3" 'INDEX_WRITER_PLATFORM'
-          out5=$(helm template t $c $pw)
-          echo "$out5" | grep -A12 'name: t-cmp-usage-collector-index-writer-platform$' | grep -q 'namespace: krateo-system$'
-          echo "$out5" | grep -B2 -A2 'resourceNames: \["installer"\]' | grep -q 'resources: \[compositiondefinitions\]'
-          echo "$out5" | grep -A2 'resourceNames: \["installer"\]' | grep -q 'verbs: \[get\]'
-          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_CD_NAME' | grep -q 'value: "installer"'
-          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_CD_NAMESPACE' | grep -q 'value: "krateo-system"'
+          refuse $pw
+          refuse $pw --set $ps.version=v9 --set $ps.namespace=ns1
+          refuse $pw --set $ps.version=v9 --set $ps.name=obj1
+          refuse $pw --set $ps.namespace=ns1 --set $ps.name=obj1
+          out5=$(helm template t $c $pf)
+          echo "$out5" | grep -A12 'name: t-cmp-usage-collector-index-writer-platform$' | grep -q 'namespace: ns1$'
+          echo "$out5" | grep -B2 -A2 'resourceNames: \["obj1"\]' | grep -q 'resources: \["installers"\]'
+          echo "$out5" | grep -B3 'resourceNames: \["obj1"\]' | grep -q 'apiGroups: \["composition.krateo.io"\]'
+          echo "$out5" | grep -A2 'resourceNames: \["obj1"\]' | grep -q 'verbs: \[get\]'
+          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_VERSION' | grep -q 'value: "v9"'
+          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH' | grep -q 'value: "status.platformImages"'
           echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_ENABLED' | grep -q 'value: "true"'
           [ "$(echo "$out5" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # still only the writer's configmaps
-          [ "$(echo "$out5" | grep -c 'resourceNames: \["installer"\]')" = 1 ]
-          out5b=$(helm template t $c $pw --set hostMeter.indexWriter.platform.compositionDefinition.name=plat --set hostMeter.indexWriter.platform.compositionDefinition.namespace=ns1 --set hostMeter.platformBlueprint=base)
-          echo "$out5b" | grep -q 'resourceNames: \["plat"\]'
-          echo "$out5b" | grep -A12 'name: t-cmp-usage-collector-index-writer-platform$' | grep -q 'namespace: ns1$'
-          echo "$out5b" | grep -A1 'INDEX_WRITER_PLATFORM_CD_NAME' | grep -q 'value: "plat"'
-          refuse $pw --set hostMeter.indexWriter.platform.bogus=1
-          refuse $pw --set hostMeter.indexWriter.platform.compositionDefinition.name=
-          refuse $pw --set hostMeter.indexWriter.platform.compositionDefinition.other=1
+          [ "$(echo "$out5" | grep -c 'resourceNames: \["obj1"\]')" = 1 ]
+          out5b=$(helm template t $c $pf --set $ps.group=g.example --set $ps.resource=things --set $ps.statusPath=status.imgs --set hostMeter.platformBlueprint=base)
+          echo "$out5b" | grep -q 'resources: \["things"\]'
+          echo "$out5b" | grep -q 'apiGroups: \["g.example"\]'
+          echo "$out5b" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH' | grep -q 'value: "status.imgs"'
+          absent "$out5b" 'resources: \["\*"\]'
+          refuse $pf --set $ps.bogus=1
+          refuse $pf --set $ps.statusPath=
+          refuse $pf --set hostMeter.indexWriter.platform.enabled=true   # renamed to platformSource: no alias
           # Footprint alert: off by default; on, a metric-free log Alert and the meter's env; never
           # on without a size (the default 0 is refused, there is no sane default).
           absent "$out3" 'platform-footprint'

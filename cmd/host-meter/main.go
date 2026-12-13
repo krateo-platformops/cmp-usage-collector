@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,9 +76,13 @@ func main() {
 	// index-writer
 	writerEvery := fs.Duration("writer-interval", env.Duration(e("INDEX_WRITER_INTERVAL"), 15*time.Second), "How often sandbox namespaces and the records are read (sandbox namespaces are short-lived).")
 	cdSource := fs.Bool("composition-definitions", env.Bool(e("INDEX_WRITER_COMPOSITION_DEFINITIONS"), true), "Read status.chartImages of the CompositionDefinitions.")
-	platformEnabled := fs.Bool("platform-source", env.Bool(e("INDEX_WRITER_PLATFORM_ENABLED"), false), "Feed the platform entry from one CompositionDefinition's status.chartImages (no record needed).")
-	platformCDNS := fs.String("platform-cd-namespace", env.String(e("INDEX_WRITER_PLATFORM_CD_NAMESPACE"), "krateo-system"), "Namespace of the platform CompositionDefinition.")
-	platformCDName := fs.String("platform-cd-name", env.String(e("INDEX_WRITER_PLATFORM_CD_NAME"), "installer"), "Name of the platform CompositionDefinition.")
+	platformEnabled := fs.Bool("platform-source", env.Bool(e("INDEX_WRITER_PLATFORM_ENABLED"), false), "Feed the platform entry from a status field projected onto one object (no record needed). Needs the version, resource, namespace and name below.")
+	platformGroup := fs.String("platform-source-group", env.String(e("INDEX_WRITER_PLATFORM_SOURCE_GROUP"), "composition.krateo.io"), "API group of the platform source object.")
+	platformVersion := fs.String("platform-source-version", env.String(e("INDEX_WRITER_PLATFORM_SOURCE_VERSION"), ""), "API version of the platform source object (required with --platform-source; no default and no discovery).")
+	platformResource := fs.String("platform-source-resource", env.String(e("INDEX_WRITER_PLATFORM_SOURCE_RESOURCE"), "installers"), "Resource (plural, lower case) of the platform source object.")
+	platformNS := fs.String("platform-source-namespace", env.String(e("INDEX_WRITER_PLATFORM_SOURCE_NAMESPACE"), ""), "Namespace of the platform source object (required with --platform-source).")
+	platformName := fs.String("platform-source-name", env.String(e("INDEX_WRITER_PLATFORM_SOURCE_NAME"), ""), "Name of the platform source object (required with --platform-source).")
+	platformPath := fs.String("platform-source-status-path", env.String(e("INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH"), indexwriter.DefaultPlatformStatusPath), "Dotted path of {digests, pods, missingImageID} on the platform source object.")
 	claimsEnabled := fs.Bool("tenant-claims", env.Bool(e("INDEX_WRITER_TENANT_CLAIMS_ENABLED"), false), "Record tenant-scoped image claims from the per-composition image breakdown projected on the parent (the child is never read).")
 	claimsEvery := fs.Duration("tenant-claims-interval", env.Duration(e("INDEX_WRITER_TENANT_CLAIMS_INTERVAL"), time.Minute), "How often the parent projection is read for image claims.")
 	claimsGroup := fs.String("projection-group", env.String(e("INDEX_WRITER_PROJECTION_GROUP"), projectedimages.DefaultGroup), "API group of the parent object that carries the projection.")
@@ -164,7 +169,16 @@ func main() {
 			RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
 			Log: log.WithName("index-writer"), Metrics: indexwriter.NewMetrics(reg)}
 		if *platformEnabled {
-			w.Platform = &indexwriter.PlatformCD{Reader: kc, Namespace: *platformCDNS, Name: *platformCDName}
+			dc, err := dynamic.NewForConfig(cfg)
+			if err != nil {
+				fail(err, "cannot create the dynamic client")
+			}
+			ps := &indexwriter.PlatformObject{Client: dc, Group: *platformGroup, Version: *platformVersion, Resource: *platformResource,
+				Namespace: *platformNS, Name: *platformName, StatusPath: *platformPath}
+			if err := ps.Validate(); err != nil {
+				fail(err, "invalid platform source configuration")
+			}
+			w.Platform = ps
 			w.PlatformBlueprint = *platformBP
 		}
 		if *cdSource {

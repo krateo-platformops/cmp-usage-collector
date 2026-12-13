@@ -320,16 +320,25 @@ hostMeter:
     interval: 15s
     # Read status.chartImages of the CompositionDefinitions.
     compositionDefinitions: true
-    # The platform source: the one CompositionDefinition whose status.chartImages feeds the
-    # hostMeter.platformBlueprint entry (the images metered as _platform). It needs no blueprint
-    # record, and while it is on the record and sandbox sources never write that entry. The
-    # definition must report renderedWith "defaults+render-values"; only images that carry a
-    # digest are indexed. Off by default.
-    platform:
+    # The platform source: one object that carries the platform's installed image digests in a
+    # status field (status.platformImages: {digests, pods, missingImageID}, projected onto it by a
+    # RESTAction), feeding the hostMeter.platformBlueprint entry (the images metered as
+    # _platform). The digests are what the platform's pods actually run, overrides included. It
+    # needs no blueprint record, and while it is on the record and sandbox sources never write that
+    # entry. Only sha256:<64 hex> digests are taken; anything else is dropped and counted. An
+    # absent object or field leaves the previous entry untouched. Off by default.
+    # When enabled, version, namespace and name are required (no default, no discovery: the
+    # served version of a composition changes per release, and an unqualified read can hit an old
+    # one). The chart renders a Role with get on this one resource name, nothing wider.
+    platformSource:
       enabled: false
-      compositionDefinition:
-        namespace: krateo-system
-        name: installer
+      group: composition.krateo.io
+      version: ""
+      resource: installers
+      namespace: ""
+      name: ""
+      # Dotted path of the field on the object.
+      statusPath: status.platformImages
     # Tenant-scoped image claims: images a tenant's own compositions run (an overridden image
     # digest, say), recorded per tenant in blueprint-tenant-images-<tenant>. The global index
     # always wins, and a claim needs the host to have run the digest in the tenant's namespace, in a

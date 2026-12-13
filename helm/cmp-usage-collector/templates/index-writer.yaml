@@ -8,8 +8,8 @@ the run ends, so a periodic job can miss the pods whose imageIDs it exists to re
 
 Reads: Namespaces, Pods (sandbox runs; with tenantClaims, the synced pods of tenant namespaces), CompositionDefinitions (status.chartImages) and the one
 blueprint rollout ConfigMap by name (<name>.tested-digest).
-With hostMeter.indexWriter.platform.enabled: get on that one CompositionDefinition, by name, in its
-own namespace (a Role, not the cluster-wide list).
+With hostMeter.indexWriter.platformSource.enabled: get on that one object, by group, resource and
+name, in its own namespace (a Role, not the cluster-wide list), all from values.
 Writes: ConfigMaps in the index namespace only (no resourceNames: the names are per blueprint and
 not known up front, and RBAC cannot restrict create by name, so the admission guard narrows it to
 blueprint-images-*); no delete, no Secret. The username is fixed:
@@ -130,28 +130,28 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
-{{- if $w.platform.enabled }}
-{{- $cd := $w.platform.compositionDefinition }}
+{{- if $w.platformSource.enabled }}
+{{- $ps := $w.platformSource }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $fn }}-index-writer-platform
-  namespace: {{ $cd.namespace }}
+  namespace: {{ $ps.namespace }}
   labels:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
     app.kubernetes.io/component: index-writer
 rules:
-  - apiGroups: [core.krateo.io]
-    resources: [compositiondefinitions]
-    resourceNames: [{{ $cd.name | quote }}]
+  - apiGroups: [{{ $ps.group | quote }}]
+    resources: [{{ $ps.resource | quote }}]
+    resourceNames: [{{ $ps.name | quote }}]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ $fn }}-index-writer-platform
-  namespace: {{ $cd.namespace }}
+  namespace: {{ $ps.namespace }}
   labels:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
     app.kubernetes.io/component: index-writer
@@ -219,7 +219,7 @@ spec:
               value: {{ $hm.rollout.name | quote }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_COMPOSITION_DEFINITIONS
               value: {{ $w.compositionDefinitions | quote }}
-            {{- if or $w.platform.enabled $w.tenantClaims.enabled }}
+            {{- if or $w.platformSource.enabled $w.tenantClaims.enabled }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_BLUEPRINT
               value: {{ $hm.platformBlueprint | quote }}
             {{- end }}
@@ -235,13 +235,21 @@ spec:
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PROJECTION_IMAGES_FIELD
               value: {{ $w.tenantClaims.imagesField | quote }}
             {{- end }}
-            {{- if $w.platform.enabled }}
+            {{- if $w.platformSource.enabled }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_ENABLED
               value: "true"
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_CD_NAMESPACE
-              value: {{ $w.platform.compositionDefinition.namespace | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_CD_NAME
-              value: {{ $w.platform.compositionDefinition.name | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_GROUP
+              value: {{ $w.platformSource.group | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_VERSION
+              value: {{ $w.platformSource.version | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_RESOURCE
+              value: {{ $w.platformSource.resource | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_NAMESPACE
+              value: {{ $w.platformSource.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_NAME
+              value: {{ $w.platformSource.name | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH
+              value: {{ $w.platformSource.statusPath | quote }}
             {{- end }}
             - name: CMP_USAGE_COLLECTOR_DEBUG
               value: {{ .Values.controller.debug | quote }}

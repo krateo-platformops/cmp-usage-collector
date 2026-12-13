@@ -222,7 +222,8 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 
 	seen := map[types.UID]bool{}
 	seenCtr := map[string]bool{}
-	podBuckets := map[string][]string{} // ns/pod -> blueprints of its metered containers
+	podBuckets := map[string][]string{}           // ns/pod -> blueprints of its metered containers
+	unindexed := map[string]map[string]struct{}{} // tenant -> digests the index holds nothing for
 	for i := range pods {
 		p := &pods[i]
 		tenant, ok := tenants[p.Namespace]
@@ -232,6 +233,15 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		snap, verdicts := r.snapshotPod(p, tenant, ix, gr, sbx, now)
 		seen[p.UID] = true
 		r.snaps[p.UID] = snap
+		for _, v := range verdicts {
+			if v.digest == "" {
+				continue
+			}
+			if unindexed[tenant] == nil {
+				unindexed[tenant] = map[string]struct{}{}
+			}
+			unindexed[tenant][v.digest] = struct{}{}
+		}
 		for _, c := range snap.ctrs {
 			podBuckets[p.Namespace+"/"+p.Name] = append(podBuckets[p.Namespace+"/"+p.Name], c.blueprint)
 		}
@@ -248,6 +258,7 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 			seenCtr[string(p.UID)+"/"+cname] = true
 		}
 	}
+	r.Metrics.setUnindexed(unindexed)
 	if serr == nil {
 		acc.memTicks++
 	}
