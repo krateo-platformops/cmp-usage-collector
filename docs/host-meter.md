@@ -286,9 +286,9 @@ digests, append-only) only if all of these hold:
 An unreadable projection is counted as `index_writer_refused_total{reason="projection_unreadable"}`
 and keeps the earlier claims; the gauge `composition_images_projection_last_read_timestamp_seconds{tenant}`
 is the age of the last successful pass. RBAC: besides the existing cluster-wide `pods` and
-`namespaces` `get, list`, the writer needs `list` on `services` and on the projection resource
-(`selfservicekrateoes`); it reads no Secret. Tenant namespace names are not known up front, so these
-are cluster-scoped grants on those kinds only.
+`namespaces` `get, list`, the writer needs `list` on the projection resource (`selfservicekrateoes`); it reads no Secret and
+no Service. Tenant namespace names are not known up front, so the grant is cluster-scoped on that one
+kind unless the platform renders a per-namespace RoleBinding for the collector's ServiceAccount.
 
 In the meter, `classify` consults the tenant's claims only when the global lookup returns nothing,
 and then applies the same grant and mode checks as for any blueprint. One digest claimed for two

@@ -46,11 +46,7 @@ rules:
     verbs: [get, list]
   {{- end }}
   {{- if $w.tenantClaims.enabled }}
-  # Child discovery (the vcluster Services in each tenant namespace) ...
-  - apiGroups: [""]
-    resources: [services]
-    verbs: [list]
-  # ... and the per-composition image projection on the parent's own tenant object. Names of
+  # The per-composition image projection on the parent's own tenant object. Names of
   # tenant namespaces are not known up front, so this is cluster-wide on this one kind. No Secret
   # of any kind is read: the collector never opens a child.
   - apiGroups: [{{ $w.tenantClaims.projectionGroup | quote }}]

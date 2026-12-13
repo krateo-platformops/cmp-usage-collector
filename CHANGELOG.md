@@ -18,8 +18,8 @@
   `claim_not_granted`, `claim_unknown_kind`, `claim_stale`, `claim_no_digest`,
   `projection_unreadable`; gauge `composition_images_projection_last_read_timestamp_seconds{tenant}`.
   Values: `tenantClaims.projectionGroup`, `projectionKind`, `projectionResource`, `imagesField`
-  (no reader Secret, group or timeout settings). RBAC: `list` on the projection resource and on
-  `services`, no Secret. The index guard must admit the new ConfigMap kind before this is turned on.
+  (no reader Secret, group or timeout settings). RBAC: `list` on the projection resource, no
+  Service and no Secret. The index guard must admit the new ConfigMap kind before this is turned on.
 
 ## 0.6.0
 

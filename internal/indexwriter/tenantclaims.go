@@ -50,9 +50,8 @@ const CompositionIDLabel = "krateo.io/composition-id"
 // A composition whose field is absent says nothing, and an earlier claim is never removed: the
 // table is append-only. Nothing here touches the global entries (blueprint-images-*).
 type TenantClaimsWriter struct {
-	Client    client.Client
-	Discovery discovery.Options
-	Images    CompositionImages
+	Client client.Client
+	Images CompositionImages
 	// PlatformBlueprint is the reserved platform entry name: never a claim target.
 	PlatformBlueprint string
 	// Namespace holds records, index and claims (default blueprintindex.Namespace).
@@ -197,6 +196,25 @@ func (w *TenantClaimsWriter) observed(ctx context.Context, hostNamespace string)
 	return out, nil
 }
 
+// tenants lists the tenant namespaces (label krateo.io/tenant, tenant id from krateo.io/tenant-user,
+// which tenants cannot change). It needs only namespaces get/list: the claims use the host
+// namespace and the tenant id, never the child's Services.
+func (w *TenantClaimsWriter) tenants(ctx context.Context) ([]discovery.Child, error) {
+	var nss corev1.NamespaceList
+	if err := w.Client.List(ctx, &nss, client.MatchingLabels{discovery.TenantLabel: "true"}); err != nil {
+		return nil, fmt.Errorf("list tenant namespaces: %w", err)
+	}
+	var out []discovery.Child
+	for _, ns := range nss.Items {
+		if ns.DeletionTimestamp != nil || ns.Labels[discovery.TenantUserLabel] == "" {
+			continue
+		}
+		out = append(out, discovery.Child{Tenant: ns.Labels[discovery.TenantUserLabel], HostNamespace: ns.Name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].HostNamespace < out[j].HostNamespace })
+	return out, nil
+}
+
 // Reconcile runs one pass over every child. A child whose projection cannot be read keeps its earlier claims
 // and does not stop the others.
 func (w *TenantClaimsWriter) Reconcile(ctx context.Context) error {
@@ -212,7 +230,7 @@ func (w *TenantClaimsWriter) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	children, _, err := discovery.Discover(ctx, w.Client, w.Discovery)
+	children, err := w.tenants(ctx)
 	if err != nil {
 		return err
 	}
@@ -223,7 +241,7 @@ func (w *TenantClaimsWriter) Reconcile(ctx context.Context) error {
 	var errs []error
 	for _, ch := range children {
 		if err := w.reconcileChild(ctx, ch, kinds, wanted, ix, gr); err != nil {
-			errs = append(errs, fmt.Errorf("child %s/%s: %w", ch.HostNamespace, ch.VCluster, err))
+			errs = append(errs, fmt.Errorf("child %s: %w", ch.HostNamespace, err))
 		}
 	}
 	return errors.Join(errs...)
