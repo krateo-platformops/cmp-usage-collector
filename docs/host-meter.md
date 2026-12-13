@@ -219,8 +219,10 @@ cannot produce it. `hostMeter.indexWriter.platform.enabled` adds a source for it
   is set to 1 and one log line is written per transition. The gauge is 0 on a fresh read. A source that
   is enabled but has no data (the field or the object is absent, for example a first-ever projection
   that failed, which leaves no `unrefreshedFields` to read) also sets the gauge to 1: it is the same
-  operational problem, a platform set that is not being refreshed. The chart ships no alert rule for
-  this metric; alert on `index_writer_platform_stale == 1` held for about 30 minutes in your own rules.
+  operational problem, a platform set that is not being refreshed. While stale the writer logs a line carrying
+  the fixed marker `cmp.index.platform_stale` at once and then once a minute, and the platform Alert
+  `<release>-platform-stale` (`hostMeter.indexWriter.platform.alert`, default 30 lines in 1h, so stale
+  for at least 30 minutes) counts it.
 - The digests go under the key `sha256-<hex>` where the hex is the sha256 of the sorted,
   comma-joined digest set, in `blueprint-images-<platformBlueprint>` with `metering: host`. The
   source has no chart digest, so the set names its own key; an unchanged set writes nothing. Every

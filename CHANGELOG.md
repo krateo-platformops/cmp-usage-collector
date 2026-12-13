@@ -41,7 +41,9 @@
   yielded nothing), the source keeps the previous index entry, counts
   `index_writer_platform_reads_total{result="stale"}`, sets the gauge `index_writer_platform_stale` to 1
   and logs once per transition. An enabled source whose field (or object) is absent sets the gauge to 1 too.
-  `unrefreshedFields` is read defensively: absent or not a list means not stale. No chart alert; see
+  `unrefreshedFields` is read defensively: absent or not a list means not stale. While stale it logs the marker `cmp.index.platform_stale`
+  (on the transition, then once a minute), and the platform Alert `<release>-platform-stale`
+  (`hostMeter.indexWriter.platform.alert`, default 30 lines in 1h) counts it; see
   [host-meter.md](docs/host-meter.md#the-platform-entry).
 
 ## 0.6.0

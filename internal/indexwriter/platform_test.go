@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
@@ -392,5 +395,75 @@ func TestPlatformAbsentFieldSetsStaleGauge(t *testing.T) {
 	}
 	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 1 {
 		t.Fatalf("an enabled source with no data must set the gauge: %v", v)
+	}
+}
+
+// capture collects the log lines of a writer.
+type capture struct{ lines []string }
+
+func (c *capture) Enabled(int) bool                 { return true }
+func (c *capture) Info(_ int, msg string, _ ...any) { c.lines = append(c.lines, msg) }
+func (c *capture) Error(error, string, ...any)      {}
+func (c *capture) WithValues(...any) logr.LogSink   { return c }
+func (c *capture) WithName(string) logr.LogSink     { return c }
+func (c *capture) Init(logr.RuntimeInfo)            {}
+
+func (c *capture) markers() int {
+	n := 0
+	for _, l := range c.lines {
+		if strings.Contains(l, PlatformStaleMarker) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestPlatformStaleMarkerOnTransitionAndRepeats(t *testing.T) {
+	ctx := context.Background()
+	dc := dynClient(staleWidget([]any{"platformImages"}, i1))
+	w, _ := platformWriter(dc)
+	cap := &capture{}
+	w.Log = logr.New(cap)
+	now := time.Unix(1000, 0)
+	w.Now = func() time.Time { return now }
+	w.StaleRepeat = time.Minute
+	pass := func() {
+		t.Helper()
+		if err := w.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if cap.markers() != 1 {
+		t.Fatalf("marker on transition: %d", cap.markers())
+	}
+	now = now.Add(15 * time.Second)
+	pass()
+	if cap.markers() != 1 {
+		t.Fatalf("a pass inside the repeat period must be silent: %d", cap.markers())
+	}
+	now = now.Add(time.Minute)
+	pass()
+	if cap.markers() != 2 {
+		t.Fatalf("marker must repeat while stale: %d", cap.markers())
+	}
+	// Recovery logs no marker.
+	replaceWidget(t, dc, staleWidget(nil, i1))
+	now = now.Add(time.Minute)
+	pass()
+	if cap.markers() != 2 {
+		t.Fatalf("recovery must not log the marker: %d", cap.markers())
+	}
+}
+
+func TestPlatformAbsentFieldLogsStaleMarker(t *testing.T) {
+	w, _ := platformWriter(dynClient(widget(map[string]any{"other": "x"})))
+	cap := &capture{}
+	w.Log = logr.New(cap)
+	if err := w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if cap.markers() != 1 {
+		t.Fatalf("marker %d", cap.markers())
 	}
 }

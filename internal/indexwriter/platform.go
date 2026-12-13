@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -159,22 +160,39 @@ type platformAdmission struct {
 	images map[string]struct{}
 }
 
-// setStale sets the gauge and logs once per transition (not on every pass).
+// PlatformStaleMarker is the fixed marker of the stale log line; the platform Alert counts it
+// (templates/platform-stale-alert.yaml). Keep it stable.
+const PlatformStaleMarker = "cmp.index.platform_stale"
+
+// DefaultStaleRepeat is how often the marker line is repeated while the source stays stale, so a
+// sustained condition keeps an interval/threshold Alert firing (one line per minute, the host
+// meter's window).
+const DefaultStaleRepeat = time.Minute
+
+// setStale sets the gauge and logs. A transition to stale logs the marker line at once and every
+// staleRepeat while it lasts; a transition back logs once. Passes in between are silent.
 func (w *Writer) setStale(stale bool, why string) {
 	v := 0.0
 	if stale {
 		v = 1
 	}
 	w.Metrics.platformStale.Set(v)
-	if w.staleKnown && w.staleLast == stale {
-		return
+	now := time.Now()
+	if w.Now != nil {
+		now = w.Now()
 	}
-	w.staleKnown, w.staleLast = true, stale
-	if stale {
-		w.Log.Info("platform source is stale: previous platform entry kept and the platform is not being refreshed", "reason", why)
-	} else {
+	repeat := w.StaleRepeat
+	if repeat <= 0 {
+		repeat = DefaultStaleRepeat
+	}
+	switch {
+	case stale && (!w.staleKnown || !w.staleLast || now.Sub(w.staleLogged) >= repeat):
+		w.staleLogged = now
+		w.Log.Info(fmt.Sprintf("%s reason=%q previous platform entry kept", PlatformStaleMarker, why))
+	case !stale && w.staleKnown && w.staleLast:
 		w.Log.Info("platform source is fresh again")
 	}
+	w.staleKnown, w.staleLast = true, stale
 }
 
 // platform reads the source. Absence of the object or the field, an empty list and a failed read

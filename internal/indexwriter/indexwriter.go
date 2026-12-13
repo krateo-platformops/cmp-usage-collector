@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
@@ -108,7 +109,12 @@ type Writer struct {
 	Log                           logr.Logger
 	Metrics                       *Metrics
 	lastSkip                      string
-	staleKnown, staleLast         bool
+	// StaleRepeat is how often the stale marker line repeats while stale (default one minute);
+	// Now is the clock (default time.Now).
+	StaleRepeat           time.Duration
+	Now                   func() time.Time
+	staleKnown, staleLast bool
+	staleLogged           time.Time
 }
 
 type record struct {
