@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 (unreleased)
+## Unreleased
 
 - Tenant image claims (`hostMeter.indexWriter.tenantClaims.enabled`, default `false`): the index
   writer reads each child's composition status (`status.runningImages`) through a read-only child
@@ -13,6 +13,8 @@
   `claim_not_observed`, `claim_not_granted`, `claim_unknown_kind`, `claim_stale`; gauge
   `composition_images_last_read_timestamp_seconds{tenant}`. The index guard must admit the new
   ConfigMap kind before this is turned on.
+
+## 0.6.0
 
 - Index writer: a platform source (`hostMeter.indexWriter.platform.enabled`, default `false`). It
   reads one CompositionDefinition (default `krateo-system/installer`), uncached, and writes its
@@ -31,11 +33,15 @@
   `cmp.platform_footprint.exceeded`, and an Alert counting that line. A signal only: the posted
   records are unchanged.
 
+## 0.5.0
+
 - Chart: `collector.enabled` (default `true`, so existing installs render the same). `false` leaves
   out everything that belongs only to the OpenStack collector (Deployment, Service,
   ServiceAccount, RBAC and reader-store namespace, integrity and health Alerts, child-kubeconfig
   Kyverno policy) so the host meter can be installed alone. The values only the collector reads are
   then not required. Both `collector.enabled` and `hostMeter.enabled` false fails the render.
+
+## 0.4.3
 
 - The host meter meters sandbox run namespaces (`bp-sbx-<runId>`, label `krateo.io/sandbox-run-id`)
   under the tenant stamped on them, and attributes their usage to the blueprint only when the
@@ -43,6 +49,8 @@
   malformed or different digest is billed as `_unattributed` and counted in
   `host_meter_sandbox_refused_total{reason=absent|malformed|mismatch}`, once per namespace and
   reason. Tenant namespaces are unchanged. See `docs/host-meter.md`.
+
+## 0.4.1
 
 - The record id now follows showback 0.4.0: `deterministicID(source, org, tenant, blueprint,
   resourceId, metric, windowStart)`, with the source first. The collector posts with
