@@ -207,9 +207,20 @@ cannot produce it. `hostMeter.indexWriter.platform.enabled` adds a source for it
   partial: the writer logs it and sets the gauge `index_writer_platform_missing_image_id`.
 - Absence never wipes the entry. A missing object, a missing field, an empty or all-invalid list
   leave the previous `blueprint-images-<platformBlueprint>` exactly as it is; each is logged (once
-  per change) and counted in `index_writer_platform_reads_total{result}` (`ok`, `object_missing`,
-  `field_absent`, `empty`, `error`). A failed read is an error of the pass and writes nothing. (The
+  per change) and counted in `index_writer_platform_reads_total{result}` (`ok`, `stale`,
+  `object_missing`, `field_absent`, `empty`, `error`). A failed read is an error of the pass and writes nothing. (The
   previous CompositionDefinition source skipped these silently, with neither a log nor a metric.)
+- Stale values. When a projection pass fails or yields nothing, the controller that projects the field
+  leaves the old value in place, and lists the field in the object's `status.unrefreshedFields` (the
+  last segment of `statusPath`, `platformImages` by default). The writer reads that list on every pass,
+  defensively (absent, not a list or non-string items mean not stale). A listed field is stale: the
+  previous entry is kept (the value is already indexed, so it is not written again), the read is
+  counted `index_writer_platform_reads_total{result="stale"}`, the gauge `index_writer_platform_stale`
+  is set to 1 and one log line is written per transition. The gauge is 0 on a fresh read. A source that
+  is enabled but has no data (the field or the object is absent, for example a first-ever projection
+  that failed, which leaves no `unrefreshedFields` to read) also sets the gauge to 1: it is the same
+  operational problem, a platform set that is not being refreshed. The chart ships no alert rule for
+  this metric; alert on `index_writer_platform_stale == 1` held for about 30 minutes in your own rules.
 - The digests go under the key `sha256-<hex>` where the hex is the sha256 of the sorted,
   comma-joined digest set, in `blueprint-images-<platformBlueprint>` with `metering: host`. The
   source has no chart digest, so the set names its own key; an unchanged set writes nothing. Every

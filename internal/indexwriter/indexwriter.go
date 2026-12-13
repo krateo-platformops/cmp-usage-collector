@@ -72,6 +72,7 @@ type Metrics struct {
 	// missingImageID it reported (above 0: the platform entry is partial).
 	platformReads   *prometheus.CounterVec
 	platformMissing prometheus.Gauge
+	platformStale   prometheus.Gauge
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -80,11 +81,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		admitted:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_digests_admitted_total", Help: "Image digests appended to the index."}, []string{"source"}),
 		refused:            prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_refused_total", Help: "Observations not admitted."}, []string{"reason"}),
 		lastProjectionRead: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "composition_images_projection_last_read_timestamp_seconds", Help: "Unix time the tenant's composition image projection was last read from the parent for image claims."}, []string{"tenant"}),
-		platformReads:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_platform_reads_total", Help: "Reads of the platform source by result (ok, object_missing, field_absent, empty, error). Anything but ok leaves the previous platform entry unchanged."}, []string{"result"}),
+		platformReads:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_platform_reads_total", Help: "Reads of the platform source by result (ok, stale, object_missing, field_absent, empty, error). Anything but ok leaves the previous platform entry unchanged."}, []string{"result"}),
 		platformMissing:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "index_writer_platform_missing_image_id", Help: "missingImageID of the last platform source read: containers whose pod reported no imageID. Above 0 the platform entry is partial."}),
+		platformStale:      prometheus.NewGauge(prometheus.GaugeOpts{Name: "index_writer_platform_stale", Help: "1 when the enabled platform source has no fresh data: the field is listed in status.unrefreshedFields, or the field or object is absent. The previous platform entry is kept and may be out of date."}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.admitted, m.refused, m.lastProjectionRead, m.platformReads, m.platformMissing)
+		reg.MustRegister(m.admitted, m.refused, m.lastProjectionRead, m.platformReads, m.platformMissing, m.platformStale)
 	}
 	return m
 }
@@ -106,6 +108,7 @@ type Writer struct {
 	Log                           logr.Logger
 	Metrics                       *Metrics
 	lastSkip                      string
+	staleKnown, staleLast         bool
 }
 
 type record struct {

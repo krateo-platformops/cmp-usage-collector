@@ -289,3 +289,108 @@ func TestPlatformObjectValidate(t *testing.T) {
 		}
 	}
 }
+
+func staleWidget(listed any, digests ...any) *unstructured.Unstructured {
+	st := pimg(digests, 2, 0)
+	if listed != nil {
+		st["unrefreshedFields"] = listed
+	}
+	return widget(st)
+}
+
+func replaceWidget(t *testing.T, dc *dynfake.FakeDynamicClient, u *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	_ = dc.Resource(widgetGVR).Namespace(srcNS).Delete(ctx, srcName, metav1.DeleteOptions{})
+	if _, err := dc.Resource(widgetGVR).Namespace(srcNS).Create(ctx, u, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlatformStaleKeepsPreviousEntryAndRecovers(t *testing.T) {
+	ctx := context.Background()
+	dc := dynClient(staleWidget(nil, i1))
+	w, c := platformWriter(dc)
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 0 {
+		t.Fatalf("fresh gauge %v", v)
+	}
+	before := platformCM(t, c)
+
+	// The controller kept an old value and says so: a different set must not be written.
+	replaceWidget(t, dc, staleWidget([]any{"other", "platformImages"}, i1, i2))
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("stale")); n != 1 {
+		t.Fatalf("stale reads %v", n)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 1 {
+		t.Fatalf("stale gauge %v", v)
+	}
+	if after := platformCM(t, c); after.ResourceVersion != before.ResourceVersion || len(platformDigests(t, c)) != 1 {
+		t.Fatal("stale value was written")
+	}
+
+	// Recovery: the field is no longer listed, the new set is indexed, the gauge drops.
+	replaceWidget(t, dc, staleWidget([]any{}, i1, i2))
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 0 {
+		t.Fatalf("recovered gauge %v", v)
+	}
+	if len(platformDigests(t, c)) != 2 {
+		t.Fatal("fresh set not indexed after recovery")
+	}
+}
+
+func TestPlatformOtherUnrefreshedFieldIsNotStale(t *testing.T) {
+	for name, listed := range map[string]any{
+		"other path":  []any{"somethingElse"},
+		"not a list":  "platformImages",
+		"wrong items": []any{int64(1), map[string]any{"x": "y"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c := platformWriter(dynClient(staleWidget(listed, i1)))
+			if err := w.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if v := testutil.ToFloat64(w.Metrics.platformStale); v != 0 {
+				t.Fatalf("gauge %v", v)
+			}
+			if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("stale")); n != 0 {
+				t.Fatalf("stale reads %v", n)
+			}
+			if len(platformDigests(t, c)) != 1 {
+				t.Fatal("not indexed")
+			}
+		})
+	}
+}
+
+func TestPlatformStaleUsesLastSegmentOfStatusPath(t *testing.T) {
+	dc := dynClient(widget(map[string]any{"deep": map[string]any{"imgs": map[string]any{"digests": []any{i1}}}, "unrefreshedFields": []any{"imgs"}}))
+	src := source(dc)
+	src.StatusPath = "status.deep.imgs"
+	pi, err := src.PlatformImages(context.Background())
+	if err != nil || !pi.Stale {
+		t.Fatalf("stale=%v err=%v", pi != nil && pi.Stale, err)
+	}
+}
+
+func TestPlatformAbsentFieldSetsStaleGauge(t *testing.T) {
+	ctx := context.Background()
+	w, _ := platformWriter(dynClient(widget(map[string]any{"other": "x"})))
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("field_absent")); n != 1 {
+		t.Fatalf("field_absent %v", n)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformStale); v != 1 {
+		t.Fatalf("an enabled source with no data must set the gauge: %v", v)
+	}
+}
