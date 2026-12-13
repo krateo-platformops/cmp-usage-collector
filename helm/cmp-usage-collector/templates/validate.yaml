@@ -1,0 +1,4 @@
+{{- /* Renders nothing: refuses an install that would deploy nothing. */ -}}
+{{- if not (or .Values.collector.enabled .Values.hostMeter.enabled) }}
+{{- fail "nothing to deploy: collector.enabled and hostMeter.enabled are both false; enable at least one" }}
+{{- end }}

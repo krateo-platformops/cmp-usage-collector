@@ -2,6 +2,12 @@
 
 ## 0.4.1 (unreleased)
 
+- Chart: `collector.enabled` (default `true`, so existing installs render the same). `false` leaves
+  out everything that belongs only to the OpenStack collector (Deployment, Service,
+  ServiceAccount, RBAC and reader-store namespace, integrity and health Alerts, child-kubeconfig
+  Kyverno policy) so the host meter can be installed alone. The values only the collector reads are
+  then not required. Both `collector.enabled` and `hostMeter.enabled` false fails the render.
+
 - The host meter meters sandbox run namespaces (`bp-sbx-<runId>`, label `krateo.io/sandbox-run-id`)
   under the tenant stamped on them, and attributes their usage to the blueprint only when the
   namespace's `krateo.io/chart-digest` equals the blueprint record's `approved.digest`. An absent,

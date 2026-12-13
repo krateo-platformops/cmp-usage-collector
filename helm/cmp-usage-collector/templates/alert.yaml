@@ -1,3 +1,4 @@
+{{- if .Values.collector.enabled }}
 {{- /*
 The platform Alert on the integrity cross-check (alert-provider, HyperDX log alert).
 
@@ -35,4 +36,5 @@ spec:
   threshold: {{ $t }}
   thresholdType: above
   message: {{ printf "A tenant child's OpenStack has reported usage implausible against what the host sees it use, for %d or more flagged windows in %s. A flag, not a billing change: read the collector's /status (integrity) and the flag lines for the tenant and check." $t .Values.alert.interval | quote }}
+{{- end }}
 {{- end }}

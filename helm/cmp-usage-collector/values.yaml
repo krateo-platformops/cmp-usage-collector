@@ -6,6 +6,14 @@ image:
 
 imagePullSecrets: []
 
+# The OpenStack usage collector (Deployment, Service, ServiceAccount, RBAC, the integrity and
+# health Alerts, the child-kubeconfig Kyverno grant). false: none of it is rendered and the values
+# only it reads (child, reader, integrity, alert, health, rbac, serviceAccount, replicaCount,
+# resources ...) are not read. At least one of collector.enabled and hostMeter.enabled must be
+# true. showback.url, record, collection.httpTimeout and image stay required by the host meter.
+collector:
+  enabled: true
+
 serviceAccount:
   create: true
   name: cmp-usage-collector

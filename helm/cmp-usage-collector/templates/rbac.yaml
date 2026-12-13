@@ -1,3 +1,4 @@
+{{- if .Values.collector.enabled }}
 {{- /*
 What the collector may do in the parent, and nothing else (docs/design.md, "RBAC").
 
@@ -122,4 +123,5 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

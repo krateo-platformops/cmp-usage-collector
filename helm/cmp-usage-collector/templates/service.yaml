@@ -1,3 +1,4 @@
+{{- if .Values.collector.enabled }}
 # /metrics (counters per child: collections, failures by reason, window gaps) and /status (the
 # per-install state as JSON: no credential, no usage value).
 apiVersion: v1
@@ -18,3 +19,4 @@ spec:
     - name: metrics
       port: 8080
       targetPort: metrics
+{{- end }}

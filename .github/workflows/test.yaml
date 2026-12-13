@@ -134,6 +134,26 @@ jobs:
           echo "$out3" | grep -B2 -A6 'nodes/stats' | grep -q 'verbs: \[get\]'
           absent "$out3" 'nodes/proxy'
           refuse $hm --set hostMeter.bogus=1
+          # collector.enabled=false: the host meter alone. Nothing of the OpenStack collector renders,
+          # the host meter keeps its own ServiceAccount, and the default render is unchanged.
+          ho="--set showback.url=http://x --set collector.enabled=false --set hostMeter.enabled=true"
+          out4=$(helm template cmp-usage-collector $c $ho)
+          echo "$out4" | grep -q 'command: \["/bin/host-meter", "meter"\]'
+          echo "$out4" | grep -A3 '^kind: ServiceAccount$' | grep -q 'name: cmp-usage-collector-host-meter$'
+          [ "$(echo "$out4" | grep -c '^kind: ServiceAccount')" = 1 ]
+          [ "$(echo "$out4" | grep -c '^kind: ClusterRoleBinding')" = 1 ]
+          [ "$(echo "$out4" | grep -c '^kind: Deployment')" = 1 ]
+          for k in Service Alert ClusterPolicy Namespace; do absent "$out4" "^kind: $k\$"; done
+          for n in collector-discovery reader-store leader-election child-kubeconfig-grant cmp-usage-readers 'component: collector' CMP_USAGE_COLLECTOR_HEALTH_ CMP_USAGE_COLLECTOR_READER 'cmp.integrity' 'cmp.health'; do absent "$out4" "$n"; done
+          # the collector's own values are not required when it is off; the host meter's still are
+          helm template cmp-usage-collector $c $ho --set health.clickhouse.existingSecret= --set child=null --set integrity=null >/dev/null
+          refuse --set collector.enabled=false --set hostMeter.enabled=true   # showback.url stays required
+          refuse --set showback.url=http://x --set collector.enabled=false     # nothing left to deploy
+          refuse --set showback.url=http://x $H --set collector.enabled=false --set hostMeter.enabled=false
+          refuse $ho --set collector.bogus=1
+          refuse --set showback.url=http://x $H --set collector.enabled=true --set child=null   # still required when on
+          # both on: the collector's resources are all there, the same as with the host meter off
+          echo "$out3" | grep -q 'collector-discovery' && echo "$out3" | grep -q '^kind: ClusterPolicy'
 
   # The collector's own client with a projected ServiceAccount token against showback's real
   # TokenReview authorization (showback 0.3.0, the first release that enforces it).
