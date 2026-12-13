@@ -3,9 +3,12 @@
 // The read goes through a READ-ONLY child ServiceAccount, never the vcluster admin kubeconfig
 // (package child): a ServiceAccount allowed only get and list on compositions and their status
 // (group composition.krateo.io). Its token reaches the parent as a Secret in the tenant's host
-// namespace (keys token and ca.crt, the shape of a ServiceAccount token Secret), written by the
-// platform with no human in the path. The collector reads that Secret per pass, keeps the token
-// in memory only, and never writes it to disk or logs it.
+// namespace (a kubeconfig under key config, exported by the vcluster), with no human in the
+// path. The kubeconfig is accepted only if it holds one cluster, user and context, a bearer token
+// and an inline CA, and names a Service of the tenant's own namespace; exec and auth-provider
+// plugins, client certificates, file references and other servers are refused. The collector
+// reads the Secret per pass, keeps the token in memory only, and never writes it to disk or logs
+// it.
 //
 // What a composition reports is written by the child and the tenant is administrator there, so
 // everything returned here is a CLAIM: the caller decides what, if anything, it proves.
@@ -19,6 +22,9 @@ import (
 	"strings"
 	"time"
 
+	"net"
+	"net/url"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +34,8 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	disc "github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
@@ -39,8 +47,7 @@ const (
 	DefaultGroup      = "composition.krateo.io"
 	DefaultField      = "runningImages"
 
-	keyToken = "token"
-	keyCA    = "ca.crt"
+	keyConfig = "config"
 
 	pageSize = 500
 )
@@ -48,6 +55,7 @@ const (
 // Failure reasons.
 var (
 	ErrReaderMissing   = errors.New("child reader Secret missing")
+	ErrReaderRefused   = errors.New("child reader kubeconfig refused")
 	ErrChildUnreadable = errors.New("child API unreadable")
 )
 
@@ -107,23 +115,83 @@ func (r *Reader) config(ctx context.Context, ch disc.Child) (*rest.Config, error
 		}
 		return nil, fmt.Errorf("%w: read %s/%s: %v", ErrReaderMissing, ch.HostNamespace, name, err)
 	}
-	token := strings.TrimSpace(string(sec.Data[keyToken]))
-	ca := append([]byte(nil), sec.Data[keyCA]...)
-	clear(sec.Data)
-	if token == "" || len(ca) == 0 {
-		return nil, fmt.Errorf("%w: %s/%s needs keys %s and %s", ErrReaderMissing, ch.HostNamespace, name, keyToken, keyCA)
+	raw := sec.Data[keyConfig]
+	defer clear(sec.Data)
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("%w: %s/%s has no key %q", ErrReaderMissing, ch.HostNamespace, name, keyConfig)
 	}
-	host, serverName := ch.APIServer()
+	cfg, serverName, err := parseReaderKubeconfig(raw, ch.HostNamespace)
+	clear(raw)
+	if err != nil {
+		// The reason names the rule that failed, never any content of the kubeconfig.
+		return nil, fmt.Errorf("%w: %s/%s: %v", ErrReaderRefused, ch.HostNamespace, name, err)
+	}
 	if r.HostOverride != nil {
-		host, serverName = r.HostOverride(ch)
+		cfg.Host, serverName = r.HostOverride(ch)
 	}
+	cfg.TLSClientConfig.ServerName = serverName
+	cfg.Timeout = r.Timeout
+	cfg.UserAgent = "cmp-usage-collector"
+	return cfg, nil
+}
+
+// parseReaderKubeconfig accepts exactly one cluster, user and context, a bearer token and the CA
+// as inline data, and a server inside the tenant's own host namespace (https://<svc>.<ns>.svc).
+// Anything that could make the collector run a program, read a file, skip verification, use a
+// proxy or reach another host is refused. The error never contains kubeconfig content.
+func parseReaderKubeconfig(raw []byte, hostNamespace string) (*rest.Config, string, error) {
+	kc, err := clientcmd.Load(raw)
+	if err != nil {
+		return nil, "", errors.New("unparseable kubeconfig")
+	}
+	if len(kc.Clusters) != 1 || len(kc.AuthInfos) != 1 || len(kc.Contexts) != 1 {
+		return nil, "", errors.New("kubeconfig must hold exactly one cluster, user and context")
+	}
+	var cl *clientcmdapi.Cluster
+	var au *clientcmdapi.AuthInfo
+	var cx *clientcmdapi.Context
+	for _, v := range kc.Clusters {
+		cl = v
+	}
+	for _, v := range kc.AuthInfos {
+		au = v
+	}
+	for _, v := range kc.Contexts {
+		cx = v
+	}
+	if kc.Clusters[cx.Cluster] == nil || kc.AuthInfos[cx.AuthInfo] == nil {
+		return nil, "", errors.New("context does not name the cluster and user")
+	}
+	switch {
+	case au.Exec != nil, au.AuthProvider != nil:
+		return nil, "", errors.New("exec and auth-provider plugins are refused")
+	case au.ClientCertificate != "" || au.ClientKey != "" || len(au.ClientCertificateData) > 0 || len(au.ClientKeyData) > 0:
+		return nil, "", errors.New("client certificates are refused: token only")
+	case au.TokenFile != "" || au.Username != "" || au.Password != "" || au.Impersonate != "" || len(au.ImpersonateGroups) > 0:
+		return nil, "", errors.New("only a bearer token is accepted")
+	case strings.TrimSpace(au.Token) == "":
+		return nil, "", errors.New("no bearer token")
+	case cl.CertificateAuthority != "" || len(cl.CertificateAuthorityData) == 0:
+		return nil, "", errors.New("the CA must be inline data")
+	case cl.InsecureSkipTLSVerify || cl.ProxyURL != "" || cl.TLSServerName != "":
+		return nil, "", errors.New("insecure, proxy and server-name settings are refused")
+	}
+	u, err := url.Parse(cl.Server)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+		return nil, "", errors.New("server must be an https URL")
+	}
+	host := u.Hostname()
+	suffix := "." + hostNamespace + ".svc"
+	if net.ParseIP(host) != nil || !strings.HasSuffix(host, suffix) || len(host) == len(suffix) || strings.Contains(strings.TrimSuffix(host, suffix), ".") {
+		return nil, "", fmt.Errorf("server host is not a Service of the tenant's namespace %s", hostNamespace)
+	}
+	// The vcluster certificate carries <svc>.<namespace> (not the .svc forms).
+	serverName := strings.TrimSuffix(host, ".svc")
 	return &rest.Config{
-		Host:            host,
-		BearerToken:     token,
-		TLSClientConfig: rest.TLSClientConfig{ServerName: serverName, CAData: ca},
-		Timeout:         r.Timeout,
-		UserAgent:       "cmp-usage-collector",
-	}, nil
+		Host:            u.String(),
+		BearerToken:     strings.TrimSpace(au.Token),
+		TLSClientConfig: rest.TLSClientConfig{CAData: append([]byte(nil), cl.CertificateAuthorityData...)},
+	}, serverName, nil
 }
 
 // Compositions lists every composition of the given Kinds in the child, across namespaces and

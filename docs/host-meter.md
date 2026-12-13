@@ -244,10 +244,14 @@ record it as a tenant-scoped claim instead (`hostMeter.indexWriter.tenantClaims.
 
 Where the data comes from: each composition in the child reports `status.<imagesField>` (default
 `runningImages`, a sorted, deduplicated list of raw kubelet imageID strings). The writer reads it through a read-only child
-ServiceAccount (`get`, `list` on the composition resources and their status only). The token and
-CA are a Secret named `tenantClaims.readerSecret` in each tenant's host namespace, keys `token` and
-`ca.crt`, written by the platform. The collector reads it per pass, keeps it in memory, and never
-uses the vcluster admin kubeconfig for this path. The tenant administers its child, so everything
+ServiceAccount (`get`, `list` on the composition resources and their status only). Its credential is
+a kubeconfig in the Secret named `tenantClaims.readerSecret` in each tenant's host namespace, key
+`config` (a vcluster `exportKubeConfig.additionalSecrets` export). The collector accepts it only
+with exactly one cluster, user and context, a bearer token, an inline CA, and a server that is a
+Service of that tenant's own namespace (`https://<svc>.<namespace>.svc`); exec and auth-provider
+plugins, client certificates, file references, impersonation and any other server are refused
+(`ErrReaderRefused`, with no kubeconfig content in the message). It is read per pass, kept in
+memory, never logged, and the vcluster admin kubeconfig is never used for this path. The tenant administers its child, so everything
 read there is a claim, not a fact.
 
 A claim is stored (ConfigMap `blueprint-tenant-images-<tenant>`, key `<blueprint>`, sorted

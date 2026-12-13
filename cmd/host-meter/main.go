@@ -79,7 +79,7 @@ func main() {
 	platformCDName := fs.String("platform-cd-name", env.String(e("INDEX_WRITER_PLATFORM_CD_NAME"), "installer"), "Name of the platform CompositionDefinition.")
 	claimsEnabled := fs.Bool("tenant-claims", env.Bool(e("INDEX_WRITER_TENANT_CLAIMS_ENABLED"), false), "Record tenant-scoped image claims from each child's compositions (read-only child reader).")
 	claimsEvery := fs.Duration("tenant-claims-interval", env.Duration(e("INDEX_WRITER_TENANT_CLAIMS_INTERVAL"), time.Minute), "How often the children's compositions are read for image claims.")
-	claimsSecret := fs.String("child-reader-secret", env.String(e("INDEX_WRITER_CHILD_READER_SECRET"), childimages.DefaultSecretName), "Name of the read-only child reader Secret (keys token, ca.crt) in each tenant's host namespace.")
+	claimsSecret := fs.String("child-reader-secret", env.String(e("INDEX_WRITER_CHILD_READER_SECRET"), childimages.DefaultSecretName), "Name of the read-only child reader Secret (key config: a read-only kubeconfig) in each tenant's host namespace.")
 	claimsGroup := fs.String("composition-group", env.String(e("INDEX_WRITER_COMPOSITION_GROUP"), childimages.DefaultGroup), "API group of the composition resources in the child.")
 	claimsField := fs.String("composition-images-field", env.String(e("INDEX_WRITER_COMPOSITION_IMAGES_FIELD"), childimages.DefaultField), "Composition status field that lists the running images.")
 	claimsTimeout := fs.Duration("child-timeout", env.Duration(e("INDEX_WRITER_CHILD_TIMEOUT"), 15*time.Second), "Timeout of each request to a child.")

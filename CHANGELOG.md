@@ -4,8 +4,8 @@
 
 - Tenant image claims (`hostMeter.indexWriter.tenantClaims.enabled`, default `false`): the index
   writer reads each child's composition status (`status.runningImages`) through a read-only child
-  ServiceAccount (a per-tenant Secret `composition-images-reader`, keys `token` and `ca.crt`, never
-  the vcluster admin kubeconfig) and records, per tenant, the digests the host ran in that
+  ServiceAccount (a per-tenant Secret `composition-images-reader`, key `config` holding a
+  validated read-only kubeconfig, never the vcluster admin kubeconfig) and records, per tenant, the digests the host ran in that
   tenant's namespace that the global index does not know, for blueprints the tenant holds
   (`blueprint-tenant-images-<tenant>` in the index namespace). The meter consults a tenant's claims
   only when the global lookup returns nothing. Fields listed in `status.unrefreshedFields` add no
