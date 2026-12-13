@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
+
+**Deploy 0.7.1, not 0.7.0.** In 0.7.0 the requirement that an enabled platform source names its object
+(`object.version`, `object.namespace`, `object.name`) was not enforced at admission, because core-provider's CRD
+generator drops the schema's `if`/`then`. 0.7.1 enforces it. There is no values change from 0.7.0.
 
 - **Admission now refuses an enabled platform source without its object.** The chart is installed as a
   composition, and core-provider compiles `values.schema.json` into the CRD that admits its custom
