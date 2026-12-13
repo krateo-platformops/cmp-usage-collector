@@ -340,6 +340,13 @@ hostMeter:
         name: ""         # required when enabled
       # Dotted path of the field on the object.
       statusPath: status.platformImages
+      # The Alert (alert-provider) on the log marker cmp.index.platform_stale, in alert.namespace
+      # for alert.serviceName. The marker repeats once a minute while the source is stale, so
+      # 30 in 1h means stale for at least 30 minutes.
+      alert:
+        enabled: true
+        interval: 1h
+        threshold: 30
     # Tenant-scoped image claims: images a tenant's own compositions run (an overridden image
     # digest, say), recorded per tenant in blueprint-tenant-images-<tenant>. The global index
     # always wins, and a claim needs the host to have run the digest in the tenant's namespace, in a

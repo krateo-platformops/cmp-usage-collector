@@ -36,6 +36,15 @@
   Values: `tenantClaims.projectionGroup`, `projectionKind`, `projectionResource`, `imagesField`
   (no reader Secret, group or timeout settings). RBAC: `list` on the projection resource, no
   Service and no Secret. The index guard must admit the new ConfigMap kind before this is turned on.
+- Platform source: a stale value is now a signal. If the object's `status.unrefreshedFields` lists the
+  last segment of `statusPath` (the projecting controller kept an old value because its pass failed or
+  yielded nothing), the source keeps the previous index entry, counts
+  `index_writer_platform_reads_total{result="stale"}`, sets the gauge `index_writer_platform_stale` to 1
+  and logs once per transition. An enabled source whose field (or object) is absent sets the gauge to 1 too.
+  `unrefreshedFields` is read defensively: absent or not a list means not stale. While stale it logs the marker `cmp.index.platform_stale`
+  (on the transition, then once a minute), and the platform Alert `<release>-platform-stale`
+  (`hostMeter.indexWriter.platform.alert`, default 30 lines in 1h) counts it; see
+  [host-meter.md](docs/host-meter.md#the-platform-entry).
 
 ## 0.6.0
 
