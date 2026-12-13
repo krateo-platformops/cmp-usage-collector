@@ -44,6 +44,8 @@ var ErrUnreadable = errors.New("parent projection unreadable")
 // Composition is one composition of a child as the parent projection reports it.
 type Composition struct {
 	Kind string
+	// Group is the composition group; empty when the producer saw no group label.
+	Group string
 	// ID is the composition id (the krateo.io/composition-id the composition's pods carry).
 	ID string
 	// Kind is empty when the projecting pod lacked the labels: unattributable.
@@ -166,6 +168,7 @@ func parse(u *unstructured.Unstructured, field string) []Composition {
 		c := Composition{Stale: stale}
 		c.ID, _ = m["compositionId"].(string)
 		c.Kind, _ = m["kind"].(string)
+		c.Group, _ = m["group"].(string)
 		if imgs, ok := m["images"].([]any); ok {
 			c.HasField = true
 			for _, v := range imgs {

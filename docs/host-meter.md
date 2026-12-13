@@ -273,7 +273,7 @@ digests, append-only) only if all of these hold:
    from the child is read.
 2. The tenant holds that blueprint's grant in the rollout record.
 3. The host kubelet ran the digest in the tenant's host namespace, in a pod carrying the syncer's
-   managed-by label **and the same `krateo.io/composition-id` and `krateo.io/composition-kind` as the composition that claims it**
+   managed-by label **and the same `krateo.io/composition-id` and `krateo.io/composition-kind` as the composition that claims it, and the same `krateo.io/composition-group` when the claim names a group**
    (init and regular containers of every pod count). A digest the host never saw, saw only in a pod
    without that id, saw only for another composition, or saw only in another tenant's namespace, is
    never stored (`claim_not_observed`). Pods are listed per tenant namespace and never pooled.

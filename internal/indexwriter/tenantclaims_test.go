@@ -484,3 +484,41 @@ func TestHostProofRequiresKindAndEmptyKindIsUnattributable(t *testing.T) {
 		t.Fatal("an empty Kind was attributed")
 	}
 }
+
+// A claim that names a group needs a host pod labelled with that group; a claim with no group is
+// not judged on it.
+func TestHostProofJudgesGroupWhenTheClaimHasOne(t *testing.T) {
+	withGroup := func(g string) *corev1.Pod {
+		p := syncedPod("p", "t-alice", "c1", dApp)
+		if g != "" {
+			p.Labels[CompositionGroupLabel] = g
+		}
+		return p
+	}
+	claim := func(group string) *fakeImages {
+		c := comp("WebApp", "c1", dApp)
+		c.Group = group
+		return &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {c}}}
+	}
+	for name, tc := range map[string]struct {
+		claimGroup, podGroup string
+		lands                bool
+	}{
+		"mismatch":            {"composition.krateo.io", "other.io", false},
+		"pod has no group":    {"composition.krateo.io", "", false},
+		"match":               {"composition.krateo.io", "composition.krateo.io", true},
+		"claim has no group":  {"", "other.io", true},
+		"neither has a group": {"", "", true},
+	} {
+		e := newEnv(claim(tc.claimGroup), objsWithPods(withGroup(tc.podGroup))...)
+		if err := e.w.Reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.holds(t, "alice", "web-app", dApp); got != tc.lands {
+			t.Errorf("%s: claim landed = %v, want %v", name, got, tc.lands)
+		}
+		if !tc.lands && e.refused("claim_not_observed") != 1 {
+			t.Errorf("%s: not refused as claim_not_observed", name)
+		}
+	}
+}
