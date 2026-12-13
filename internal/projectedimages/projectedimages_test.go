@@ -24,7 +24,7 @@ func obj(ns, name, version string, status map[string]any) *unstructured.Unstruct
 }
 
 func entry(id, kind string, imgs ...any) map[string]any {
-	m := map[string]any{"id": id, "kind": kind}
+	m := map[string]any{"compositionId": id, "group": "composition.krateo.io", "kind": kind, "namespace": "apps"}
 	if imgs != nil {
 		m["images"] = imgs
 	}
@@ -41,7 +41,7 @@ func reader(objs ...runtime.Object) *Reader {
 
 var want = map[string]struct{}{"WebApp": {}}
 
-func TestReadsOnlyTheChildsOwnHostNamespaceAndTheKindsAsked(t *testing.T) {
+func TestReadsOnlyTheChildsOwnHostNamespace(t *testing.T) {
 	r := reader(
 		obj("t-alice", "alice", "v1", map[string]any{DefaultField: []any{entry("c1", "WebApp", "a@sha256:1", "b@sha256:2"), entry("c2", "Db", "x"), entry("", "WebApp", "y")}}),
 		obj("t-bob", "bob", "v1", map[string]any{DefaultField: []any{entry("c9", "WebApp", "bobs@sha256:9")}}),
@@ -50,8 +50,8 @@ func TestReadsOnlyTheChildsOwnHostNamespaceAndTheKindsAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].ID != "c1" || len(got[0].ImageIDs) != 2 || !got[0].HasField || got[0].Stale {
-		t.Fatalf("got %+v: only alice's own WebApp composition with an id must be read", got)
+	if len(got) != 2 || got[0].ID != "c1" || len(got[0].ImageIDs) != 2 || !got[0].HasField || got[0].Stale || got[1].Kind != "Db" {
+		t.Fatalf("got %+v: only alice's own namespace, entries with an id, every Kind", got)
 	}
 }
 

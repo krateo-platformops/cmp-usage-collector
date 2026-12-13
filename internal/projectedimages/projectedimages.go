@@ -5,7 +5,7 @@
 // the parent object that represents it (the SelfserviceKrateo of the tenant, in the tenant's host
 // namespace), as a per-composition breakdown
 //
-//	status.<field>: [{id: <composition id>, kind: <composition Kind>, images: [<imageID>, ...]}]
+//	status.<field>: [{compositionId, group, kind, namespace, images: [<imageID>, ...]}]
 //
 // and the collector reads that object like any other parent resource. It never opens the child:
 // no child kubeconfig and no child credential are read, held or accepted anywhere in this
@@ -46,6 +46,7 @@ type Composition struct {
 	Kind string
 	// ID is the composition id (the krateo.io/composition-id the composition's pods carry).
 	ID string
+	// Kind is empty when the projecting pod lacked the labels: unattributable.
 	// HasField is false when the projection carries no images for it at all: "no information",
 	// never an empty set.
 	HasField bool
@@ -78,8 +79,9 @@ func orDefault(v, d string) string {
 // Compositions lists the compositions projected for one child: the objects of the projection Kind
 // in the child's own HOST namespace, and nothing from any other namespace. One entry per
 // composition id; the images of every version and object are unioned, and the entry is stale if
-// any of them says so. Entries without an id are dropped. Only the Kinds asked for are returned.
-func (r *Reader) Compositions(ctx context.Context, ch disc.Child, kinds map[string]struct{}) ([]Composition, error) {
+// any of them says so. Entries without an id are dropped. Every Kind is returned, an empty one
+// included: the caller counts what it cannot attribute and never guesses a Kind.
+func (r *Reader) Compositions(ctx context.Context, ch disc.Child, _ map[string]struct{}) ([]Composition, error) {
 	group, kind, field := orDefault(r.Group, DefaultGroup), orDefault(r.Kind, DefaultKind), orDefault(r.Field, DefaultField)
 	versions := r.Versions
 	if len(versions) == 0 {
@@ -109,7 +111,7 @@ func (r *Reader) Compositions(ctx context.Context, ch disc.Child, kinds map[stri
 					continue // never another tenant's object
 				}
 				for _, c := range parse(&l.Items[i], field) {
-					if _, want := kinds[c.Kind]; want && c.ID != "" {
+					if c.ID != "" {
 						merge(byID, &order, c)
 					}
 				}
@@ -162,7 +164,7 @@ func parse(u *unstructured.Unstructured, field string) []Composition {
 			continue
 		}
 		c := Composition{Stale: stale}
-		c.ID, _ = m["id"].(string)
+		c.ID, _ = m["compositionId"].(string)
 		c.Kind, _ = m["kind"].(string)
 		if imgs, ok := m["images"].([]any); ok {
 			c.HasField = true

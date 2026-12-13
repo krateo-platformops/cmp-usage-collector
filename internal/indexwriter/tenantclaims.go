@@ -30,7 +30,13 @@ type CompositionImages interface {
 
 // CompositionIDLabel is the label a composition's pods carry; the vcluster syncer keeps a synced
 // pod's labels, so it reaches the host pod in the tenant's namespace.
-const CompositionIDLabel = "krateo.io/composition-id"
+const (
+	CompositionIDLabel   = "krateo.io/composition-id"
+	CompositionKindLabel = "krateo.io/composition-kind"
+)
+
+// obsKey identifies a composition on the host: its id AND its Kind must both match the claim.
+func obsKey(id, kind string) string { return id + "\x00" + kind }
 
 // TenantClaimsWriter records, per tenant, image digests the tenant's own compositions run and the
 // global index does not know (an image the tenant chose, such as an overridden digest). The
@@ -42,7 +48,7 @@ const CompositionIDLabel = "krateo.io/composition-id"
 //     label, annotation or name the child supplies), and is host-metered;
 //   - the tenant holds that blueprint's grant in the rollout record;
 //   - the host kubelet ran that digest in the tenant's own host namespace, in a pod the syncer
-//     labelled managed-by that carries THIS composition's krateo.io/composition-id (a digest the
+//     labelled managed-by that carries THIS composition's krateo.io/composition-id and -kind (a digest the
 //     host never saw, or saw only for another composition or another tenant, is inert);
 //   - the global index holds nothing for the digest (the global index wins; a shadowed claim is
 //     counted and dropped), and the field is not listed in the composition's unrefreshedFields.
@@ -175,21 +181,22 @@ func (w *TenantClaimsWriter) grants(ctx context.Context) (*hostmeter.Grants, err
 // Init and regular containers of every pod count.
 func (w *TenantClaimsWriter) observed(ctx context.Context, hostNamespace string) (map[string]map[string]struct{}, error) {
 	var pods corev1.PodList
-	if err := w.Client.List(ctx, &pods, client.InNamespace(hostNamespace), client.HasLabels{hostmeter.ManagedByLabel, CompositionIDLabel}); err != nil {
+	if err := w.Client.List(ctx, &pods, client.InNamespace(hostNamespace), client.HasLabels{hostmeter.ManagedByLabel, CompositionIDLabel, CompositionKindLabel}); err != nil {
 		return nil, err
 	}
 	out := map[string]map[string]struct{}{}
 	for _, p := range pods.Items {
-		id := p.Labels[CompositionIDLabel]
-		if p.Namespace != hostNamespace || id == "" {
+		id, kind := p.Labels[CompositionIDLabel], p.Labels[CompositionKindLabel]
+		if p.Namespace != hostNamespace || id == "" || kind == "" {
 			continue
 		}
 		for _, cs := range append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
 			if d, ok := blueprintindex.ParseImageID(cs.ImageID); ok {
-				if out[id] == nil {
-					out[id] = map[string]struct{}{}
+				k := obsKey(id, kind)
+				if out[k] == nil {
+					out[k] = map[string]struct{}{}
 				}
-				out[id][d] = struct{}{}
+				out[k][d] = struct{}{}
 			}
 		}
 	}
@@ -290,7 +297,7 @@ func (w *TenantClaimsWriter) reconcileChild(ctx context.Context, ch discovery.Ch
 				w.Metrics.refused.WithLabelValues("claim_no_digest").Inc()
 			case len(ix.Lookup(d)) > 0:
 				w.Metrics.refused.WithLabelValues("tenant_claim_shadowed").Inc()
-			case !has(seen[c.ID], d):
+			case !has(seen[obsKey(c.ID, c.Kind)], d):
 				w.Metrics.refused.WithLabelValues("claim_not_observed").Inc()
 			default:
 				claims.Merge(bp, []string{d})

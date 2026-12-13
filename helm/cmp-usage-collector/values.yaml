@@ -344,7 +344,7 @@ hostMeter:
       projectionKind: SelfserviceKrateo
       # The RBAC resource (plural, lower case) of projectionKind.
       projectionResource: selfservicekrateoes
-      # Status field listing, per composition, {id, kind, images: [kubelet imageID strings]}.
+      # Status field listing, per composition, {compositionId, group, kind, namespace, images: [kubelet imageID strings]}.
       imagesField: runningImagesByComposition
     resources:
       requests:

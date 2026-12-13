@@ -8,7 +8,7 @@
   index namespace). The meter consults a tenant's claims only when the global lookup returns
   nothing. A child is treated as another composition of the parent: the collector never reads into
   a child, and no child kubeconfig or credential exists anywhere in it. The composition list is the
-  per-composition breakdown (`status.runningImagesByComposition`: `{id, kind, images}`) projected on
+  per-composition breakdown (`status.runningImagesByComposition`: `{compositionId, group, kind, namespace, images}`) projected on
   the tenant's own parent object (`SelfserviceKrateo`, in its host namespace); the proof is the host
   pods the vcluster syncer created there, which keep the `krateo.io/composition-id` label. A digest
   is claimed only if a synced pod of that tenant's namespace carrying the claiming composition's id

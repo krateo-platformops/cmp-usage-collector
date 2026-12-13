@@ -53,7 +53,7 @@ func tenantObjs(tenant string, ran ...string) []client.Object {
 	}
 	for i, d := range ran {
 		objs = append(objs, &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "p" + string(rune('a'+i)), Namespace: ns, Labels: map[string]string{discovery.ManagedByLabel: "vc", CompositionIDLabel: "c1"}},
+			ObjectMeta: metav1.ObjectMeta{Name: "p" + string(rune('a'+i)), Namespace: ns, Labels: map[string]string{discovery.ManagedByLabel: "vc", CompositionIDLabel: "c1", CompositionKindLabel: "WebApp"}},
 			Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "c", ImageID: imageID(d)}}},
 		})
 	}
@@ -247,12 +247,23 @@ func TestHostileClaimsAreInert(t *testing.T) {
 	}
 }
 
-// A tenant that forges the Kind of another blueprint it IS granted lands on that blueprint (the
-// residual the design accepts: same compute rate, only the blueprint fee differs).
-func TestForgedKindOfAGrantedBlueprintLandsThereOnly(t *testing.T) {
-	objs := baseWith(map[string]string{"web-app.stage": "selected", "web-app.tenants": "alice", "db.stage": "all"}, dApp)
-	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("Db", "c1", dApp)}}}
-	e := newEnv(img, objs...)
+// Forging the Kind in the projection alone no longer works: the host pod's Kind label must match.
+// A tenant that forges the Kind in BOTH the pod label and the projection, for a blueprint it IS
+// granted, lands on that blueprint (the residual the design accepts: same compute rate, only the
+// blueprint fee differs).
+func TestForgedKindNeedsThePodLabelToo(t *testing.T) {
+	grants := map[string]string{"web-app.stage": "selected", "web-app.tenants": "alice", "db.stage": "all"}
+	forged := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("Db", "c1", dApp)}}}
+
+	e := newEnv(forged, append(baseWith(grants), syncedPodKind("p", "t-alice", "c1", "WebApp", dApp))...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.claims(t, "alice") != nil || e.refused("claim_not_observed") != 1 {
+		t.Fatalf("a projection-only forgery produced a claim: %+v", e.claims(t, "alice"))
+	}
+
+	e = newEnv(forged, append(baseWith(grants), syncedPodKind("p", "t-alice", "c1", "Db", dApp))...)
 	if err := e.w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -346,9 +357,16 @@ func TestTenantClaimsNameIsStableAndValid(t *testing.T) {
 // syncedPod is a pod as the vcluster syncer leaves it on the host: the inner workload's labels
 // kept (composition-id when it carries one), plus managed-by and the inner namespace.
 func syncedPod(name, ns, compID string, containers ...string) *corev1.Pod {
+	return syncedPodKind(name, ns, compID, "WebApp", containers...)
+}
+
+func syncedPodKind(name, ns, compID, kind string, containers ...string) *corev1.Pod {
 	l := map[string]string{discovery.ManagedByLabel: "vc", "vcluster.loft.sh/namespace": "apps"}
 	if compID != "" {
 		l[CompositionIDLabel] = compID
+	}
+	if kind != "" {
+		l[CompositionKindLabel] = kind
 	}
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: l}}
 	for i, d := range containers {
@@ -438,5 +456,31 @@ func TestProjectionUnreadableIsCountedAndKeepsEarlierClaims(t *testing.T) {
 	}
 	if e.refused("projection_unreadable") != 1 {
 		t.Fatal("not counted")
+	}
+}
+
+// The host proof needs the id AND the Kind to match: a pod of the same id but another Kind, or no
+// Kind label, backs nothing; a projected entry with an empty Kind is never guessed.
+func TestHostProofRequiresKindAndEmptyKindIsUnattributable(t *testing.T) {
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("WebApp", "c1", dApp)}}}
+	for name, pod := range map[string]*corev1.Pod{
+		"other kind": syncedPodKind("p", "t-alice", "c1", "Db", dApp),
+		"no kind":    syncedPodKind("p", "t-alice", "c1", "", dApp),
+	} {
+		e := newEnv(img, objsWithPods(pod)...)
+		if err := e.w.Reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if e.claims(t, "alice") != nil || e.refused("claim_not_observed") != 1 {
+			t.Fatalf("%s: backed a claim", name)
+		}
+	}
+	empty := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("", "c1", dApp)}}}
+	e := newEnv(empty, objsWithPods(syncedPod("p", "t-alice", "c1", dApp))...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.claims(t, "alice") != nil || e.refused("claim_unknown_kind") != 1 {
+		t.Fatal("an empty Kind was attributed")
 	}
 }

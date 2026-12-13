@@ -251,7 +251,7 @@ Where the data comes from, two parent-side facts:
 - **What the composition says it runs.** The tenant's object on the parent (`tenantClaims.projectionKind`,
   default `SelfserviceKrateo`, in the tenant's host namespace) carries a per-composition breakdown in
   `status.<imagesField>` (default `runningImagesByComposition`):
-  `[{id: <composition id>, kind: <composition Kind>, images: [<kubelet imageID>, ...]}]`, projected
+  `[{compositionId, group, kind, namespace, images: [<kubelet imageID>, ...]}]`, projected
   by the platform from the pods the vcluster syncer put on the host. Only the objects in the child's
   own host namespace are read.
 - **What the host ran.** The synced pods in that same namespace keep the labels of the inner workload,
@@ -273,7 +273,7 @@ digests, append-only) only if all of these hold:
    from the child is read.
 2. The tenant holds that blueprint's grant in the rollout record.
 3. The host kubelet ran the digest in the tenant's host namespace, in a pod carrying the syncer's
-   managed-by label **and the same `krateo.io/composition-id` as the composition that claims it**
+   managed-by label **and the same `krateo.io/composition-id` and `krateo.io/composition-kind` as the composition that claims it**
    (init and regular containers of every pod count). A digest the host never saw, saw only in a pod
    without that id, saw only for another composition, or saw only in another tenant's namespace, is
    never stored (`claim_not_observed`). Pods are listed per tenant namespace and never pooled.
