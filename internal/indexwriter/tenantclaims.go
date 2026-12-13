@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -62,22 +64,47 @@ func (w *TenantClaimsWriter) ns() string {
 	return blueprintindex.Namespace
 }
 
-// KindOf is the composition Kind a blueprint's chart yields: each hyphen-separated part of the
-// chart name capitalised and joined (web-app becomes WebApp), the convention core-provider
-// uses for the generated composition CRD.
-func KindOf(blueprint string) string {
-	var b strings.Builder
-	for _, p := range strings.Split(blueprint, "-") {
-		if p == "" {
-			continue
-		}
-		b.WriteString(strings.ToUpper(p[:1]) + p[1:])
+var (
+	chartURLRE  = regexp.MustCompile(`^oci://[^ ]+/[^/ ]+$`)
+	blueprintRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	// reservedNames are the names the tenant child renders itself; the rollout never appends them.
+	reservedNames = map[string]struct{}{"otel-collector-daemonset": {}, "openstack": {}, "krateo-auth-basic": {}}
+)
+
+// KindOf is the composition Kind the selfservice rollout gives a blueprint, mirrored from its
+// rolloutComponents helper: the CHART name (the last segment of the record's chart.url, not the
+// blueprint name), "_" read as "-", split on "-", each part title-cased (Sprig title: the first
+// letter of each word upper-cased) and concatenated. ok is false when chart.url is not
+// oci://<repo>/<chart>.
+func KindOf(chartURL string) (kind string, ok bool) {
+	if !chartURLRE.MatchString(chartURL) {
+		return "", false
 	}
-	return b.String()
+	chart := chartURL[strings.LastIndex(chartURL, "/")+1:]
+	for _, part := range strings.Split(strings.ReplaceAll(chart, "_", "-"), "-") {
+		kind += title(part)
+	}
+	return kind, kind != ""
 }
 
-// kindsOf maps each host-metered, approved blueprint's Kind to the blueprint. Two blueprints that
-// yield one Kind are both dropped: the Kind would not identify a blueprint.
+// title upper-cases the first letter of each word, as strings.Title does (a word starts after
+// anything that is not a letter, digit or underscore).
+func title(s string) string {
+	prev := ' '
+	return strings.Map(func(r rune) rune {
+		isSep := !(unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_')
+		prev = r
+		if isSep {
+			return unicode.ToTitle(r)
+		}
+		return r
+	}, s)
+}
+
+// kindsOf maps each visible-rule-eligible blueprint's Kind to the blueprint: approved (all four
+// approved.* fields as the rollout requires, here the digest), host-metered, a valid name that
+// is not a reserved one, and a chart.url the rollout accepts. Two blueprints that yield one Kind
+// are both dropped: the Kind would not identify a blueprint.
 func (w *TenantClaimsWriter) kindsOf(ctx context.Context) (map[string]string, error) {
 	var l corev1.ConfigMapList
 	if err := w.Client.List(ctx, &l, client.InNamespace(w.ns())); err != nil {
@@ -87,14 +114,20 @@ func (w *TenantClaimsWriter) kindsOf(ctx context.Context) (map[string]string, er
 	clash := map[string]bool{}
 	for i := range l.Items {
 		name, ok := strings.CutPrefix(l.Items[i].Name, blueprintindex.RecordPrefix)
-		if !ok || (w.PlatformBlueprint != "" && name == w.PlatformBlueprint) {
+		if !ok || (w.PlatformBlueprint != "" && name == w.PlatformBlueprint) || !blueprintRE.MatchString(name) {
+			continue
+		}
+		if _, reserved := reservedNames[name]; reserved {
 			continue
 		}
 		rec := blueprintindex.ParseRecord(&l.Items[i])
 		if rec.Approved == "" || rec.Metering != blueprintindex.ModeHost {
 			continue
 		}
-		k := KindOf(name)
+		k, ok := KindOf(strings.TrimSpace(l.Items[i].Data["chart.url"]))
+		if !ok {
+			continue
+		}
 		if prev, dup := out[k]; dup && prev != name {
 			clash[k] = true
 		}

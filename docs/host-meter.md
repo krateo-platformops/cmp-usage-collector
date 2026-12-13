@@ -243,7 +243,7 @@ global index cannot know it, so it would be `_unattributed` (`not_indexed`). The
 record it as a tenant-scoped claim instead (`hostMeter.indexWriter.tenantClaims.enabled`).
 
 Where the data comes from: each composition in the child reports `status.<imagesField>` (default
-`runningImages`, a list of `{container, imageID}`). The writer reads it through a read-only child
+`runningImages`, a sorted, deduplicated list of raw kubelet imageID strings). The writer reads it through a read-only child
 ServiceAccount (`get`, `list` on the composition resources and their status only). The token and
 CA are a Secret named `tenantClaims.readerSecret` in each tenant's host namespace, keys `token` and
 `ca.crt`, written by the platform. The collector reads it per pass, keeps it in memory, and never
@@ -254,7 +254,7 @@ A claim is stored (ConfigMap `blueprint-tenant-images-<tenant>`, key `<blueprint
 digests, append-only) only if all of these hold:
 
 1. The blueprint is derived from the parent's approved records: the composition's Kind (the chart
-   name capitalised per hyphen part, `web-app` is `WebApp`) maps to an approved, host-metered
+   name from the record's `chart.url`, `_` read as `-`, each hyphen part title-cased: `web-app` is `WebApp`; the same rule the selfservice rollout uses) maps to an approved, host-metered
    record. A Kind that maps to none, or to two records, is refused. No label, annotation or name
    from the child is read.
 2. The tenant holds that blueprint's grant in the rollout record.

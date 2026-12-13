@@ -132,18 +132,62 @@ func baseObjs(ran ...string) []client.Object {
 
 func baseWith(grants map[string]string, ran ...string) []client.Object {
 	return append(tenantObjs("alice", ran...),
-		mkRecord("web-app", map[string]string{"approved.digest": approved}),
-		mkRecord("db", map[string]string{"approved.digest": approved}),
+		mkRecord("web-app", map[string]string{"approved.digest": approved, "chart.url": "oci://ghcr.io/krateo-blueprints/charts/web-app"}),
+		mkRecord("db", map[string]string{"approved.digest": approved, "chart.url": "oci://ghcr.io/krateo-blueprints/charts/db"}),
 		idx("platform", "host", dPlat),
 		idx("db", "host", dDB),
 		rollout(grants),
 	)
 }
 
-func TestKindOf(t *testing.T) {
-	for in, want := range map[string]string{"web-app": "WebApp", "db": "Db", "a-b-c": "ABC"} {
-		if got := KindOf(in); got != want {
-			t.Errorf("KindOf(%q) = %q, want %q", in, got, want)
+func TestKindOfMirrorsTheRolloutRule(t *testing.T) {
+	for _, c := range []struct {
+		url, want string
+		ok        bool
+	}{
+		{"oci://ghcr.io/x/charts/web-app", "WebApp", true},
+		{"oci://ghcr.io/x/charts/db", "Db", true},
+		{"oci://ghcr.io/x/a-b-c", "ABC", true},          // each hyphen part title-cased
+		{"oci://ghcr.io/x/web_app", "WebApp", true},     // underscore read as hyphen
+		{"oci://ghcr.io/x/web-app2x", "WebApp2x", true}, // only the first letter is upper-cased
+		{"oci://ghcr.io/x/a.b", "A.B", true},            // title: a word starts after a separator
+		{"oci://ghcr.io/x/web--app", "WebApp", true},    // empty part adds nothing
+		{"https://ghcr.io/x/web-app", "", false},        // not oci://
+		{"oci://web-app", "", false},                    // no repo/chart
+		{"oci://ghcr.io/x/web app", "", false},          // space
+		{"", "", false},
+	} {
+		got, ok := KindOf(c.url)
+		if got != c.want || ok != c.ok {
+			t.Errorf("KindOf(%q) = %q,%v want %q,%v", c.url, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// The Kind comes from the chart name in chart.url, not from the blueprint name.
+func TestKindFollowsTheChartNotTheBlueprintName(t *testing.T) {
+	objs := append(baseObjs(dApp), mkRecord("shop", map[string]string{"approved.digest": approved, "chart.url": "oci://ghcr.io/x/charts/web-app"}))
+	img := &fakeImages{byTenant: map[string][]childimages.Composition{}}
+	e := newEnv(img, objs...)
+	_ = e.w.Reconcile(context.Background())
+	// WebApp is claimed by two blueprints (web-app, shop): ambiguous, so not asked for at all.
+	if _, ok := img.asked["WebApp"]; ok {
+		t.Fatalf("an ambiguous Kind was used: %v", img.asked)
+	}
+	if _, ok := img.asked["Db"]; !ok {
+		t.Fatalf("asked %v", img.asked)
+	}
+}
+
+func TestRecordWithoutAcceptableChartURLOrReservedNameHasNoKind(t *testing.T) {
+	objs := append(baseObjs(), mkRecord("nourl", map[string]string{"approved.digest": approved}),
+		mkRecord("openstack", map[string]string{"approved.digest": approved, "chart.url": "oci://ghcr.io/x/openstack"}))
+	img := &fakeImages{}
+	e := newEnv(img, objs...)
+	_ = e.w.Reconcile(context.Background())
+	for _, k := range []string{"Nourl", "Openstack"} {
+		if _, ok := img.asked[k]; ok {
+			t.Fatalf("%s asked: %v", k, img.asked)
 		}
 	}
 }

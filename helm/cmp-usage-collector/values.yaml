@@ -341,7 +341,7 @@ hostMeter:
       interval: 1m
       readerSecret: composition-images-reader
       compositionGroup: composition.krateo.io
-      # Composition status field listing the running images ([{container, imageID}]).
+      # Composition status field listing the running images (a sorted, deduplicated list of kubelet imageID strings).
       imagesField: runningImages
       childTimeout: 15s
     resources:

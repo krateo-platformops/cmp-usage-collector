@@ -109,7 +109,7 @@ var child = disc.Child{Tenant: "alice", HostNamespace: "t-alice", VCluster: "vc"
 func running(ids ...string) map[string]any {
 	var l []any
 	for _, id := range ids {
-		l = append(l, map[string]any{"container": "c", "imageID": id})
+		l = append(l, id)
 	}
 	return map[string]any{"runningImages": l}
 }

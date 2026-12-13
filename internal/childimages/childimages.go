@@ -58,7 +58,7 @@ type Composition struct {
 	// HasField is false when status carries no images field at all: "no information", never an
 	// empty set.
 	HasField bool
-	// ImageIDs are the raw imageID strings of the field.
+	// ImageIDs are the raw kubelet imageID strings of the field (a sorted, deduplicated list of strings).
 	ImageIDs []string
 	// Stale is true when status.unrefreshedFields names the field: the value is a leftover.
 	Stale bool
@@ -232,10 +232,8 @@ func (r *Reader) parse(u *unstructured.Unstructured, kind string) Composition {
 	if found {
 		c.HasField = true
 		for _, it := range raw {
-			if m, ok := it.(map[string]any); ok {
-				if id, _ := m["imageID"].(string); id != "" {
-					c.ImageIDs = append(c.ImageIDs, id)
-				}
+			if id, ok := it.(string); ok && id != "" {
+				c.ImageIDs = append(c.ImageIDs, id)
 			}
 		}
 	}
