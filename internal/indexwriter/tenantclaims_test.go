@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
-	"github.com/krateo-platformops/cmp-usage-collector/internal/childimages"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/projectedimages"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
 )
 
@@ -27,12 +27,12 @@ var (
 )
 
 type fakeImages struct {
-	byTenant map[string][]childimages.Composition
+	byTenant map[string][]projectedimages.Composition
 	err      error
 	asked    map[string]struct{}
 }
 
-func (f *fakeImages) Compositions(_ context.Context, ch discovery.Child, kinds map[string]struct{}) ([]childimages.Composition, error) {
+func (f *fakeImages) Compositions(_ context.Context, ch discovery.Child, kinds map[string]struct{}) ([]projectedimages.Composition, error) {
 	f.asked = kinds
 	if f.err != nil {
 		return nil, f.err
@@ -53,7 +53,7 @@ func tenantObjs(tenant string, ran ...string) []client.Object {
 	}
 	for i, d := range ran {
 		objs = append(objs, &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "p" + string(rune('a'+i)), Namespace: ns, Labels: map[string]string{discovery.ManagedByLabel: "vc"}},
+			ObjectMeta: metav1.ObjectMeta{Name: "p" + string(rune('a'+i)), Namespace: ns, Labels: map[string]string{discovery.ManagedByLabel: "vc", CompositionIDLabel: "c1"}},
 			Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "c", ImageID: imageID(d)}}},
 		})
 	}
@@ -116,8 +116,8 @@ func (e *env) holds(t *testing.T, tenant, bp, digest string) bool {
 	return ok
 }
 
-func comp(kind, uid string, ids ...string) childimages.Composition {
-	c := childimages.Composition{Kind: kind, UID: uid, HasField: true}
+func comp(kind, uid string, ids ...string) projectedimages.Composition {
+	c := projectedimages.Composition{Kind: kind, ID: uid, HasField: true}
 	for _, d := range ids {
 		c.ImageIDs = append(c.ImageIDs, imageID(d))
 	}
@@ -167,7 +167,7 @@ func TestKindOfMirrorsTheRolloutRule(t *testing.T) {
 // The Kind comes from the chart name in chart.url, not from the blueprint name.
 func TestKindFollowsTheChartNotTheBlueprintName(t *testing.T) {
 	objs := append(baseObjs(dApp), mkRecord("shop", map[string]string{"approved.digest": approved, "chart.url": "oci://ghcr.io/x/charts/web-app"}))
-	img := &fakeImages{byTenant: map[string][]childimages.Composition{}}
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{}}
 	e := newEnv(img, objs...)
 	_ = e.w.Reconcile(context.Background())
 	// WebApp is claimed by two blueprints (web-app, shop): ambiguous, so not asked for at all.
@@ -193,7 +193,7 @@ func TestRecordWithoutAcceptableChartURLOrReservedNameHasNoKind(t *testing.T) {
 }
 
 func TestClaimStoredWhenHostRanItAndTenantHoldsTheGrant(t *testing.T) {
-	img := &fakeImages{byTenant: map[string][]childimages.Composition{"alice": {comp("WebApp", "u1", dApp)}}}
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("WebApp", "c1", dApp)}}}
 	e := newEnv(img, baseObjs(dApp)...)
 	if err := e.w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
@@ -213,19 +213,19 @@ func TestClaimStoredWhenHostRanItAndTenantHoldsTheGrant(t *testing.T) {
 func TestHostileClaimsAreInert(t *testing.T) {
 	cases := []struct {
 		name   string
-		comps  []childimages.Composition
+		comps  []projectedimages.Composition
 		ran    []string
 		reason string
 	}{
-		{"digest the host never saw", []childimages.Composition{comp("WebApp", "u", dMade)}, []string{dApp}, "claim_not_observed"},
-		{"blueprint not granted to the tenant", []childimages.Composition{comp("Db", "u", dApp)}, []string{dApp}, "claim_not_granted"},
-		{"digest shared with the platform entry", []childimages.Composition{comp("WebApp", "u", dPlat)}, []string{dPlat}, "tenant_claim_shadowed"},
-		{"digest of another blueprint", []childimages.Composition{comp("WebApp", "u", dDB)}, []string{dDB}, "tenant_claim_shadowed"},
-		{"forged Kind", []childimages.Composition{comp("Platform", "u", dApp)}, []string{dApp}, "claim_unknown_kind"},
-		{"Kind of no blueprint", []childimages.Composition{comp("Whatever", "u", dApp)}, []string{dApp}, "claim_unknown_kind"},
+		{"digest the host never saw", []projectedimages.Composition{comp("WebApp", "c1", dMade)}, []string{dApp}, "claim_not_observed"},
+		{"blueprint not granted to the tenant", []projectedimages.Composition{comp("Db", "c1", dApp)}, []string{dApp}, "claim_not_granted"},
+		{"digest shared with the platform entry", []projectedimages.Composition{comp("WebApp", "c1", dPlat)}, []string{dPlat}, "tenant_claim_shadowed"},
+		{"digest of another blueprint", []projectedimages.Composition{comp("WebApp", "c1", dDB)}, []string{dDB}, "tenant_claim_shadowed"},
+		{"forged Kind", []projectedimages.Composition{comp("Platform", "c1", dApp)}, []string{dApp}, "claim_unknown_kind"},
+		{"Kind of no blueprint", []projectedimages.Composition{comp("Whatever", "c1", dApp)}, []string{dApp}, "claim_unknown_kind"},
 	}
 	for _, c := range cases {
-		img := &fakeImages{byTenant: map[string][]childimages.Composition{"alice": c.comps}}
+		img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": c.comps}}
 		e := newEnv(img, baseObjs(c.ran...)...)
 		if err := e.w.Reconcile(context.Background()); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
@@ -251,7 +251,7 @@ func TestHostileClaimsAreInert(t *testing.T) {
 // residual the design accepts: same compute rate, only the blueprint fee differs).
 func TestForgedKindOfAGrantedBlueprintLandsThereOnly(t *testing.T) {
 	objs := baseWith(map[string]string{"web-app.stage": "selected", "web-app.tenants": "alice", "db.stage": "all"}, dApp)
-	img := &fakeImages{byTenant: map[string][]childimages.Composition{"alice": {comp("Db", "u", dApp)}}}
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("Db", "c1", dApp)}}}
 	e := newEnv(img, objs...)
 	if err := e.w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
@@ -262,9 +262,9 @@ func TestForgedKindOfAGrantedBlueprintLandsThereOnly(t *testing.T) {
 }
 
 func TestStaleFieldsAddNothingAndAbsentFieldKeepsEarlierClaim(t *testing.T) {
-	stale := comp("WebApp", "u1", dApp)
+	stale := comp("WebApp", "c1", dApp)
 	stale.Stale = true
-	img := &fakeImages{byTenant: map[string][]childimages.Composition{"alice": {stale}}}
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {stale}}}
 	e := newEnv(img, baseObjs(dApp)...)
 	if err := e.w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
@@ -273,12 +273,12 @@ func TestStaleFieldsAddNothingAndAbsentFieldKeepsEarlierClaim(t *testing.T) {
 		t.Fatal("a stale field produced a claim")
 	}
 	// Refreshed: claim lands. Then the field disappears and the child errors: the claim stays.
-	img.byTenant["alice"] = []childimages.Composition{comp("WebApp", "u1", dApp)}
+	img.byTenant["alice"] = []projectedimages.Composition{comp("WebApp", "c1", dApp)}
 	_ = e.w.Reconcile(context.Background())
 	if !e.holds(t, "alice", "web-app", dApp) {
 		t.Fatal("claim not stored once refreshed")
 	}
-	img.byTenant["alice"] = []childimages.Composition{{Kind: "WebApp", UID: "u1"}}
+	img.byTenant["alice"] = []projectedimages.Composition{{Kind: "WebApp", ID: "c1"}}
 	_ = e.w.Reconcile(context.Background())
 	img.err = errors.New("child down")
 	if err := e.w.Reconcile(context.Background()); err == nil {
@@ -294,9 +294,9 @@ func TestStaleFieldsAddNothingAndAbsentFieldKeepsEarlierClaim(t *testing.T) {
 
 func TestClaimsAreTenantScoped(t *testing.T) {
 	objs := append(baseWith(map[string]string{"web-app.stage": "selected", "web-app.tenants": "alice"}, dApp), tenantObjs("bob", dApp)...)
-	img := &fakeImages{byTenant: map[string][]childimages.Composition{
-		"alice": {comp("WebApp", "u1", dApp)},
-		"bob":   {comp("WebApp", "u2", dApp)}, // bob is not granted
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{
+		"alice": {comp("WebApp", "c1", dApp)},
+		"bob":   {comp("WebApp", "c1", dApp)}, // bob is not granted
 	}}
 	e := newEnv(img, objs...)
 	if err := e.w.Reconcile(context.Background()); err != nil {
@@ -309,8 +309,8 @@ func TestClaimsAreTenantScoped(t *testing.T) {
 
 func TestReconcileIsDeterministicAndIdempotent(t *testing.T) {
 	run := func() map[string]string {
-		img := &fakeImages{byTenant: map[string][]childimages.Composition{"alice": {
-			comp("WebApp", "u2", dApp), comp("WebApp", "u1", dApp),
+		img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {
+			comp("WebApp", "c1", dApp), comp("WebApp", "c1", dApp),
 		}}}
 		e := newEnv(img, baseObjs(dApp)...)
 		for i := 0; i < 3; i++ {
@@ -340,5 +340,103 @@ func TestTenantClaimsNameIsStableAndValid(t *testing.T) {
 	a := blueprintindex.TenantClaimsName("Alice_Smith")
 	if a != blueprintindex.TenantClaimsName("Alice_Smith") || a == blueprintindex.TenantClaimsName("alice_smith") {
 		t.Fatalf("hashed name unstable or colliding: %s", a)
+	}
+}
+
+// syncedPod is a pod as the vcluster syncer leaves it on the host: the inner workload's labels
+// kept (composition-id when it carries one), plus managed-by and the inner namespace.
+func syncedPod(name, ns, compID string, containers ...string) *corev1.Pod {
+	l := map[string]string{discovery.ManagedByLabel: "vc", "vcluster.loft.sh/namespace": "apps"}
+	if compID != "" {
+		l[CompositionIDLabel] = compID
+	}
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: l}}
+	for i, d := range containers {
+		p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, corev1.ContainerStatus{Name: "c" + string(rune('0'+i)), ImageID: imageID(d)})
+	}
+	return p
+}
+
+// objsWithPods is the base parent with alice's namespace holding exactly the given pods.
+func objsWithPods(pods ...*corev1.Pod) []client.Object {
+	objs := baseWith(map[string]string{"web-app.stage": "selected", "web-app.tenants": "alice,bob"})
+	for _, p := range pods {
+		objs = append(objs, p)
+	}
+	return objs
+}
+
+func TestMultiContainerPodsClaimEveryDigestOfTheComposition(t *testing.T) {
+	dSide := "sha256:" + strings.Repeat("e", 63) + "1"
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("WebApp", "c1", dApp, dSide)}}}
+	e := newEnv(img, objsWithPods(syncedPod("p1", "t-alice", "c1", dApp, dSide))...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !e.holds(t, "alice", "web-app", dApp) || !e.holds(t, "alice", "web-app", dSide) {
+		t.Fatalf("claims: %+v", e.claims(t, "alice"))
+	}
+}
+
+func TestPodWithoutCompositionIDProvesNothing(t *testing.T) {
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("WebApp", "c1", dApp)}}}
+	e := newEnv(img, objsWithPods(syncedPod("p1", "t-alice", "", dApp))...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.claims(t, "alice") != nil || e.refused("claim_not_observed") != 1 {
+		t.Fatalf("a pod with no composition-id produced a claim: %+v", e.claims(t, "alice"))
+	}
+}
+
+// A digest the host ran for ANOTHER composition of the same tenant does not back this one.
+func TestDigestObservedForAnotherCompositionIsNotThisOnes(t *testing.T) {
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("WebApp", "c1", dApp)}}}
+	e := newEnv(img, objsWithPods(syncedPod("p1", "t-alice", "c2", dApp))...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.claims(t, "alice") != nil || e.refused("claim_not_observed") != 1 {
+		t.Fatal("a digest seen under another composition id backed the claim")
+	}
+}
+
+// Planted control: the digest and the composition id both exist, but the pod runs in BOB's host
+// namespace. Alice's claim must be refused, and bob's pod must not be attributed to alice.
+func TestPlantedControlCrossTenantAttributionIsRefused(t *testing.T) {
+	objs := append(objsWithPods(), tenantObjs("bob")...)
+	objs = append(objs, syncedPod("bobs", "t-bob", "c1", dApp))
+	img := &fakeImages{byTenant: map[string][]projectedimages.Composition{"alice": {comp("WebApp", "c1", dApp)}}}
+	e := newEnv(img, objs...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.claims(t, "alice") != nil || e.refused("claim_not_observed") != 1 {
+		t.Fatalf("alice claimed a digest only bob's namespace ran: %+v", e.claims(t, "alice"))
+	}
+	// The control proper: put the same pod in alice's namespace and the claim lands, so the
+	// refusal above is about the namespace and nothing else.
+	objs = append(objsWithPods(syncedPod("alices", "t-alice", "c1", dApp)), tenantObjs("bob")...)
+	objs = append(objs, syncedPod("bobs", "t-bob", "c1", dApp))
+	e = newEnv(&fakeImages{byTenant: img.byTenant}, objs...)
+	if err := e.w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !e.holds(t, "alice", "web-app", dApp) {
+		t.Fatal("control failed: the claim did not land with the pod in the tenant's own namespace")
+	}
+	if e.claims(t, "bob") != nil {
+		t.Fatal("a claim was attributed to bob from alice's projection")
+	}
+}
+
+func TestProjectionUnreadableIsCountedAndKeepsEarlierClaims(t *testing.T) {
+	img := &fakeImages{err: errors.New("boom")}
+	e := newEnv(img, baseObjs(dApp)...)
+	if err := e.w.Reconcile(context.Background()); err == nil {
+		t.Fatal("an unreadable projection must be reported")
+	}
+	if e.refused("projection_unreadable") != 1 {
+		t.Fatal("not counted")
 	}
 }

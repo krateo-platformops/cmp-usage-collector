@@ -17,26 +17,33 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
-	"github.com/krateo-platformops/cmp-usage-collector/internal/childimages"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/hostmeter"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/projectedimages"
 )
 
-// CompositionImages reads what a child's compositions report running (package childimages).
+// CompositionImages reads what a tenant's compositions report running, from the PARENT only
+// (package projectedimages). Nothing here opens, or holds a credential for, a child cluster.
 type CompositionImages interface {
-	Compositions(ctx context.Context, ch discovery.Child, kinds map[string]struct{}) ([]childimages.Composition, error)
+	Compositions(ctx context.Context, ch discovery.Child, kinds map[string]struct{}) ([]projectedimages.Composition, error)
 }
+
+// CompositionIDLabel is the label a composition's pods carry; the vcluster syncer keeps a synced
+// pod's labels, so it reaches the host pod in the tenant's namespace.
+const CompositionIDLabel = "krateo.io/composition-id"
 
 // TenantClaimsWriter records, per tenant, image digests the tenant's own compositions run and the
 // global index does not know (an image the tenant chose, such as an overridden digest). The
-// tenant's compositions live in its child and the tenant administers that child, so what they
-// report is only a hint. A claim is stored only when ALL of these hold:
+// composition list is the breakdown projected on the parent (package projectedimages); the tenant
+// administers its child, so what it says is only a hint, and the host is the proof. A claim is
+// stored only when ALL of these hold:
 //
 //   - the blueprint is derived from the PARENT's approved records (the composition's Kind, never a
 //     label, annotation or name the child supplies), and is host-metered;
 //   - the tenant holds that blueprint's grant in the rollout record;
 //   - the host kubelet ran that digest in the tenant's own host namespace, in a pod the syncer
-//     labelled managed-by (a digest the host never saw is inert);
+//     labelled managed-by that carries THIS composition's krateo.io/composition-id (a digest the
+//     host never saw, or saw only for another composition or another tenant, is inert);
 //   - the global index holds nothing for the digest (the global index wins; a shadowed claim is
 //     counted and dropped), and the field is not listed in the composition's unrefreshedFields.
 //
@@ -163,25 +170,34 @@ func (w *TenantClaimsWriter) grants(ctx context.Context) (*hostmeter.Grants, err
 	return hostmeter.ParseGrants(cm.Data), nil
 }
 
-// observed is the digests the host kubelet reported in the tenant's host namespace, in pods the
-// vcluster syncer labelled as synced from a child.
-func (w *TenantClaimsWriter) observed(ctx context.Context, hostNamespace string) (map[string]struct{}, error) {
+// observed is, per composition id, the digests the host kubelet reported in the tenant's host
+// namespace, in pods the vcluster syncer labelled as synced from a child and that carry the
+// composition-id label. Pods without it, and pods of any other namespace, contribute nothing.
+// Init and regular containers of every pod count.
+func (w *TenantClaimsWriter) observed(ctx context.Context, hostNamespace string) (map[string]map[string]struct{}, error) {
 	var pods corev1.PodList
-	if err := w.Client.List(ctx, &pods, client.InNamespace(hostNamespace), client.HasLabels{hostmeter.ManagedByLabel}); err != nil {
+	if err := w.Client.List(ctx, &pods, client.InNamespace(hostNamespace), client.HasLabels{hostmeter.ManagedByLabel, CompositionIDLabel}); err != nil {
 		return nil, err
 	}
-	out := map[string]struct{}{}
+	out := map[string]map[string]struct{}{}
 	for _, p := range pods.Items {
+		id := p.Labels[CompositionIDLabel]
+		if p.Namespace != hostNamespace || id == "" {
+			continue
+		}
 		for _, cs := range append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
 			if d, ok := blueprintindex.ParseImageID(cs.ImageID); ok {
-				out[d] = struct{}{}
+				if out[id] == nil {
+					out[id] = map[string]struct{}{}
+				}
+				out[id][d] = struct{}{}
 			}
 		}
 	}
 	return out, nil
 }
 
-// Reconcile runs one pass over every child. A child that cannot be read keeps its earlier claims
+// Reconcile runs one pass over every child. A child whose projection cannot be read keeps its earlier claims
 // and does not stop the others.
 func (w *TenantClaimsWriter) Reconcile(ctx context.Context) error {
 	kinds, err := w.kindsOf(ctx)
@@ -226,7 +242,7 @@ func (w *TenantClaimsWriter) reconcileChild(ctx context.Context, ch discovery.Ch
 	}
 	comps, err := w.Images.Compositions(ctx, ch, wanted)
 	if err != nil {
-		w.Metrics.refused.WithLabelValues("child_unreadable").Inc()
+		w.Metrics.refused.WithLabelValues("projection_unreadable").Inc()
 		return err
 	}
 	seen, err := w.observed(ctx, ch.HostNamespace)
@@ -249,21 +265,21 @@ func (w *TenantClaimsWriter) reconcileChild(ctx context.Context, ch discovery.Ch
 			w.Metrics.refused.WithLabelValues("claim_not_granted").Inc()
 			continue
 		}
-		for _, id := range c.ImageIDs {
-			d, ok := blueprintindex.ParseImageID(id)
+		for _, imgID := range c.ImageIDs {
+			d, ok := blueprintindex.ParseImageID(imgID)
 			switch {
 			case !ok:
 				w.Metrics.refused.WithLabelValues("claim_no_digest").Inc()
 			case len(ix.Lookup(d)) > 0:
 				w.Metrics.refused.WithLabelValues("tenant_claim_shadowed").Inc()
-			case !has(seen, d):
+			case !has(seen[c.ID], d):
 				w.Metrics.refused.WithLabelValues("claim_not_observed").Inc()
 			default:
 				claims.Merge(bp, []string{d})
 			}
 		}
 	}
-	w.Metrics.lastRead.WithLabelValues(ch.Tenant).Set(float64(w.now().Unix()))
+	w.Metrics.lastProjectionRead.WithLabelValues(ch.Tenant).Set(float64(w.now().Unix()))
 	return w.apply(ctx, claims)
 }
 

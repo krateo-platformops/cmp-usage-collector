@@ -25,14 +25,15 @@ import (
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
-	"github.com/krateo-platformops/cmp-usage-collector/internal/childimages"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/hostmeter"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/indexwriter"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/projectedimages"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
 
@@ -77,12 +78,11 @@ func main() {
 	platformEnabled := fs.Bool("platform-source", env.Bool(e("INDEX_WRITER_PLATFORM_ENABLED"), false), "Feed the platform entry from one CompositionDefinition's status.chartImages (no record needed).")
 	platformCDNS := fs.String("platform-cd-namespace", env.String(e("INDEX_WRITER_PLATFORM_CD_NAMESPACE"), "krateo-system"), "Namespace of the platform CompositionDefinition.")
 	platformCDName := fs.String("platform-cd-name", env.String(e("INDEX_WRITER_PLATFORM_CD_NAME"), "installer"), "Name of the platform CompositionDefinition.")
-	claimsEnabled := fs.Bool("tenant-claims", env.Bool(e("INDEX_WRITER_TENANT_CLAIMS_ENABLED"), false), "Record tenant-scoped image claims from each child's compositions (read-only child reader).")
-	claimsEvery := fs.Duration("tenant-claims-interval", env.Duration(e("INDEX_WRITER_TENANT_CLAIMS_INTERVAL"), time.Minute), "How often the children's compositions are read for image claims.")
-	claimsSecret := fs.String("child-reader-secret", env.String(e("INDEX_WRITER_CHILD_READER_SECRET"), childimages.DefaultSecretName), "Name of the read-only child reader Secret (key config: a read-only kubeconfig) in each tenant's host namespace.")
-	claimsGroup := fs.String("composition-group", env.String(e("INDEX_WRITER_COMPOSITION_GROUP"), childimages.DefaultGroup), "API group of the composition resources in the child.")
-	claimsField := fs.String("composition-images-field", env.String(e("INDEX_WRITER_COMPOSITION_IMAGES_FIELD"), childimages.DefaultField), "Composition status field that lists the running images.")
-	claimsTimeout := fs.Duration("child-timeout", env.Duration(e("INDEX_WRITER_CHILD_TIMEOUT"), 15*time.Second), "Timeout of each request to a child.")
+	claimsEnabled := fs.Bool("tenant-claims", env.Bool(e("INDEX_WRITER_TENANT_CLAIMS_ENABLED"), false), "Record tenant-scoped image claims from the per-composition image breakdown projected on the parent (the child is never read).")
+	claimsEvery := fs.Duration("tenant-claims-interval", env.Duration(e("INDEX_WRITER_TENANT_CLAIMS_INTERVAL"), time.Minute), "How often the parent projection is read for image claims.")
+	claimsGroup := fs.String("projection-group", env.String(e("INDEX_WRITER_PROJECTION_GROUP"), projectedimages.DefaultGroup), "API group of the parent object that carries the projection.")
+	claimsKind := fs.String("projection-kind", env.String(e("INDEX_WRITER_PROJECTION_KIND"), projectedimages.DefaultKind), "Kind of the parent object (one per tenant, in the tenant's host namespace) that carries the projection.")
+	claimsField := fs.String("projection-images-field", env.String(e("INDEX_WRITER_PROJECTION_IMAGES_FIELD"), projectedimages.DefaultField), "Status field of that object listing, per composition, {id, kind, images}.")
 	// meter: platform footprint check (an alert signal; it never changes what is billed)
 	fpEnabled := fs.Bool("platform-footprint-enabled", env.Bool(e("HOST_METER_PLATFORM_FOOTPRINT_ENABLED"), false), "Flag a tenant whose _platform usage exceeds factor x the expected footprint.")
 	fpCPU := fs.Float64("platform-footprint-cpu-cores", env.Float64(e("HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES"), 0), "Expected _platform CPU of one tenant, in cores.")
@@ -173,7 +173,7 @@ func main() {
 		if *claimsEnabled {
 			tw := &indexwriter.TenantClaimsWriter{Client: kc, Namespace: *indexNS, PlatformBlueprint: *platformBP,
 				RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
-				Images: &childimages.Reader{Parent: kc, SecretName: *claimsSecret, Group: *claimsGroup, Field: *claimsField, Timeout: *claimsTimeout},
+				Images: &projectedimages.Reader{Parent: kc, Group: *claimsGroup, Kind: *claimsKind, Field: *claimsField, Served: servedVersions(cfg)},
 				Log:    log.WithName("tenant-claims"), Metrics: w.Metrics}
 			go func() {
 				ct := time.NewTicker(*claimsEvery)
@@ -219,5 +219,28 @@ func serve(addr string, reg *prometheus.Registry, log logr.Logger) {
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error(err, "metrics server stopped")
+	}
+}
+
+// servedVersions returns the served versions of an API group of the parent (discovery).
+func servedVersions(cfg *rest.Config) func(ctx context.Context, group string) ([]string, error) {
+	return func(_ context.Context, group string) ([]string, error) {
+		dc, err := discovery.NewDiscoveryClientForConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		groups, err := dc.ServerGroups()
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, g := range groups.Groups {
+			if g.Name == group {
+				for _, v := range g.Versions {
+					out = append(out, v.Version)
+				}
+			}
+		}
+		return out, nil
 	}
 }

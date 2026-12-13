@@ -26,9 +26,10 @@ It can run alone: `collector.enabled=false` leaves the OpenStack collector out o
 | quantity | pod and container timestamps times pod-spec requests; the kubelet's cumulative CPU counter and memory working set (`/stats/summary`); bound PVC capacity | host-measured |
 
 Nothing read from inside the child (labels, annotations, names, namespaces) decides a blueprint.
-The one thing read from a child's compositions, a tenant claim (below), is a hint that can only
+The one thing taken from the tenant's compositions, a tenant claim (below), is a hint that can only
 attribute a digest the global index knows nothing about, and only after the host has proven it ran
-the digest in that tenant's namespace. Only the digest is used: tags and the `image` field are tenant-writable and mutable.
+the digest in that tenant's namespace, for that composition. It is read from the parent; the
+collector never opens a child cluster. Only the digest is used: tags and the `image` field are tenant-writable and mutable.
 
 ## Attribution, per container
 
@@ -242,17 +243,26 @@ A tenant can run an image the approved chart does not ship (an overridden image 
 global index cannot know it, so it would be `_unattributed` (`not_indexed`). The index writer can
 record it as a tenant-scoped claim instead (`hostMeter.indexWriter.tenantClaims.enabled`).
 
-Where the data comes from: each composition in the child reports `status.<imagesField>` (default
-`runningImages`, a sorted, deduplicated list of raw kubelet imageID strings). The writer reads it through a read-only child
-ServiceAccount (`get`, `list` on the composition resources and their status only). Its credential is
-a kubeconfig in the Secret named `tenantClaims.readerSecret` in each tenant's host namespace, key
-`config` (a vcluster `exportKubeConfig.additionalSecrets` export). The collector accepts it only
-with exactly one cluster, user and context, a bearer token, an inline CA, and a server that is a
-Service of that tenant's own namespace (`https://<svc>.<namespace>.svc`); exec and auth-provider
-plugins, client certificates, file references, impersonation and any other server are refused
-(`ErrReaderRefused`, with no kubeconfig content in the message). The certificate is verified against the server URL's host as exported, with no server-name override, so the vcluster certificate must carry that host as a SAN. It is read per pass, kept in
-memory, never logged, and the vcluster admin kubeconfig is never used for this path. The tenant administers its child, so everything
-read there is a claim, not a fact.
+A child is just another composition of the parent, so the collector reads it like one and never
+opens it: no child kubeconfig and no child credential is read, held or accepted.
+
+Where the data comes from, two parent-side facts:
+
+- **What the composition says it runs.** The tenant's object on the parent (`tenantClaims.projectionKind`,
+  default `SelfserviceKrateo`, in the tenant's host namespace) carries a per-composition breakdown in
+  `status.<imagesField>` (default `runningImagesByComposition`):
+  `[{id: <composition id>, kind: <composition Kind>, images: [<kubelet imageID>, ...]}]`, projected
+  by the platform from the pods the vcluster syncer put on the host. Only the objects in the child's
+  own host namespace are read.
+- **What the host ran.** The synced pods in that same namespace keep the labels of the inner workload,
+  including `krateo.io/composition-id`, and the syncer adds `vcluster.loft.sh/managed-by`. Their
+  `imageID`s are the host kubelet's.
+
+The projection is the claim and the pods are the proof. It is the projection that carries the Kind
+(the only thing that turns a composition id into a blueprint through the parent's records); reading
+the pods alone would give image digests grouped by id with no way to name the blueprint, and would
+re-implement the grouping the projection already does. The tenant administers its child, so the
+label and the projection are both claims; they decide nothing the host did not observe.
 
 A claim is stored (ConfigMap `blueprint-tenant-images-<tenant>`, key `<blueprint>`, sorted
 digests, append-only) only if all of these hold:
@@ -263,12 +273,22 @@ digests, append-only) only if all of these hold:
    from the child is read.
 2. The tenant holds that blueprint's grant in the rollout record.
 3. The host kubelet ran the digest in the tenant's host namespace, in a pod carrying the syncer's
-   managed-by label. A digest the host never saw is never stored.
+   managed-by label **and the same `krateo.io/composition-id` as the composition that claims it**
+   (init and regular containers of every pod count). A digest the host never saw, saw only in a pod
+   without that id, saw only for another composition, or saw only in another tenant's namespace, is
+   never stored (`claim_not_observed`). Pods are listed per tenant namespace and never pooled.
 4. The global index holds nothing for the digest. A claim for a digest of the platform entry, of
    another blueprint, or of an adapter is dropped and counted
    (`index_writer_refused_total{reason="tenant_claim_shadowed"}`).
-5. The field is not listed in the composition's `status.unrefreshedFields`, and exists at all: an
-   absent field is no information, and a stored claim is never removed.
+5. The field is not listed in the object's `status.unrefreshedFields` (`claim_stale`), and exists at
+   all: a composition with no `images` is no information, and a stored claim is never removed.
+
+An unreadable projection is counted as `index_writer_refused_total{reason="projection_unreadable"}`
+and keeps the earlier claims; the gauge `composition_images_projection_last_read_timestamp_seconds{tenant}`
+is the age of the last successful pass. RBAC: besides the existing cluster-wide `pods` and
+`namespaces` `get, list`, the writer needs `list` on `services` and on the projection resource
+(`selfservicekrateoes`); it reads no Secret. Tenant namespace names are not known up front, so these
+are cluster-scoped grants on those kinds only.
 
 In the meter, `classify` consults the tenant's claims only when the global lookup returns nothing,
 and then applies the same grant and mode checks as for any blueprint. One digest claimed for two
