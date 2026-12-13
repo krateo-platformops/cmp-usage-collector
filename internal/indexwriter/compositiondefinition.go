@@ -41,25 +41,12 @@ func (c *CompositionDefinitions) ChartImages(ctx context.Context) (map[string][]
 	}
 	out := map[string][]ChartImages{}
 	for _, it := range l.Items {
-		raw, found, err := unstructured.NestedMap(it.Object, "status", "chartImages")
-		if err != nil || !found {
+		ci, ok := parseChartImages(it.Object)
+		if !ok {
 			continue
 		}
-		ci := ChartImages{}
-		ci.ChartDigest, _, _ = unstructured.NestedString(raw, "chartDigest")
-		ci.RenderedWith, _, _ = unstructured.NestedString(raw, "renderedWith")
 		if _, ok := acceptedRenderedWith[ci.RenderedWith]; !ok {
 			continue
-		}
-		imgs, _, _ := unstructured.NestedSlice(raw, "images")
-		for _, i := range imgs {
-			m, ok := i.(map[string]any)
-			if !ok {
-				continue
-			}
-			ref, _ := m["ref"].(string)
-			dg, _ := m["digest"].(string)
-			ci.Images = append(ci.Images, ImageRef{Ref: ref, Digest: dg})
 		}
 		name := it.GetLabels()["krateo.io/blueprint"]
 		if name == "" {
@@ -68,4 +55,27 @@ func (c *CompositionDefinitions) ChartImages(ctx context.Context) (map[string][]
 		out[name] = append(out[name], ci)
 	}
 	return out, nil
+}
+
+// parseChartImages reads status.chartImages of one CompositionDefinition object. ok is false
+// when the field is absent. It does not judge renderedWith: the caller does.
+func parseChartImages(obj map[string]any) (ChartImages, bool) {
+	raw, found, err := unstructured.NestedMap(obj, "status", "chartImages")
+	if err != nil || !found {
+		return ChartImages{}, false
+	}
+	ci := ChartImages{}
+	ci.ChartDigest, _, _ = unstructured.NestedString(raw, "chartDigest")
+	ci.RenderedWith, _, _ = unstructured.NestedString(raw, "renderedWith")
+	imgs, _, _ := unstructured.NestedSlice(raw, "images")
+	for _, i := range imgs {
+		m, ok := i.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref, _ := m["ref"].(string)
+		dg, _ := m["digest"].(string)
+		ci.Images = append(ci.Images, ImageRef{Ref: ref, Digest: dg})
+	}
+	return ci, true
 }

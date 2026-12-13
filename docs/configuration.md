@@ -122,6 +122,12 @@ the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
 | `hostMeter.indexWriter.serviceAccount.name` | | `cmp-usage-collector-index-writer` | Fixed name (not release-derived); the writer's username is `system:serviceaccount:<release namespace>:<name>`. |
 | `hostMeter.indexWriter.interval` | `INDEX_WRITER_INTERVAL` | `15s` | Poll period. |
 | `hostMeter.indexWriter.compositionDefinitions` | `INDEX_WRITER_COMPOSITION_DEFINITIONS` | `true` | Read `status.chartImages`. |
+| `hostMeter.indexWriter.platform.enabled` | `INDEX_WRITER_PLATFORM_ENABLED` | `false` | The platform source: feed the `hostMeter.platformBlueprint` entry from one CompositionDefinition, with no record (see [host-meter.md](host-meter.md#the-platform-entry)). Adds a Role with `get` on that one CompositionDefinition by name. |
+| `hostMeter.indexWriter.platform.compositionDefinition.namespace`, `.name` | `INDEX_WRITER_PLATFORM_CD_NAMESPACE`, `_NAME` | `krateo-system`, `installer` | The CompositionDefinition read (core.krateo.io/v1alpha1), uncached. |
+| `hostMeter.platformFootprint.enabled` | `HOST_METER_PLATFORM_FOOTPRINT_ENABLED` | `false` | Flag a tenant whose `_platform` usage exceeds `factor` x the expected footprint. A signal only: it never changes what is billed. |
+| `hostMeter.platformFootprint.cpuCores`, `.memoryGiB` | `HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES`, `_MEMORY_GIB` | `0`, `0` | Expected `_platform` usage of one tenant. Must be above 0 when enabled (no default: size it from a healthy tenant); the render and the binary refuse otherwise. |
+| `hostMeter.platformFootprint.factor` | `HOST_METER_PLATFORM_FOOTPRINT_FACTOR` | `1.5` | Multiple of the expected footprint above which a tenant is flagged. |
+| `hostMeter.platformFootprint.alert.enabled`, `.interval`, `.threshold` | | `true`, `1h`, `3` | The Alert (in `alert.namespace`, for `alert.serviceName`) on the log marker: `threshold` flagged tenant-windows within `interval`. `threshold` must be at least 1. |
 ## Authorizing the collector in showback
 
 showback refuses writes without a valid token (`401`) and from a caller that is not mapped to the

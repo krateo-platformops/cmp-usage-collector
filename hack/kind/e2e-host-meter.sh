@@ -78,6 +78,7 @@ sed -i.b 's/CHART_VERSION/0.0.0/g' "$CHART/cmp-usage-collector/Chart.yaml" "$CHA
 k create namespace krateo-system >/dev/null; k create namespace krateo-blueprint-records >/dev/null
 helm template hm "$CHART/cmp-usage-collector" -n krateo-system --set showback.url=http://$SB_ADDR \
   --set health.clickhouse.existingSecret=x --set hostMeter.enabled=true --set hostMeter.indexWriter.enabled=true \
+  --set hostMeter.indexWriter.platform.enabled=true \
   --show-only templates/host-meter.yaml --show-only templates/index-writer.yaml >"$WORK/rendered.yaml"
 python3 - "$WORK/rendered.yaml" >"$WORK/rbac.yaml" <<'PY'
 import sys,re
@@ -241,8 +242,56 @@ sandbox() { # run blueprint image [command...]
 }
 APPROVED=sha256:$(printf 'a%.0s' $(seq 64)); OTHER=sha256:$(printf 'b%.0s' $(seq 64))
 record() { k -n krateo-blueprint-records create configmap "blueprint-record-$1" --from-literal=approved.digest=$APPROVED --from-literal=chart.digest=$APPROVED ${2:+--from-literal=approved.metering=$2} ${3:+--from-literal=chart.metering=$3} >/dev/null; }
-sandbox r1 bpx "$IMG_X"; sandbox r2 bpy "$IMG_Y" "$SLEEP"; sandbox r3 openstack "$IMG_OS"; sandbox r4 platform "$IMG_PLAT" "$SLEEP"
-record bpx; record bpy; record openstack adapter; record platform
+# The platform entry: no record, no sandbox. The writer's platform source reads krateo-system/installer
+# (a fake CompositionDefinition with a fake status.chartImages) and writes blueprint-images-platform.
+# The released guard below (0.2.91) has no rule for that entry (it still requires an approved record
+# for every key), so this one pass runs BEFORE the guard is installed, with nothing else to index yet:
+# the platform entry is then in place when the guard arrives, and the writer started in step 4 (same
+# platform source on) finds it complete and writes nothing to it.
+k create namespace krateo-platform-probe >/dev/null
+pod krateo-platform-probe platprobe "$IMG_PLAT" 0 10m 8Mi "$SLEEP"
+k -n krateo-platform-probe wait --for=condition=Ready pod/platprobe --timeout=120s >/dev/null 2>&1 || fail "platform probe pod not Ready"
+digest_of() { k -n "$1" get pod "$2" -o jsonpath='{.status.containerStatuses[0].imageID}' | sed 's/.*@//'; }
+D_PLAT=$(digest_of krateo-platform-probe platprobe)
+PLAT_CHART=sha256:$(printf 'e%.0s' $(seq 64))
+cat <<YAML | k apply -f - >/dev/null
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: compositiondefinitions.core.krateo.io}
+spec:
+  group: core.krateo.io
+  scope: Namespaced
+  names: {kind: CompositionDefinition, listKind: CompositionDefinitionList, plural: compositiondefinitions, singular: compositiondefinition}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
+YAML
+k wait --for=condition=Established crd/compositiondefinitions.core.krateo.io --timeout=60s >/dev/null
+cat <<YAML | k apply -f - >/dev/null
+apiVersion: core.krateo.io/v1alpha1
+kind: CompositionDefinition
+metadata: {name: installer, namespace: krateo-system}
+status:
+  chartImages:
+    chartDigest: $PLAT_CHART
+    renderedWith: defaults+render-values
+    images:
+      - {ref: "registry.k8s.io/e2e-test-images/busybox@$D_PLAT", digest: "$D_PLAT"}
+      - {ref: "example.invalid/tagonly:1"}
+YAML
+KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --writer-interval 3s --metrics-addr 127.0.0.1:18083 --platform-source >"$WORK/writer-platform.log" 2>&1 &
+PWPID=$!; PIDS+=("$PWPID")
+for i in $(seq 40); do k -n krateo-blueprint-records get cm blueprint-images-platform >/dev/null 2>&1 && break; sleep 2; done
+kill "$PWPID" >/dev/null 2>&1; wait "$PWPID" 2>/dev/null
+KEYP="sha256-$(printf 'e%.0s' $(seq 64))"
+pidx() { k -n krateo-blueprint-records get cm blueprint-images-platform -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("data",{}).get(sys.argv[1],""))' "$1"; }
+[ "$(pidx "$KEYP")" = "$D_PLAT" ] && pass "platform entry: keyed by the installer chart digest, holds only the digest-bearing image, no record needed" || fail "platform entry: '$(pidx "$KEYP")' (want $D_PLAT)"
+[ "$(pidx metering)" = host ] && pass "platform entry metering is host" || fail "platform metering '$(pidx metering)'"
+k -n krateo-blueprint-records get cm blueprint-record-platform >/dev/null 2>&1 && fail "a platform record exists" || pass "no platform record was created or needed"
+sandbox r1 bpx "$IMG_X"; sandbox r2 bpy "$IMG_Y" "$SLEEP"; sandbox r3 openstack "$IMG_OS"
+record bpx; record bpy; record openstack adapter
 # bpx: a pending submission says adapter (chart.metering) but only approved.metering counts
 k -n krateo-blueprint-records patch configmap blueprint-record-bpx --type merge -p '{"data":{"chart.metering":"adapter"}}' >/dev/null
 # the platform's blueprint rollout record: bpx for everyone, bpy only for alice; openstack for everyone (adapter-metered)
@@ -267,7 +316,7 @@ spec:
       schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
 YAML
 k wait --for=condition=Established crd/compositiondefinitions.core.krateo.io --timeout=60s >/dev/null
-for r in r1 r2 r3 r4 r5; do k -n bp-sbx-$r wait --for=condition=Ready pod/probe --timeout=120s >/dev/null 2>&1 || fail "sandbox $r not Ready"; done
+for r in r1 r2 r3 r5; do k -n bp-sbx-$r wait --for=condition=Ready pod/probe --timeout=120s >/dev/null 2>&1 || fail "sandbox $r not Ready"; done
 digest_of() { k -n "$1" get pod "$2" -o jsonpath='{.status.containerStatuses[0].imageID}' | sed 's/.*@//'; }
 D_U=$(digest_of bp-sbx-r5 probe); D_X=$(digest_of bp-sbx-r1 probe); D_Y=$(digest_of bp-sbx-r2 probe)
 echo "  imageID digests: X=${D_X:0:19} Y=${D_Y:0:19} unattributed=${D_U:0:19}"
@@ -330,7 +379,8 @@ done
 case "$out" in *"only the blueprint image index writer"*) pass "the guard is serving refusals";; *) fail "guard never became active: $out";; esac
 
 step "4. the index writer builds the index (as its ServiceAccount, through the guard)"
-KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --writer-interval 5s --metrics-addr 127.0.0.1:18082 >"$WORK/writer.log" 2>&1 &
+PLAT_RV=$(k -n krateo-blueprint-records get cm blueprint-images-platform -o jsonpath='{.metadata.resourceVersion}')
+KUBECONFIG="$WORK/as-writer.kubeconfig" "$WORK/host-meter" index-writer --writer-interval 5s --metrics-addr 127.0.0.1:18082 --platform-source >"$WORK/writer.log" 2>&1 &
 WPID=$!; PIDS+=("$WPID")
 for i in $(seq 40); do
   [ "$(k -n krateo-blueprint-records get cm -l krateo.io/blueprint-images=true -o name 2>/dev/null | wc -l)" -ge 4 ] && break; sleep 3
@@ -343,6 +393,7 @@ echo "$(idx bpy "$KEYX")" | grep -q "$D_Y" && pass "bpy entry holds the digest (
 [ "$(idx bpy "$KEYX" | tr , '\n' | grep -c "$D_Y")" = 1 ] && pass "union, deduplicated" || fail "bpy digest duplicated"
 idx bpy "$KEYX" | grep -q "$D_RV" && pass "renderedWith defaults+render-values is attributed" || fail "defaults+render-values chartImages not indexed for bpy"
 idx bpy "$KEYX" | grep -q "$D_UNK" && fail "an unknown renderedWith was indexed for bpy" || pass "an unknown renderedWith is skipped"
+[ "$(k -n krateo-blueprint-records get cm blueprint-images-platform -o jsonpath='{.metadata.resourceVersion}')" = "$PLAT_RV" ] && pass "the step-4 writer left the complete platform entry untouched" || fail "the platform entry changed after the first pass"
 [ "$(idx openstack metering)" = adapter ] && [ "$(idx bpx metering)" = host ] && pass "metering modes come from approved.metering: openstack=adapter, bpx=host (its pending chart.metering=adapter ignored)" || fail "metering modes"
 k -n krateo-blueprint-records get cm blueprint-images-ghost >/dev/null 2>&1 && fail "an entry exists for a blueprint with no record" || pass "no record, no entry (ghost sandbox ignored)"
 k -n krateo-blueprint-records get cm blueprint-images-bpx -o jsonpath='{.metadata.labels}' | grep -q 'krateo.io/blueprint-images' && pass "index labels set" || fail "index labels"

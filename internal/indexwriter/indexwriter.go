@@ -1,6 +1,7 @@
 // Package indexwriter builds the parent-side blueprint image index (package blueprintindex).
 //
-// An entry is admitted only for a blueprint record's approved.digest, from two sources:
+// An entry is admitted only for a blueprint record's approved.digest, from two sources (and a
+// third, platform.go, for the one reserved platform entry, which never has a record):
 //
 //  1. the CompositionDefinition's status.chartImages for exactly that chart digest (the images
 //     the chart renders with its defaults), behind the ChartImagesSource interface;
@@ -83,6 +84,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 type Writer struct {
 	Client client.Client
 	Charts ChartImagesSource
+	// Platform, when set, feeds the entry named PlatformBlueprint from one CompositionDefinition
+	// and switches that name off for the record and sandbox sources: it never needs a record.
+	Platform PlatformSource
+	// PlatformBlueprint names the platform entry (the meter's hostMeter.platformBlueprint).
+	PlatformBlueprint string
 	// Namespace holds the records and the index (default blueprintindex.Namespace).
 	Namespace string
 	// RolloutNamespace and RolloutName locate the blueprint rollout ConfigMap, whose
@@ -90,6 +96,7 @@ type Writer struct {
 	RolloutNamespace, RolloutName string
 	Log                           logr.Logger
 	Metrics                       *Metrics
+	lastSkip                      string
 }
 
 type record struct {
@@ -130,6 +137,12 @@ func (w *Writer) Reconcile(ctx context.Context) error {
 	}
 
 	var errs []error
+	// The platform name belongs to the platform source alone: a record, a CD labelled with it or
+	// a sandbox run naming it is refused, so nothing else can write the free bucket.
+	reserved := ""
+	if w.Platform != nil {
+		reserved = w.PlatformBlueprint
+	}
 	if w.Charts != nil {
 		charts, err := w.Charts.ChartImages(ctx)
 		if err != nil {
@@ -139,6 +152,8 @@ func (w *Writer) Reconcile(ctx context.Context) error {
 			for _, ci := range cis {
 				rec, ok := records[bp]
 				switch {
+				case reserved != "" && bp == reserved:
+					w.Metrics.refused.WithLabelValues("platform_name_reserved").Inc()
 				case !ok || rec.approved == "":
 					w.Metrics.refused.WithLabelValues("no_approved_record").Inc()
 				case ci.ChartDigest != rec.approved:
@@ -161,7 +176,7 @@ func (w *Writer) Reconcile(ctx context.Context) error {
 			}
 		}
 	}
-	if err := w.observeSandboxes(ctx, records, get); err != nil {
+	if err := w.observeSandboxes(ctx, records, reserved, get); err != nil {
 		errs = append(errs, fmt.Errorf("sandboxes: %w", err))
 	}
 
@@ -171,8 +186,17 @@ func (w *Writer) Reconcile(ctx context.Context) error {
 	}
 	sort.Strings(names)
 	for _, bp := range names {
-		if err := w.apply(ctx, bp, records[bp], adm[bp]); err != nil {
+		rec := records[bp]
+		if rec.approved == "" {
+			continue
+		}
+		if err := w.apply(ctx, bp, rec.approved, rec.metering, adm[bp], false); err != nil {
 			errs = append(errs, fmt.Errorf("blueprint %s: %w", bp, err))
+		}
+	}
+	if w.Platform != nil && w.PlatformBlueprint != "" {
+		if err := w.reconcilePlatform(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("platform %s: %w", w.PlatformBlueprint, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -196,7 +220,7 @@ func (w *Writer) records(ctx context.Context) (map[string]record, error) {
 	return out, nil
 }
 
-func (w *Writer) observeSandboxes(ctx context.Context, records map[string]record, get func(string) *admission) error {
+func (w *Writer) observeSandboxes(ctx context.Context, records map[string]record, reserved string, get func(string) *admission) error {
 	var nss corev1.NamespaceList
 	if err := w.Client.List(ctx, &nss, client.HasLabels{SandboxRunLabel}); err != nil {
 		return err
@@ -208,6 +232,9 @@ func (w *Writer) observeSandboxes(ctx context.Context, records map[string]record
 		bp := ns.Annotations[SandboxBlueprintAnnot]
 		rec, ok := records[bp]
 		switch {
+		case reserved != "" && bp == reserved:
+			w.Metrics.refused.WithLabelValues("platform_name_reserved").Inc()
+			continue
 		case bp == "" || !ok || rec.approved == "":
 			w.Metrics.refused.WithLabelValues("sandbox_no_approved_record").Inc()
 			continue
@@ -235,10 +262,9 @@ func (w *Writer) observeSandboxes(ctx context.Context, records map[string]record
 // apply appends the admission to the blueprint's ConfigMap (create or update). It reads, merges
 // and writes with the resourceVersion it read, so a concurrent writer is a conflict, not a lost
 // update; it verifies the append-only invariant before writing.
-func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission) error {
-	if rec.approved == "" {
-		return nil
-	}
+// onlyNew admits only digests the entry does not hold under any key yet (the meter unions every
+// key), so a new chart digest does not copy the whole set again and the entry stays small.
+func (w *Writer) apply(ctx context.Context, bp, chartDigest, mode string, a *admission, onlyNew bool) error {
 	name := blueprintindex.CMPrefix + bp
 	cm := &corev1.ConfigMap{}
 	exists := true
@@ -259,17 +285,30 @@ func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission)
 	for cd, set := range cur.Charts {
 		next.Merge(cd, keys(set))
 	}
+	if onlyNew {
+		held := map[string]struct{}{}
+		for _, set := range cur.Charts {
+			for d := range set {
+				held[d] = struct{}{}
+			}
+		}
+		for d := range a.chart {
+			if _, ok := held[d]; ok {
+				delete(a.chart, d)
+			}
+		}
+	}
+	_, keyExists := cur.Charts[chartDigest]
 	added := map[string]int{}
-	added["chart"] = next.Merge(rec.approved, keys(a.chart))
-	added["sandbox"] = next.Merge(rec.approved, keys(a.sandbox))
-	mode := rec.metering
+	added["chart"] = next.Merge(chartDigest, keys(a.chart))
+	added["sandbox"] = next.Merge(chartDigest, keys(a.sandbox))
 	modeChanged := next.Mode != mode
 	next.Mode = mode
 
 	if !next.Contains(cur) {
 		return errors.New("append-only invariant violated; refusing to write")
 	}
-	if added["chart"]+added["sandbox"] == 0 && !modeChanged && exists {
+	if added["chart"]+added["sandbox"] == 0 && !modeChanged && exists && keyExists {
 		return nil
 	}
 	if next.Size() > MaxEntryBytes {
@@ -288,7 +327,7 @@ func (w *Writer) apply(ctx context.Context, bp string, rec record, a *admission)
 	for src, n := range added {
 		w.Metrics.admitted.WithLabelValues(src).Add(float64(n))
 	}
-	w.Log.Info("index appended", "blueprint", bp, "chartDigest", rec.approved, "fromChart", added["chart"], "fromSandbox", added["sandbox"], "mode", mode)
+	w.Log.Info("index appended", "blueprint", bp, "chartDigest", chartDigest, "fromChart", added["chart"], "fromSandbox", added["sandbox"], "mode", mode)
 	return nil
 }
 
@@ -320,4 +359,15 @@ func (w *Writer) addTested(ctx context.Context, records map[string]record) error
 		records[name] = rec
 	}
 	return nil
+}
+
+// reconcilePlatform appends the platform CompositionDefinition's digest-bearing images to the
+// platform entry under the definition's chart digest, with metering host. It needs no record.
+func (w *Writer) reconcilePlatform(ctx context.Context) error {
+	pa, err := w.platform(ctx)
+	if err != nil || pa == nil {
+		return err
+	}
+	return w.apply(ctx, w.PlatformBlueprint, pa.chartDigest, blueprintindex.ModeHost,
+		&admission{chart: pa.images, sandbox: map[string]struct{}{}}, true)
 }

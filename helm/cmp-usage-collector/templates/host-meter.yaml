@@ -180,6 +180,19 @@ spec:
               value: {{ join "," $hm.metrics | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_BLUEPRINT
               value: {{ $hm.platformBlueprint | quote }}
+            {{- with $hm.platformFootprint }}
+            {{- if .enabled }}
+            {{- if or (le (float64 .cpuCores) 0.0) (le (float64 .memoryGiB) 0.0) (le (float64 .factor) 0.0) }}{{ fail "hostMeter.platformFootprint needs cpuCores, memoryGiB and factor above 0 when enabled" }}{{ end }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_ENABLED
+              value: "true"
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES
+              value: {{ .cpuCores | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_MEMORY_GIB
+              value: {{ .memoryGiB | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_FACTOR
+              value: {{ .factor | quote }}
+            {{- end }}
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_DRY_RUN
               value: {{ $hm.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE

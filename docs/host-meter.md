@@ -147,7 +147,7 @@ data:
   key because tenants keep running them.
 - **Append-only.** A key is never removed and its digests are never removed; the writer verifies
   this before every write. An entry is refused above 900 KiB.
-- An entry exists only for a blueprint that has a record
+- An entry exists only for a blueprint that has a record (except the platform entry, see below)
   `krateo-blueprint-records/blueprint-record-<name>`, and only under that record's
   `approved.digest`.
 - `metering` is the record's `approved.metering` (`adapter` | `host`; absent is `host`), copied
@@ -185,6 +185,54 @@ Sources, both admitted only for the record's `approved.digest`:
    result is written) it is admitted. A sandbox namespace carries no chart digest of its own, so a run of
    a newer, unapproved chart while an older one is approved would be indexed under the approved digest:
    the namespace should carry the chart digest it ran (open point).
+
+## The platform entry
+
+The entry named by `hostMeter.platformBlueprint` (default `platform`) is what makes a tenant
+container `_platform`. It has no blueprint record and no sandbox run, so the record-anchored sources
+cannot produce it. `hostMeter.indexWriter.platform.enabled` adds a source for it:
+
+- The writer gets the one CompositionDefinition `hostMeter.indexWriter.platform.compositionDefinition`
+  (default `krateo-system/installer`), uncached, and reads `status.chartImages`:
+  `{chartDigest, renderedWith, images: [{ref, digest?}]}`. `chartDigest` is the nested field; nothing
+  else of the status is read.
+- `renderedWith` must be exactly `defaults+render-values` (the chart rendered with the render-only
+  values file shipped inside the chart package, so the chart digest covers the image list). Anything
+  else, including `defaults`, is skipped without a write or an error: a log line (once per change) and
+  `index_writer_refused_total{reason="platform_rendered_with"}`. An invalid `chartDigest` is skipped
+  the same way (`platform_chart_digest`).
+- Only images that carry a digest (the `digest` field, or a `ref` of the form `name@sha256:<hex>`) are
+  taken; a bare tag is not (`tag_only_image`), as in the CompositionDefinition source above.
+- The digests go under the key `sha256-<hex of chartDigest>` of `blueprint-images-<platformBlueprint>`,
+  with `metering: host`. Every index rule holds: read-merge-write with the resourceVersion, append-only,
+  sorted comma-separated digests, the 900 KiB limit. Only digests the entry does not already hold under
+  any key are added (the meter unions every key), so a new chart digest does not copy the whole set;
+  the key itself is still written, possibly with an empty value.
+- While the source is on, the platform name belongs to it alone: a blueprint record, a sandbox run or a
+  CompositionDefinition labelled with that name never write the entry
+  (`index_writer_refused_total{reason="platform_name_reserved"}`), and the writer never requires a record.
+  With the source off nothing changes.
+- RBAC: the chart renders a Role in the CompositionDefinition's namespace with `get` on that one name.
+
+The index guard (the admission policy that pins writes to the writer) is shipped separately and
+must admit a platform key that is not a record's `approved.digest`.
+
+### Platform footprint
+
+A digest in the platform entry is metered `_platform`, billed at the price list's value for it (0 by
+default). A digest proves bytes, not purpose: a tenant that runs a general-purpose image the platform
+also runs gets that compute under `_platform`. `hostMeter.platformFootprint` makes an abnormal amount
+of it visible. When a window closes, each tenant's `_platform` CPU and memory (the same
+max(requested, used) the records carry, summed over its namespaces) is divided by the expected
+`cpuCores` / `memoryGiB`:
+
+- gauge `host_meter_platform_footprint_ratio{tenant,resource}` (`cpu` | `memory`), reset every window;
+- above `factor`: counter `host_meter_platform_footprint_exceeded_total{resource}` and one log line per
+  tenant, resource and window whose message carries `cmp.platform_footprint.exceeded`;
+- an Alert (alert-provider, log alert) counts that line: `alert.threshold` lines per `alert.interval`.
+
+It reads what the records computed and writes nothing back: the posted records are identical with the
+check on or off (a unit test asserts it). Off by default; the expected size has no default.
 
 ## Showback authorization
 

@@ -542,6 +542,45 @@
         "dryRun": {
           "type": "boolean"
         },
+        "platformFootprint": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Flags a tenant whose _platform usage exceeds factor x the expected footprint. A signal only: it never changes billing.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "cpuCores": {
+              "type": "number",
+              "minimum": 0
+            },
+            "memoryGiB": {
+              "type": "number",
+              "minimum": 0
+            },
+            "factor": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "alert": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                },
+                "threshold": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        },
         "index": {
           "type": "object",
           "additionalProperties": false,
@@ -568,6 +607,30 @@
             },
             "compositionDefinitions": {
               "type": "boolean"
+            },
+            "platform": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The platform source: one CompositionDefinition feeds the hostMeter.platformBlueprint entry, no record needed.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "compositionDefinition": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
             },
             "resources": {
               "type": "object"
