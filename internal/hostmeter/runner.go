@@ -40,6 +40,9 @@ type Cluster interface {
 	Index(ctx context.Context) (*blueprintindex.Index, error)
 	// Grants reads the blueprint rollout record (which blueprints each tenant holds).
 	Grants(ctx context.Context) (*Grants, error)
+	// TenantClaims reads the tenant-scoped image claims (see blueprintindex.ClaimSet). They are
+	// consulted only for a digest the global index does not know.
+	TenantClaims(ctx context.Context) (*blueprintindex.ClaimSet, error)
 }
 
 // Sink is where records go (showback.Client).
@@ -89,6 +92,8 @@ type Runner struct {
 	next     time.Time // oldest window not yet written
 	lastOK   time.Time // the last successful sample
 	indexVer string
+	// claims is the tenant claim set read this tick, consulted by classify.
+	claims *blueprintindex.ClaimSet
 	// sbxRefused is the (namespace, reason) pairs already counted and logged.
 	sbxRefused map[string]struct{}
 	// platform is the last computed window's _platform usage per tenant (see footprint.go).
@@ -191,6 +196,11 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return r.fail("rollout", err)
 	}
+	claims, err := r.Cluster.TenantClaims(ctx)
+	if err != nil {
+		return r.fail("tenant claims", err)
+	}
+	r.claims = claims
 	stats, serr := r.Cluster.Summary(ctx)
 	if serr != nil {
 		// Not fatal: requests still bill, and a missed tick loses no CPU (the counter's next
@@ -199,6 +209,9 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		r.Log.Info("kubelet stats unavailable (in part) this tick; billing on requests where missing", "err", serr.Error())
 	}
 	r.indexVer = ix.Version
+	if claims != nil && claims.Version != "" {
+		r.indexVer += "+" + claims.Version
+	}
 
 	ws, _ := Window(now, r.Cfg.Interval)
 	acc := r.wins[ws]

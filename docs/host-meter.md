@@ -26,7 +26,9 @@ It can run alone: `collector.enabled=false` leaves the OpenStack collector out o
 | quantity | pod and container timestamps times pod-spec requests; the kubelet's cumulative CPU counter and memory working set (`/stats/summary`); bound PVC capacity | host-measured |
 
 Nothing read from inside the child (labels, annotations, names, namespaces) decides a blueprint.
-Only the digest is used: tags and the `image` field are tenant-writable and mutable.
+The one thing read from a child's compositions, a tenant claim (below), is a hint that can only
+attribute a digest the global index knows nothing about, and only after the host has proven it ran
+the digest in that tenant's namespace. Only the digest is used: tags and the `image` field are tenant-writable and mutable.
 
 ## Attribution, per container
 
@@ -233,6 +235,56 @@ max(requested, used) the records carry, summed over its namespaces) is divided b
 
 It reads what the records computed and writes nothing back: the posted records are identical with the
 check on or off (a unit test asserts it). Off by default; the expected size has no default.
+
+## Tenant image claims
+
+A tenant can run an image the approved chart does not ship (an overridden image digest). The
+global index cannot know it, so it would be `_unattributed` (`not_indexed`). The index writer can
+record it as a tenant-scoped claim instead (`hostMeter.indexWriter.tenantClaims.enabled`).
+
+Where the data comes from: each composition in the child reports `status.<imagesField>` (default
+`runningImages`, a sorted, deduplicated list of raw kubelet imageID strings). The writer reads it through a read-only child
+ServiceAccount (`get`, `list` on the composition resources and their status only). Its credential is
+a kubeconfig in the Secret named `tenantClaims.readerSecret` in each tenant's host namespace, key
+`config` (a vcluster `exportKubeConfig.additionalSecrets` export). The collector accepts it only
+with exactly one cluster, user and context, a bearer token, an inline CA, and a server that is a
+Service of that tenant's own namespace (`https://<svc>.<namespace>.svc`); exec and auth-provider
+plugins, client certificates, file references, impersonation and any other server are refused
+(`ErrReaderRefused`, with no kubeconfig content in the message). The certificate is verified against the server URL's host as exported, with no server-name override, so the vcluster certificate must carry that host as a SAN. It is read per pass, kept in
+memory, never logged, and the vcluster admin kubeconfig is never used for this path. The tenant administers its child, so everything
+read there is a claim, not a fact.
+
+A claim is stored (ConfigMap `blueprint-tenant-images-<tenant>`, key `<blueprint>`, sorted
+digests, append-only) only if all of these hold:
+
+1. The blueprint is derived from the parent's approved records: the composition's Kind (the chart
+   name from the record's `chart.url`, `_` read as `-`, each hyphen part title-cased: `web-app` is `WebApp`; the same rule the selfservice rollout uses) maps to an approved, host-metered
+   record. A Kind that maps to none, or to two records, is refused. No label, annotation or name
+   from the child is read.
+2. The tenant holds that blueprint's grant in the rollout record.
+3. The host kubelet ran the digest in the tenant's host namespace, in a pod carrying the syncer's
+   managed-by label. A digest the host never saw is never stored.
+4. The global index holds nothing for the digest. A claim for a digest of the platform entry, of
+   another blueprint, or of an adapter is dropped and counted
+   (`index_writer_refused_total{reason="tenant_claim_shadowed"}`).
+5. The field is not listed in the composition's `status.unrefreshedFields`, and exists at all: an
+   absent field is no information, and a stored claim is never removed.
+
+In the meter, `classify` consults the tenant's claims only when the global lookup returns nothing,
+and then applies the same grant and mode checks as for any blueprint. One digest claimed for two
+blueprints of one tenant is `shared` (`_unattributed`). The claim set's version is appended to the
+`index_version` tag.
+
+When it applies: the meter classifies every container on every tick (30 s by default) and keeps
+the last verdict in the pod's snapshot; a window is computed from those snapshots when it closes
+(window end plus grace). A claim that lands before a window closes therefore attributes the whole
+of that window's request-based quantity and its `blueprint.active`; CPU measured from the kubelet
+counter before the claim stays in the bucket it was measured in. A window that has been written is
+never re-attributed.
+
+Residual: a tenant that forges the Kind of another blueprint it holds moves its own containers
+onto that blueprint (compute is priced identically for every blueprint; only the
+`blueprint.active` fee differs). A tenant that suppresses its status stays `_unattributed`.
 
 ## Showback authorization
 

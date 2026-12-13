@@ -190,6 +190,20 @@ func (k *Kube) Grants(ctx context.Context) (*Grants, error) {
 	return ParseGrants(cm.Data), nil
 }
 
+// TenantClaims reads every tenant claim ConfigMap, uncached. An entry that does not decode fails
+// the read: attributing from a partial claim table could move a tenant's bill.
+func (k *Kube) TenantClaims(ctx context.Context) (*blueprintindex.ClaimSet, error) {
+	var l corev1.ConfigMapList
+	if err := k.Reader.List(ctx, &l, client.InNamespace(k.IndexNamespace), client.MatchingLabels{blueprintindex.LabelTenantIndex: "true"}); err != nil {
+		return nil, err
+	}
+	cs, bad := blueprintindex.BuildClaims(l.Items)
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("tenant claim entries do not decode (refusing to attribute from a partial table): %v", bad)
+	}
+	return cs, nil
+}
+
 // Index reads every blueprint image ConfigMap.
 func (k *Kube) Index(ctx context.Context) (*blueprintindex.Index, error) {
 	var l corev1.ConfigMapList

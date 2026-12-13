@@ -330,6 +330,20 @@ hostMeter:
       compositionDefinition:
         namespace: krateo-system
         name: installer
+    # Tenant-scoped image claims: images a tenant's own compositions report running (an overridden
+    # image digest, say), recorded per tenant in blueprint-tenant-images-<tenant>. The global index
+    # always wins, and a claim needs the host to have run the digest in the tenant's namespace and
+    # the tenant to hold the blueprint's grant. Read through a READ-ONLY child ServiceAccount whose
+    # token is the Secret named readerSecret in each tenant's host namespace (key config: a kubeconfig, token + inline CA only),
+    # seeded by the platform; never the vcluster admin kubeconfig. Off by default.
+    tenantClaims:
+      enabled: false
+      interval: 1m
+      readerSecret: composition-images-reader
+      compositionGroup: composition.krateo.io
+      # Composition status field listing the running images (a sorted, deduplicated list of kubelet imageID strings).
+      imagesField: runningImages
+      childTimeout: 15s
     resources:
       requests:
         cpu: 10m

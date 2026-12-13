@@ -608,6 +608,36 @@
             "compositionDefinitions": {
               "type": "boolean"
             },
+            "tenantClaims": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Tenant-scoped image claims read through a read-only child ServiceAccount.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                },
+                "readerSecret": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "compositionGroup": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "imagesField": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "childTimeout": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(ms|s|m|h)$"
+                }
+              }
+            },
             "platform": {
               "type": "object",
               "additionalProperties": false,

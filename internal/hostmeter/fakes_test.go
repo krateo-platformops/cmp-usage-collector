@@ -31,6 +31,11 @@ type fakeCluster struct {
 	index    *blueprintIndex
 	runs     map[string]SandboxRun
 	records  map[string]blueprintindex.Record
+	claims   *blueprintindex.ClaimSet
+}
+
+func (f *fakeCluster) TenantClaims(context.Context) (*blueprintindex.ClaimSet, error) {
+	return f.claims, nil
 }
 
 func (f *fakeCluster) TenantNamespaces(context.Context) (map[string]string, error) {

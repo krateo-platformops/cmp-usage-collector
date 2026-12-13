@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/childimages"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/hostmeter"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/indexwriter"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
@@ -76,6 +77,12 @@ func main() {
 	platformEnabled := fs.Bool("platform-source", env.Bool(e("INDEX_WRITER_PLATFORM_ENABLED"), false), "Feed the platform entry from one CompositionDefinition's status.chartImages (no record needed).")
 	platformCDNS := fs.String("platform-cd-namespace", env.String(e("INDEX_WRITER_PLATFORM_CD_NAMESPACE"), "krateo-system"), "Namespace of the platform CompositionDefinition.")
 	platformCDName := fs.String("platform-cd-name", env.String(e("INDEX_WRITER_PLATFORM_CD_NAME"), "installer"), "Name of the platform CompositionDefinition.")
+	claimsEnabled := fs.Bool("tenant-claims", env.Bool(e("INDEX_WRITER_TENANT_CLAIMS_ENABLED"), false), "Record tenant-scoped image claims from each child's compositions (read-only child reader).")
+	claimsEvery := fs.Duration("tenant-claims-interval", env.Duration(e("INDEX_WRITER_TENANT_CLAIMS_INTERVAL"), time.Minute), "How often the children's compositions are read for image claims.")
+	claimsSecret := fs.String("child-reader-secret", env.String(e("INDEX_WRITER_CHILD_READER_SECRET"), childimages.DefaultSecretName), "Name of the read-only child reader Secret (key config: a read-only kubeconfig) in each tenant's host namespace.")
+	claimsGroup := fs.String("composition-group", env.String(e("INDEX_WRITER_COMPOSITION_GROUP"), childimages.DefaultGroup), "API group of the composition resources in the child.")
+	claimsField := fs.String("composition-images-field", env.String(e("INDEX_WRITER_COMPOSITION_IMAGES_FIELD"), childimages.DefaultField), "Composition status field that lists the running images.")
+	claimsTimeout := fs.Duration("child-timeout", env.Duration(e("INDEX_WRITER_CHILD_TIMEOUT"), 15*time.Second), "Timeout of each request to a child.")
 	// meter: platform footprint check (an alert signal; it never changes what is billed)
 	fpEnabled := fs.Bool("platform-footprint-enabled", env.Bool(e("HOST_METER_PLATFORM_FOOTPRINT_ENABLED"), false), "Flag a tenant whose _platform usage exceeds factor x the expected footprint.")
 	fpCPU := fs.Float64("platform-footprint-cpu-cores", env.Float64(e("HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES"), 0), "Expected _platform CPU of one tenant, in cores.")
@@ -163,7 +170,27 @@ func main() {
 		if *cdSource {
 			w.Charts = &indexwriter.CompositionDefinitions{Reader: kc}
 		}
-		log.Info("starting", "mode", mode, "version", build, "namespace", *indexNS, "interval", writerEvery.String())
+		if *claimsEnabled {
+			tw := &indexwriter.TenantClaimsWriter{Client: kc, Namespace: *indexNS, PlatformBlueprint: *platformBP,
+				RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
+				Images: &childimages.Reader{Parent: kc, SecretName: *claimsSecret, Group: *claimsGroup, Field: *claimsField, Timeout: *claimsTimeout},
+				Log:    log.WithName("tenant-claims"), Metrics: w.Metrics}
+			go func() {
+				ct := time.NewTicker(*claimsEvery)
+				defer ct.Stop()
+				for {
+					if err := tw.Reconcile(ctx); err != nil {
+						log.Error(err, "tenant claims reconcile failed")
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-ct.C:
+					}
+				}
+			}()
+		}
+		log.Info("starting", "mode", mode, "version", build, "namespace", *indexNS, "interval", writerEvery.String(), "tenantClaims", *claimsEnabled)
 		t := time.NewTicker(*writerEvery)
 		defer t.Stop()
 		for {
