@@ -13,6 +13,8 @@ type Metrics struct {
 	skippedC   *prometheus.CounterVec
 	fallbackC  *prometheus.CounterVec
 	sbxRefused *prometheus.CounterVec
+	fpRatio    *prometheus.GaugeVec
+	fpExceeded *prometheus.CounterVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -26,9 +28,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		skippedC:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_skipped_containers_total", Help: "Container observations not metered here (adapter-metered blueprints)."}, []string{"reason"}),
 		fallbackC:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_unattributed_containers_total", Help: "Container observations billed as _unattributed."}, []string{"reason"}),
 		sbxRefused: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_sandbox_refused_total", Help: "Sandbox run namespaces whose chart digest is not the blueprint's approved digest (billed as _unattributed), once per namespace and reason."}, []string{"reason"}),
+		fpRatio:    prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "host_meter_platform_footprint_ratio", Help: "Per tenant, the last closed window's _platform usage divided by the expected footprint (1 = as expected). Only set when the footprint check is enabled; never read by billing."}, []string{"tenant", "resource"}),
+		fpExceeded: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_platform_footprint_exceeded_total", Help: "Tenant windows whose _platform usage exceeded factor x the expected footprint."}, []string{"resource"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC, m.sbxRefused)
+		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC, m.sbxRefused, m.fpRatio, m.fpExceeded)
 	}
 	return m
 }

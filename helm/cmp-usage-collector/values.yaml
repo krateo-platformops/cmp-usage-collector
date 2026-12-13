@@ -284,6 +284,23 @@ hostMeter:
   rollout:
     namespace: krateo-system
     name: blueprint-rollout
+  # A signal, never a billing input: a tenant whose _platform CPU or memory in a window exceeds
+  # factor x the expected footprint is flagged (gauge host_meter_platform_footprint_ratio, a log
+  # line, and the Alert below). A tenant that runs general-purpose images the platform also runs
+  # gets them metered as _platform; this makes an abnormal amount of that visible.
+  platformFootprint:
+    enabled: false
+    # The expected _platform usage of one tenant. Required (> 0) when enabled: there is no sane
+    # default, size it from a healthy tenant.
+    cpuCores: 0
+    memoryGiB: 0
+    factor: 1.5
+    # The Alert (alert-provider) on the log marker, in alert.namespace for alert.serviceName.
+    alert:
+      enabled: true
+      interval: 1h
+      # Flagged windows (one log line per tenant, resource and window) within the interval.
+      threshold: 3
   resources:
     requests:
       cpu: 20m
@@ -303,6 +320,16 @@ hostMeter:
     interval: 15s
     # Read status.chartImages of the CompositionDefinitions.
     compositionDefinitions: true
+    # The platform source: the one CompositionDefinition whose status.chartImages feeds the
+    # hostMeter.platformBlueprint entry (the images metered as _platform). It needs no blueprint
+    # record, and while it is on the record and sandbox sources never write that entry. The
+    # definition must report renderedWith "defaults+render-values"; only images that carry a
+    # digest are indexed. Off by default.
+    platform:
+      enabled: false
+      compositionDefinition:
+        namespace: krateo-system
+        name: installer
     resources:
       requests:
         cpu: 10m

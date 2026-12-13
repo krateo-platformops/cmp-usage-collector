@@ -2,6 +2,23 @@
 
 ## 0.4.1 (unreleased)
 
+- Index writer: a platform source (`hostMeter.indexWriter.platform.enabled`, default `false`). It
+  reads one CompositionDefinition (default `krateo-system/installer`), uncached, and writes its
+  digest-bearing `status.chartImages` into `blueprint-images-<hostMeter.platformBlueprint>` under
+  the key `sha256-<chartDigest>` with `metering: host`, with no blueprint record. It requires
+  `renderedWith` to be exactly `defaults+render-values`; any other value is skipped with a log line
+  and `index_writer_refused_total{reason="platform_rendered_with"}`. While it is on, the record
+  and sandbox sources (and a CompositionDefinition labelled with the name) never write that entry
+  (`reason="platform_name_reserved"`). Only digests the entry does not hold yet are added, so a
+  new chart digest does not copy the whole set. Needs a Role granting `get` on that one
+  CompositionDefinition by name (rendered by the chart).
+- Host meter: a `_platform` footprint check (`hostMeter.platformFootprint`, default off): a tenant
+  whose `_platform` CPU or memory in a window exceeds `factor` x the expected `cpuCores` /
+  `memoryGiB` is made visible: gauge `host_meter_platform_footprint_ratio{tenant,resource}`,
+  counter `host_meter_platform_footprint_exceeded_total{resource}`, a log line carrying
+  `cmp.platform_footprint.exceeded`, and an Alert counting that line. A signal only: the posted
+  records are unchanged.
+
 - Chart: `collector.enabled` (default `true`, so existing installs render the same). `false` leaves
   out everything that belongs only to the OpenStack collector (Deployment, Service,
   ServiceAccount, RBAC and reader-store namespace, integrity and health Alerts, child-kubeconfig

@@ -73,6 +73,14 @@ func main() {
 	// index-writer
 	writerEvery := fs.Duration("writer-interval", env.Duration(e("INDEX_WRITER_INTERVAL"), 15*time.Second), "How often sandbox namespaces and the records are read (sandbox namespaces are short-lived).")
 	cdSource := fs.Bool("composition-definitions", env.Bool(e("INDEX_WRITER_COMPOSITION_DEFINITIONS"), true), "Read status.chartImages of the CompositionDefinitions.")
+	platformEnabled := fs.Bool("platform-source", env.Bool(e("INDEX_WRITER_PLATFORM_ENABLED"), false), "Feed the platform entry from one CompositionDefinition's status.chartImages (no record needed).")
+	platformCDNS := fs.String("platform-cd-namespace", env.String(e("INDEX_WRITER_PLATFORM_CD_NAMESPACE"), "krateo-system"), "Namespace of the platform CompositionDefinition.")
+	platformCDName := fs.String("platform-cd-name", env.String(e("INDEX_WRITER_PLATFORM_CD_NAME"), "installer"), "Name of the platform CompositionDefinition.")
+	// meter: platform footprint check (an alert signal; it never changes what is billed)
+	fpEnabled := fs.Bool("platform-footprint-enabled", env.Bool(e("HOST_METER_PLATFORM_FOOTPRINT_ENABLED"), false), "Flag a tenant whose _platform usage exceeds factor x the expected footprint.")
+	fpCPU := fs.Float64("platform-footprint-cpu-cores", env.Float64(e("HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES"), 0), "Expected _platform CPU of one tenant, in cores.")
+	fpMem := fs.Float64("platform-footprint-memory-gib", env.Float64(e("HOST_METER_PLATFORM_FOOTPRINT_MEMORY_GIB"), 0), "Expected _platform memory of one tenant, in GiB.")
+	fpFactor := fs.Float64("platform-footprint-factor", env.Float64(e("HOST_METER_PLATFORM_FOOTPRINT_FACTOR"), 1.5), "Multiple of the expected footprint above which a tenant is flagged.")
 	_ = fs.Parse(os.Args[2:])
 
 	level := slog.LevelInfo
@@ -115,6 +123,9 @@ func main() {
 		if *interval < time.Minute || *interval%time.Second != 0 || *tick <= 0 || *grace < 0 {
 			fail(fmt.Errorf("interval %s tick %s", *interval, *tick), "interval must be whole seconds, at least 1m; tick positive")
 		}
+		if *fpEnabled && (*fpCPU <= 0 || *fpMem <= 0 || *fpFactor <= 0) {
+			fail(fmt.Errorf("cpu %v memory %v factor %v", *fpCPU, *fpMem, *fpFactor), "platform footprint needs positive cpuCores, memoryGiB and factor")
+		}
 		set := map[string]bool{}
 		for _, m := range strings.Split(*metricSet, ",") {
 			m = strings.TrimSpace(m)
@@ -132,7 +143,8 @@ func main() {
 		}
 		r := &hostmeter.Runner{
 			Cfg: hostmeter.Config{Org: *org, Source: *source, Interval: *interval, Grace: *grace, MaxLate: *maxLate,
-				Metrics: set, PlatformBlueprint: *platformBP, DryRun: *dryRun},
+				Metrics: set, PlatformBlueprint: *platformBP, DryRun: *dryRun,
+				Footprint: hostmeter.Footprint{Enabled: *fpEnabled, CPUCores: *fpCPU, MemoryGiB: *fpMem, Factor: *fpFactor}},
 			Cluster: &hostmeter.Kube{Reader: kc, HTTP: kubeletHTTP, IndexNamespace: *indexNS, RolloutNamespace: *rolloutNS, RolloutName: *rolloutName},
 			Sink:    newShowbackClient(*showbackURL, *tokenFile, *httpTimeout),
 			Log:     log.WithName("host-meter"),
@@ -144,6 +156,10 @@ func main() {
 		w := &indexwriter.Writer{Client: kc, Namespace: *indexNS,
 			RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
 			Log: log.WithName("index-writer"), Metrics: indexwriter.NewMetrics(reg)}
+		if *platformEnabled {
+			w.Platform = &indexwriter.PlatformCD{Reader: kc, Namespace: *platformCDNS, Name: *platformCDName}
+			w.PlatformBlueprint = *platformBP
+		}
 		if *cdSource {
 			w.Charts = &indexwriter.CompositionDefinitions{Reader: kc}
 		}

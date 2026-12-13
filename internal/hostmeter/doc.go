@@ -70,8 +70,21 @@ type Config struct {
 	Metrics map[string]bool
 	// PlatformBlueprint is the index entry whose digests are the child's platform components.
 	PlatformBlueprint string
+	// Footprint is the _platform footprint check (a signal only, never a billing input).
+	Footprint Footprint
 	// DryRun computes and logs, and posts nothing.
 	DryRun bool
+}
+
+// Footprint configures the _platform footprint check: a tenant whose _platform CPU or memory in a
+// window exceeds Factor x the expected footprint is made visible (gauge, log marker). Nothing
+// about billing changes: the records are posted exactly as measured.
+type Footprint struct {
+	Enabled bool
+	// CPUCores and MemoryGiB are the expected _platform usage of one tenant.
+	CPUCores, MemoryGiB float64
+	// Factor is the multiple of the expected footprint above which a tenant is flagged.
+	Factor float64
 }
 
 // Window returns the usage window containing t, [start, start+interval), UTC, aligned to the

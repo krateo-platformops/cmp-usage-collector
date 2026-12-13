@@ -91,6 +91,8 @@ type Runner struct {
 	indexVer string
 	// sbxRefused is the (namespace, reason) pairs already counted and logged.
 	sbxRefused map[string]struct{}
+	// platform is the last computed window's _platform usage per tenant (see footprint.go).
+	platform map[string]platformUse
 }
 
 func (r *Runner) now() time.Time {
@@ -356,6 +358,7 @@ func (r *Runner) closeDue(ctx context.Context, now time.Time) {
 			r.Log.Error(err, "post failed; retried next tick", "windowStart", ws)
 			return
 		}
+		r.checkFootprint(ws)
 		r.Metrics.windows.Inc()
 		r.Metrics.records.Add(float64(len(recs)))
 		r.advance(ws)
@@ -434,6 +437,7 @@ func (r *Runner) records(ws, we time.Time) []showback.UsageRecord {
 	for k := range acc.cpuSeconds {
 		keys[k] = true
 	}
+	r.platform = map[string]platformUse{}
 	var out []showback.UsageRecord
 	emit := func(k bucketKey, resource, metric, unit string, qty float64, tags map[string]string) {
 		if !r.Cfg.Metrics[metric] {
@@ -461,6 +465,12 @@ func (r *Runner) records(ws, we time.Time) []showback.UsageRecord {
 			usedMem = acc.mem[k] / float64(acc.memTicks)
 		}
 		cpu, basis := max2(q.cpuReq, usedCPU)
+		if k.blueprint == BlueprintPlatform {
+			u := r.platform[k.tenant]
+			u.cpu += cpu
+			u.memGiB += max(q.memReqBytes/(1<<30), usedMem/(1<<30))
+			r.platform[k.tenant] = u
+		}
 		emit(k, res, MetricCPU, UnitCore, cpu, map[string]string{"basis": basis})
 		memReq := q.memReqBytes / (1 << 30)
 		mem, basis := max2(memReq, usedMem/(1<<30))
