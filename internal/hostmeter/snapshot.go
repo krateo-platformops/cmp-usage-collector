@@ -32,6 +32,7 @@ type verdict struct {
 	blueprint string
 	skip      bool   // metered elsewhere (adapter) or not by this meter
 	reason    string // why: counted
+	digest    string // the image digest, set only when the index holds nothing for it (reason not_indexed)
 }
 
 // classify decides the blueprint of one container. The only input read from the pod is the
@@ -66,7 +67,7 @@ func (r *Runner) classify(pod *corev1.Pod, tenant, imageID string, ix *blueprint
 	}
 	switch len(bps) {
 	case 0:
-		return verdict{blueprint: BlueprintUnattributed, reason: "not_indexed"}
+		return verdict{blueprint: BlueprintUnattributed, reason: "not_indexed", digest: digest}
 	case 1:
 		if bps[0] == r.Cfg.PlatformBlueprint {
 			return verdict{blueprint: BlueprintPlatform}

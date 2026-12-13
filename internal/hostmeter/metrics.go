@@ -15,6 +15,7 @@ type Metrics struct {
 	sbxRefused *prometheus.CounterVec
 	fpRatio    *prometheus.GaugeVec
 	fpExceeded *prometheus.CounterVec
+	unindexed  *prometheus.GaugeVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -30,9 +31,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		sbxRefused: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_sandbox_refused_total", Help: "Sandbox run namespaces whose chart digest is not the blueprint's approved digest (billed as _unattributed), once per namespace and reason."}, []string{"reason"}),
 		fpRatio:    prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "host_meter_platform_footprint_ratio", Help: "Per tenant, the last closed window's _platform usage divided by the expected footprint (1 = as expected). Only set when the footprint check is enabled; never read by billing."}, []string{"tenant", "resource"}),
 		fpExceeded: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "host_meter_platform_footprint_exceeded_total", Help: "Tenant windows whose _platform usage exceeded factor x the expected footprint."}, []string{"resource"}),
+		unindexed:  prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "host_meter_unattributed_digests", Help: "Per tenant, distinct container image digests seen in the last sample that no index entry holds (billed as _unattributed, reason not_indexed). A tenant running a platform version whose images the index does not know shows here instead of being silently mis-billed."}, []string{"tenant"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC, m.sbxRefused, m.fpRatio, m.fpExceeded)
+		reg.MustRegister(m.windows, m.records, m.postFail, m.sampleFail, m.gaps, m.skippedC, m.fallbackC, m.sbxRefused, m.fpRatio, m.fpExceeded, m.unindexed)
 	}
 	return m
 }
@@ -40,3 +42,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 func (m *Metrics) skipped(reason string)        { m.skippedC.WithLabelValues(reason).Inc() }
 func (m *Metrics) fallback(reason string)       { m.fallbackC.WithLabelValues(reason).Inc() }
 func (m *Metrics) sandboxRefused(reason string) { m.sbxRefused.WithLabelValues(reason).Inc() }
+
+// setUnindexed replaces the gauge with the last sample's distinct unindexed digests per tenant;
+// a tenant with none drops out of the series.
+func (m *Metrics) setUnindexed(byTenant map[string]map[string]struct{}) {
+	m.unindexed.Reset()
+	for t, set := range byTenant {
+		m.unindexed.WithLabelValues(t).Set(float64(len(set)))
+	}
+}

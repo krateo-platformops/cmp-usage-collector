@@ -25,6 +25,7 @@ internal/openstack/openstack.go: the measurements with the reader (per-project t
 internal/openstack/bootstrap.go: the reader bootstrap (admin, once), the password generator and the call-matrix probe
 internal/openstack/openstacktest/fake.go: the role-enforcing fake OpenStack (2025.1 default policies) used by the tests and the kind proof
 internal/integrity/integrity.go: host-side signals and the integrity checks
+helm/cmp-usage-collector/tests/platform-source_test.yaml: helm unittest of the platform source RBAC
 helm/cmp-usage-collector/templates/alert.yaml: the platform Alert on flagged checks
 internal/showback/showback.go: UsageRecord, RecordID, the client
 internal/collector/collector.go: the window loop, record stamping, gaps

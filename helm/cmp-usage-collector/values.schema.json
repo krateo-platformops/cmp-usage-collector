@@ -638,30 +638,6 @@
                 }
               }
             },
-            "platform": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "The platform source: one CompositionDefinition feeds the hostMeter.platformBlueprint entry, no record needed.",
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "compositionDefinition": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "namespace": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "name": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
-              }
-            },
             "resources": {
               "type": "object"
             },
@@ -673,6 +649,78 @@
                   "type": "string",
                   "minLength": 1
                 }
+              }
+            },
+            "platform": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The platform source: one object whose status field (default status.platformImages: {digests, pods, missingImageID}) feeds the hostMeter.platformBlueprint entry, no record needed. object.version, object.namespace and object.name are required when enabled.",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "object": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "group": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "resource": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "statusPath": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
+                }
+              },
+              "if": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "object": {
+                    "properties": {
+                      "version": {
+                        "minLength": 1
+                      },
+                      "namespace": {
+                        "minLength": 1
+                      },
+                      "name": {
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "namespace",
+                      "name"
+                    ]
+                  }
+                },
+                "required": [
+                  "object"
+                ]
               }
             }
           }

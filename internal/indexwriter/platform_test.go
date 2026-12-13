@@ -5,43 +5,62 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
 )
 
-func platformCD(name, chartDigest, renderedWith string, images ...map[string]any) *unstructured.Unstructured {
-	imgs := make([]any, 0, len(images))
-	for _, i := range images {
-		imgs = append(imgs, i)
-	}
+// The fixtures use a neutral group, kind and names: the source assumes nothing about the object.
+var widgetGVR = schema.GroupVersionResource{Group: "example.test", Version: "v9", Resource: "widgets"}
+
+const (
+	srcNS   = "ns-a"
+	srcName = "w-1"
+)
+
+func widget(status map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "core.krateo.io/v1alpha1", "kind": "CompositionDefinition",
-		"metadata": map[string]any{"name": name, "namespace": "krateo-system"},
-		"status": map[string]any{"chartImages": map[string]any{
-			"chartDigest": chartDigest, "renderedWith": renderedWith, "images": imgs,
-		}},
+		"apiVersion": "example.test/v9", "kind": "Widget",
+		"metadata": map[string]any{"name": srcName, "namespace": srcNS},
+		"status":   status,
 	}}
 }
 
-func img(ref, digest string) map[string]any {
-	m := map[string]any{"ref": ref}
-	if digest != "" {
-		m["digest"] = digest
-	}
-	return m
+func pimg(digests []any, pods, missing int64) map[string]any {
+	return map[string]any{"platformImages": map[string]any{"digests": digests, "pods": pods, "missingImageID": missing}}
 }
 
-// platformWriter has the platform source on, reading krateo-system/installer from the same
-// (uncached) client the writer uses.
-func platformWriter(objs ...client.Object) (*Writer, client.Client) {
+func dynClient(objs ...runtime.Object) *dynfake.FakeDynamicClient {
+	return dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{widgetGVR: "WidgetList"}, objs...)
+}
+
+func source(dc *dynfake.FakeDynamicClient) *PlatformObject {
+	return &PlatformObject{Client: dc, Group: "example.test", Version: "v9", Resource: "widgets", Namespace: srcNS, Name: srcName}
+}
+
+func platformWriter(dc *dynfake.FakeDynamicClient, objs ...client.Object) (*Writer, client.Client) {
 	w, c := newWriter(nil, objs...)
-	w.Platform = &PlatformCD{Reader: c, Namespace: "krateo-system", Name: "installer"}
+	w.Platform = source(dc)
 	w.PlatformBlueprint = "platform"
 	return w, c
+}
+
+func platformCM(t *testing.T, c client.Client) *corev1.ConfigMap {
+	t.Helper()
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: blueprintindex.Namespace, Name: "blueprint-images-platform"}, cm); err != nil {
+		t.Fatal(err)
+	}
+	return cm
 }
 
 func hasEntry(t *testing.T, c client.Client, bp string) bool {
@@ -53,118 +72,180 @@ func hasEntry(t *testing.T, c client.Client, bp string) bool {
 	return err == nil
 }
 
-func TestPlatformEntryWithoutARecord(t *testing.T) {
-	w, c := platformWriter(platformCD("installer", approved, "defaults+render-values",
-		img("reg/a@"+i1, i1), img("reg/b:1", i2), img("reg/tagonly:1", "")))
+func platformDigests(t *testing.T, c client.Client) map[string]struct{} {
+	t.Helper()
+	all := map[string]struct{}{}
+	for _, set := range entry(t, c, "platform").Charts {
+		for d := range set {
+			all[d] = struct{}{}
+		}
+	}
+	return all
+}
+
+func TestPlatformHappyPath(t *testing.T) {
+	w, c := platformWriter(dynClient(widget(pimg([]any{i2, i1}, 7, 0))))
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cm := &corev1.ConfigMap{}
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: blueprintindex.Namespace, Name: "blueprint-images-platform"}, cm); err != nil {
-		t.Fatal(err)
-	}
+	cm := platformCM(t, c)
 	if cm.Data["metering"] != "host" {
 		t.Fatalf("metering %q", cm.Data["metering"])
-	}
-	// The key is the CD's chart digest, the value sorted digests of the digest-bearing images only.
-	if got := cm.Data[blueprintindex.ChartKey(approved)]; got != i1+","+i2 {
-		t.Fatalf("value %q", got)
 	}
 	if cm.Labels[blueprintindex.LabelBlueprint] != "platform" || cm.Labels[blueprintindex.LabelIndex] != "true" {
 		t.Fatalf("labels %v", cm.Labels)
 	}
-}
-
-func TestPlatformRequiresRenderValues(t *testing.T) {
-	for _, rw := range []string{"defaults", "", "values", "defaults+other"} {
-		w, c := platformWriter(platformCD("installer", approved, rw, img("reg/a@"+i1, i1)))
-		if err := w.Reconcile(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if hasEntry(t, c, "platform") {
-			t.Fatalf("renderedWith %q was indexed", rw)
-		}
+	if got := platformDigests(t, c); len(got) != 2 {
+		t.Fatalf("digests %v", got)
 	}
-}
-
-func TestPlatformDigestFromRefOnly(t *testing.T) {
-	w, c := platformWriter(platformCD("installer", approved, "defaults+render-values", img("reg/a@"+i1, ""), img("reg/b:1", "")))
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("ok")); n != 1 {
+		t.Fatalf("ok reads %v", n)
+	}
+	// An unchanged pass writes nothing.
+	rv := cm.ResourceVersion
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := entry(t, c, "platform").Charts[approved]; len(got) != 1 {
-		t.Fatalf("%v", got)
+	if platformCM(t, c).ResourceVersion != rv {
+		t.Fatal("an unchanged pass wrote")
 	}
 }
 
-func TestPlatformTagOnlyDefaultsSkippedCleanly(t *testing.T) {
-	// What the installer reports today: defaults, one tag-only image. No write, no error.
-	w, c := platformWriter(platformCD("installer", approved, "defaults", img("reg/a:1", "")))
-	for i := 0; i < 2; i++ {
-		if err := w.Reconcile(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+func TestPlatformInvalidDigestsDropped(t *testing.T) {
+	bad := []any{
+		"sha256:xyz", "sha256:" + strings.ToUpper(strings.Repeat("a", 64)), "md5:abc", "",
+		"sha256:" + strings.Repeat("a", 63), "sha256:" + strings.Repeat("a", 65), int64(42), "x" + i3,
 	}
-	if hasEntry(t, c, "platform") {
-		t.Fatal("entry written")
+	w, c := platformWriter(dynClient(widget(pimg(append([]any{i1}, bad...), 1, 0))))
+	if err := w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := platformDigests(t, c)
+	if _, ok := got[i1]; !ok || len(got) != 1 {
+		t.Fatalf("digests %v", got)
+	}
+	if n := testutil.ToFloat64(w.Metrics.refused.WithLabelValues("platform_invalid_digest")); n != float64(len(bad)) {
+		t.Fatalf("dropped count %v want %d", n, len(bad))
 	}
 }
 
-func TestPlatformChartDigestMustBeADigest(t *testing.T) {
-	w, c := platformWriter(platformCD("installer", "sha256:xyz", "defaults+render-values", img("reg/a@"+i1, i1)))
+func TestPlatformAbsentKeepsPreviousEntry(t *testing.T) {
+	ctx := context.Background()
+	dc := dynClient(widget(pimg([]any{i1, i2}, 2, 0)))
+	w, c := platformWriter(dc)
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := platformCM(t, c)
+
+	// The field disappears.
+	if err := dc.Resource(widgetGVR).Namespace(srcNS).Delete(ctx, srcName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dc.Resource(widgetGVR).Namespace(srcNS).Create(ctx, widget(map[string]any{"other": "x"}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatalf("an absent field is not an error: %v", err)
+	}
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("field_absent")); n != 1 {
+		t.Fatalf("field_absent %v", n)
+	}
+	// The object disappears.
+	if err := dc.Resource(widgetGVR).Namespace(srcNS).Delete(ctx, srcName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatalf("a missing object is not an error: %v", err)
+	}
+	if n := testutil.ToFloat64(w.Metrics.platformReads.WithLabelValues("object_missing")); n != 1 {
+		t.Fatalf("object_missing %v", n)
+	}
+	// An empty list (a transient projection) does not wipe it either.
+	if _, err := dc.Resource(widgetGVR).Namespace(srcNS).Create(ctx, widget(pimg([]any{}, 0, 0)), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after := platformCM(t, c)
+	if after.ResourceVersion != before.ResourceVersion || len(platformDigests(t, c)) != 2 {
+		t.Fatal("previous platform entry changed")
+	}
+}
+
+func TestPlatformMissingImageIDMetric(t *testing.T) {
+	w, c := platformWriter(dynClient(widget(pimg([]any{i1}, 5, 3))))
+	if err := w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(w.Metrics.platformMissing); v != 3 {
+		t.Fatalf("missing gauge %v", v)
+	}
+	// The partial list is still indexed (append-only: more digests may follow).
+	if !hasEntry(t, c, "platform") {
+		t.Fatal("partial list not indexed")
+	}
+}
+
+func TestPlatformAppendOnlyAcrossRolls(t *testing.T) {
+	ctx := context.Background()
+	dc := dynClient(widget(pimg([]any{i1, i2}, 2, 0)))
+	w, c := platformWriter(dc)
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A roll replaces i2 by i3: i2 stays indexed, i3 is added.
+	if err := dc.Resource(widgetGVR).Namespace(srcNS).Delete(ctx, srcName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dc.Resource(widgetGVR).Namespace(srcNS).Create(ctx, widget(pimg([]any{i1, i3}, 2, 0)), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := platformDigests(t, c); len(got) != 3 {
+		t.Fatalf("digests %v", got)
+	}
+}
+
+func TestPlatformCustomStatusPath(t *testing.T) {
+	obj := widget(map[string]any{"nested": map[string]any{"images": map[string]any{"digests": []any{i1}}}})
+	w, c := platformWriter(dynClient(obj))
+	w.Platform.(*PlatformObject).StatusPath = "status.nested.images"
+	if err := w.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(platformDigests(t, c)) != 1 {
+		t.Fatal("custom path not read")
+	}
+}
+
+func TestPlatformReadsOnlyTheConfiguredObject(t *testing.T) {
+	other := widget(pimg([]any{i1}, 1, 0))
+	other.SetName("other")
+	w, c := platformWriter(dynClient(other))
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if hasEntry(t, c, "platform") {
-		t.Fatal("malformed chart digest indexed")
-	}
-}
-
-func TestPlatformReadsOnlyTheConfiguredDefinition(t *testing.T) {
-	// A CD of another name, and one with the platform name as its blueprint label, are not the source.
-	other := platformCD("other", approved, "defaults+render-values", img("reg/a@"+i1, i1))
-	labelled := platformCD("x", approved, "defaults+render-values", img("reg/a@"+i2, i2))
-	labelled.SetNamespace("krateo-system")
-	labelled.SetLabels(map[string]string{"krateo.io/blueprint": "platform"})
-	w, c := platformWriter(other, labelled)
-	w.Charts = &CompositionDefinitions{Reader: c}
-	if err := w.Reconcile(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if hasEntry(t, c, "platform") {
-		t.Fatal("platform entry written without the configured definition")
+		t.Fatal("entry written from an object that is not the configured one")
 	}
 }
 
 func TestPlatformNameSkipsRecordAndSandboxSources(t *testing.T) {
 	objs := append(sandbox("r1", "platform", i3),
 		mkRecord("platform", map[string]string{blueprintindex.KeyApproved: approved}))
-	w, c := platformWriter(objs...)
+	w, c := platformWriter(dynClient(), objs...)
 	w.Charts = fakeCharts{"platform": {{ChartDigest: approved, RenderedWith: "defaults", Images: []ImageRef{{Digest: i2}}}}}
-	// No installer CD: the platform source has nothing, and nothing else may fill the entry.
 	if err := w.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if hasEntry(t, c, "platform") {
 		t.Fatal("record, CD or sandbox fed the reserved platform entry")
 	}
-	// With the source on, the entry holds the installer's images only.
-	if err := c.Create(context.Background(), platformCD("installer", other2, "defaults+render-values", img("reg/a@"+i1, i1))); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Reconcile(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	b := entry(t, c, "platform")
-	if len(b.Charts) != 1 || len(b.Charts[other2]) != 1 {
-		t.Fatalf("%v", b.Charts)
-	}
-	if _, ok := b.Charts[other2][i1]; !ok {
-		t.Fatalf("%v", b.Charts)
-	}
 }
-
-const other2 = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
 func TestPlatformSourceOffKeepsRecordPath(t *testing.T) {
 	w, c := newWriter(fakeCharts{"platform": {{ChartDigest: approved, RenderedWith: "defaults", Images: []ImageRef{{Digest: i1}}}}},
@@ -178,71 +259,12 @@ func TestPlatformSourceOffKeepsRecordPath(t *testing.T) {
 	}
 }
 
-func TestPlatformAppendOnlyAndOnlyNewDigests(t *testing.T) {
-	cd := platformCD("installer", approved, "defaults+render-values", img("reg/a@"+i1, i1), img("reg/b@"+i2, i2))
-	w, c := platformWriter(cd)
-	ctx := context.Background()
-	if err := w.Reconcile(ctx); err != nil {
-		t.Fatal(err)
-	}
-	get := func() *corev1.ConfigMap {
-		cm := &corev1.ConfigMap{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: blueprintindex.Namespace, Name: "blueprint-images-platform"}, cm); err != nil {
-			t.Fatal(err)
-		}
-		return cm
-	}
-	rv := get().ResourceVersion
-	if err := w.Reconcile(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if get().ResourceVersion != rv {
-		t.Fatal("an unchanged pass wrote")
-	}
-	// A roll: a new chart digest with one old and one new image. The old key is untouched and the
-	// new key holds only the digest the entry did not hold.
-	cur := &unstructured.Unstructured{}
-	cur.SetGroupVersionKind(compositionDefinition)
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "krateo-system", Name: "installer"}, cur); err != nil {
-		t.Fatal(err)
-	}
-	_ = unstructured.SetNestedField(cur.Object, other2, "status", "chartImages", "chartDigest")
-	_ = unstructured.SetNestedSlice(cur.Object, []any{img("reg/a@"+i1, i1), img("reg/c@"+i3, i3)}, "status", "chartImages", "images")
-	if err := c.Update(ctx, cur); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Reconcile(ctx); err != nil {
-		t.Fatal(err)
-	}
-	cm := get()
-	if cm.Data[blueprintindex.ChartKey(approved)] != i1+","+i2 {
-		t.Fatalf("old key changed: %q", cm.Data[blueprintindex.ChartKey(approved)])
-	}
-	if cm.Data[blueprintindex.ChartKey(other2)] != i3 {
-		t.Fatalf("new key: %q", cm.Data[blueprintindex.ChartKey(other2)])
-	}
-	// The next roll keeps only known digests: the key must still exist (empty value).
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "krateo-system", Name: "installer"}, cur); err != nil {
-		t.Fatal(err)
-	}
-	_ = unstructured.SetNestedField(cur.Object, "sha256:"+strings.Repeat("d", 64), "status", "chartImages", "chartDigest")
-	if err := c.Update(ctx, cur); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Reconcile(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := get().Data["sha256-"+strings.Repeat("d", 64)]; !ok || v != "" {
-		t.Fatalf("empty key not written: %v %q", ok, v)
-	}
-}
-
 func TestPlatformSizeCapRefused(t *testing.T) {
-	var imgs []map[string]any
+	var ds []any
 	for i := 0; i < 15000; i++ {
-		imgs = append(imgs, img("", "sha256:"+strings.Repeat("0", 56)+pad(i)))
+		ds = append(ds, "sha256:"+strings.Repeat("0", 56)+pad(i))
 	}
-	w, c := platformWriter(platformCD("installer", approved, "defaults+render-values", imgs...))
+	w, c := platformWriter(dynClient(widget(pimg(ds, 1, 0))))
 	if err := w.Reconcile(context.Background()); err == nil {
 		t.Fatal("over-cap platform entry written")
 	}
@@ -251,12 +273,19 @@ func TestPlatformSizeCapRefused(t *testing.T) {
 	}
 }
 
-func TestPlatformMissingDefinitionIsNotAnError(t *testing.T) {
-	w, c := platformWriter()
-	if err := w.Reconcile(context.Background()); err != nil {
+func TestPlatformObjectValidate(t *testing.T) {
+	ok := PlatformObject{Version: "v9", Resource: "widgets", Namespace: "n", Name: "x"}
+	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if hasEntry(t, c, "platform") {
-		t.Fatal("entry without a source")
+	for _, mut := range []func(*PlatformObject){
+		func(p *PlatformObject) { p.Version = "" }, func(p *PlatformObject) { p.Resource = "" },
+		func(p *PlatformObject) { p.Namespace = "" }, func(p *PlatformObject) { p.Name = " " },
+	} {
+		p := ok
+		mut(&p)
+		if p.Validate() == nil {
+			t.Fatalf("%+v accepted", p)
+		}
 	}
 }

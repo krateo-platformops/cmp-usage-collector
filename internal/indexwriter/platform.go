@@ -2,97 +2,187 @@ package indexwriter
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"regexp"
+	"sort"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
 )
 
-var compositionDefinition = schema.GroupVersionKind{Group: "core.krateo.io", Version: "v1alpha1", Kind: "CompositionDefinition"}
+// DefaultPlatformStatusPath is where the platform images are published on the source object.
+const DefaultPlatformStatusPath = "status.platformImages"
 
-// PlatformRenderedWith is the only renderedWith value the platform source accepts: the chart
-// rendered with the render-only values file that ships inside the chart package, so the chart
-// digest the entry is keyed on covers the image list too.
-const PlatformRenderedWith = "defaults+render-values"
+// platformDigestRE is the only shape of digest the platform source admits.
+var platformDigestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-// PlatformSource yields the chart images of the one CompositionDefinition that stands for the
-// platform. It returns nil when there is nothing to read yet (no such definition, no CRD, no
-// status.chartImages).
-type PlatformSource interface {
-	PlatformImages(ctx context.Context) (*ChartImages, error)
+// PlatformImages is the shape read from the source object's status path:
+//
+//	{digests: ["sha256:..." ...], pods: <int>, missingImageID: <int>}
+//
+// Digests holds only what passed validation; Invalid counts what was dropped. MissingImageID is
+// the number of containers whose pod reported no imageID: when above zero the list is partial.
+type PlatformImages struct {
+	Digests        []string
+	Pods           int64
+	MissingImageID int64
+	Invalid        int
 }
 
-// PlatformCD reads status.chartImages of one named CompositionDefinition, with the reader it is
-// given (the writer's is uncached: a get on that one name, never a list).
-type PlatformCD struct {
-	Reader          client.Reader
-	Namespace, Name string
+// PlatformSource yields the platform images. It returns nil when there is nothing to read (the
+// object, its CRD or the field is absent); a read failure is an error. Neither ever wipes the entry.
+type PlatformSource interface {
+	PlatformImages(ctx context.Context) (*PlatformImages, error)
+}
+
+// PlatformObject reads one named namespaced object, by exact group/version/resource and an
+// uncached get, and the platform images from a dotted status path on it. Nothing about the object
+// is assumed beyond that path: any kind a controller projects the field onto will do.
+type PlatformObject struct {
+	Client                      dynamic.Interface
+	Group, Version, Resource    string
+	Namespace, Name, StatusPath string
+}
+
+// Validate reports a missing required field. Version, resource, namespace and name have no default.
+func (p *PlatformObject) Validate() error {
+	var missing []string
+	for _, f := range []struct{ n, v string }{{"version", p.Version}, {"resource", p.Resource}, {"namespace", p.Namespace}, {"name", p.Name}} {
+		if strings.TrimSpace(f.v) == "" {
+			missing = append(missing, f.n)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("platform source needs %s", strings.Join(missing, ", "))
+	}
+	if len(p.path()) < 1 {
+		return errors.New("platform source status path is empty")
+	}
+	return nil
+}
+
+func (p *PlatformObject) path() []string {
+	sp := p.StatusPath
+	if sp == "" {
+		sp = DefaultPlatformStatusPath
+	}
+	return strings.Split(sp, ".")
 }
 
 // PlatformImages implements PlatformSource.
-func (p *PlatformCD) PlatformImages(ctx context.Context) (*ChartImages, error) {
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(compositionDefinition)
-	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: p.Name}, u); err != nil {
-		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	ci, ok := parseChartImages(u.Object)
-	if !ok {
-		return nil, nil
-	}
-	return &ci, nil
-}
-
-// platformAdmission is what the platform source may add: the digest-bearing images of the
-// definition, under its chart digest.
-type platformAdmission struct {
-	chartDigest string
-	images      map[string]struct{}
-}
-
-// platform reads the platform source and applies the same rules as the CD source: the chart
-// digest must be a sha256 digest, renderedWith exactly PlatformRenderedWith, and only images that
-// carry a digest are taken (a tag is mutable and resolving it needs the registry).
-func (w *Writer) platform(ctx context.Context) (*platformAdmission, error) {
-	ci, err := w.Platform.PlatformImages(ctx)
+func (p *PlatformObject) PlatformImages(ctx context.Context) (*PlatformImages, error) {
+	gvr := schema.GroupVersionResource{Group: p.Group, Version: p.Version, Resource: p.Resource}
+	u, err := p.Client.Resource(gvr).Namespace(p.Namespace).Get(ctx, p.Name, metav1.GetOptions{})
 	if err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return nil, errPlatformObjectMissing
+		}
 		return nil, err
 	}
-	if ci == nil {
-		return nil, nil
+	raw, found, err := unstructured.NestedMap(u.Object, p.path()...)
+	if err != nil || !found {
+		return nil, errPlatformFieldAbsent
 	}
-	if ci.RenderedWith != PlatformRenderedWith {
-		w.Metrics.refused.WithLabelValues("platform_rendered_with").Inc()
-		w.skipOnce("platform source skipped: status.chartImages.renderedWith is not "+PlatformRenderedWith, "renderedWith", ci.RenderedWith, "chartDigest", ci.ChartDigest)
-		return nil, nil
-	}
-	if !blueprintindex.ValidDigest(ci.ChartDigest) {
-		w.Metrics.refused.WithLabelValues("platform_chart_digest").Inc()
-		w.skipOnce("platform source skipped: status.chartImages.chartDigest is not a sha256 digest", "chartDigest", ci.ChartDigest)
-		return nil, nil
-	}
-	a := &platformAdmission{chartDigest: ci.ChartDigest, images: map[string]struct{}{}}
-	for _, im := range ci.Images {
-		d := im.Digest
-		if d == "" {
-			d, _ = blueprintindex.ParseImageID(im.Ref)
-		}
-		if !blueprintindex.ValidDigest(d) {
-			w.Metrics.refused.WithLabelValues("tag_only_image").Inc()
+	out := &PlatformImages{Pods: intOf(raw["pods"]), MissingImageID: intOf(raw["missingImageID"])}
+	list, _, _ := unstructured.NestedSlice(raw, "digests")
+	seen := map[string]struct{}{}
+	for _, v := range list {
+		s, ok := v.(string)
+		if !ok || !platformDigestRE.MatchString(s) {
+			out.Invalid++
 			continue
 		}
-		a.images[d] = struct{}{}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out.Digests = append(out.Digests, s)
+	}
+	sort.Strings(out.Digests)
+	return out, nil
+}
+
+func intOf(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	}
+	return 0
+}
+
+// setKey is the index key of one digest set: the sha256 of the sorted, comma-joined digests. The
+// source carries no chart digest, so the set's own digest names it; an unchanged set maps to the
+// same key and writes nothing.
+func setKey(digests []string) string {
+	h := sha256.Sum256([]byte(strings.Join(digests, ",")))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+// platformAdmission is what the platform source may add.
+type platformAdmission struct {
+	key    string
+	images map[string]struct{}
+}
+
+// platform reads the source. Absence of the object or the field, an empty list and a failed read
+// all leave the previous entry exactly as it is: they are logged (once per change) and counted in
+// index_writer_platform_reads_total{result}, never turned into a write.
+func (w *Writer) platform(ctx context.Context) (*platformAdmission, error) {
+	pi, err := w.Platform.PlatformImages(ctx)
+	switch {
+	case errors.Is(err, errPlatformObjectMissing):
+		w.Metrics.platformReads.WithLabelValues("object_missing").Inc()
+		w.skipOnce("platform source: object not found; previous platform entry kept")
+		return nil, nil
+	case errors.Is(err, errPlatformFieldAbsent):
+		w.Metrics.platformReads.WithLabelValues("field_absent").Inc()
+		w.skipOnce("platform source: status field absent; previous platform entry kept")
+		return nil, nil
+	case err != nil:
+		w.Metrics.platformReads.WithLabelValues("error").Inc()
+		return nil, err
+	}
+	if pi.Invalid > 0 {
+		w.Metrics.refused.WithLabelValues("platform_invalid_digest").Add(float64(pi.Invalid))
+		w.skipOnce(fmt.Sprintf("platform source: %d entries are not sha256 digests and were dropped", pi.Invalid))
+	}
+	w.Metrics.platformMissing.Set(float64(pi.MissingImageID))
+	if pi.MissingImageID > 0 {
+		w.Log.Info("platform source is partial: containers without an imageID", "missingImageID", pi.MissingImageID, "pods", pi.Pods)
+	}
+	if len(pi.Digests) == 0 {
+		w.Metrics.platformReads.WithLabelValues("empty").Inc()
+		w.skipOnce("platform source: no valid digests; previous platform entry kept")
+		return nil, nil
+	}
+	w.Metrics.platformReads.WithLabelValues("ok").Inc()
+	a := &platformAdmission{key: setKey(pi.Digests), images: map[string]struct{}{}}
+	for _, d := range pi.Digests {
+		if blueprintindex.ValidDigest(d) {
+			a.images[d] = struct{}{}
+		}
 	}
 	return a, nil
 }
+
+var (
+	errPlatformObjectMissing = errors.New("platform object not found")
+	errPlatformFieldAbsent   = errors.New("platform status field absent")
+)
 
 // skipOnce logs a skip reason when it changes, not on every 15 s pass.
 func (w *Writer) skipOnce(msg string, kv ...any) {

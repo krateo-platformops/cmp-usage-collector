@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -426,5 +427,29 @@ func TestRecordIDIsShowbackDeterministicID(t *testing.T) {
 		if len(rec.RecordID) != 32 {
 			t.Fatal("id length")
 		}
+	}
+}
+
+func TestUnindexedDigestsPerTenant(t *testing.T) {
+	start := t0.Add(-time.Hour)
+	pods := []corev1.Pod{
+		// alice: two pods on the same unknown digest count once; an indexed one and the control plane never count.
+		ctrPod("t-alice", "u1", true, start, time.Time{}, "100m", "128Mi", [2]string{"c", imgID(dZ)}),
+		ctrPod("t-alice", "u2", true, start, time.Time{}, "100m", "128Mi", [2]string{"c", imgID(dZ)}),
+		ctrPod("t-alice", "px", true, start, time.Time{}, "100m", "128Mi", [2]string{"c", imgID(dX)}),
+		ctrPod("t-alice", "vc-0", false, start, time.Time{}, "2", "2Gi", [2]string{"c", imgID(dZ)}),
+		// bob runs nothing unknown.
+		ctrPod("t-bob", "px", true, start, time.Time{}, "100m", "128Mi", [2]string{"c", imgID(dY)}),
+	}
+	fc := &fakeCluster{tenants: map[string]string{"t-alice": "alice", "t-bob": "bob"}, pods: pods, index: baseIndex()}
+	var clock time.Time
+	r := newRunner(fc, &fakeSink{}, &clock)
+	r.Metrics = NewMetrics(nil)
+	drive(r, &clock, t0.Add(10*time.Second), t0.Add(70*time.Second))
+	if got := testutil.ToFloat64(r.Metrics.unindexed.WithLabelValues("alice")); got != 1 {
+		t.Fatalf("alice unindexed digests = %v, want 1", got)
+	}
+	if n := testutil.CollectAndCount(r.Metrics.unindexed); n != 1 {
+		t.Fatalf("series = %d, want only alice", n)
 	}
 }

@@ -68,6 +68,10 @@ type Metrics struct {
 	refused  *prometheus.CounterVec
 	// lastProjectionRead is when a tenant's composition image projection was last read from the parent.
 	lastProjectionRead *prometheus.GaugeVec
+	// platformReads counts reads of the platform source by result; platformMissing is the last
+	// missingImageID it reported (above 0: the platform entry is partial).
+	platformReads   *prometheus.CounterVec
+	platformMissing prometheus.Gauge
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -76,9 +80,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		admitted:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_digests_admitted_total", Help: "Image digests appended to the index."}, []string{"source"}),
 		refused:            prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_refused_total", Help: "Observations not admitted."}, []string{"reason"}),
 		lastProjectionRead: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "composition_images_projection_last_read_timestamp_seconds", Help: "Unix time the tenant's composition image projection was last read from the parent for image claims."}, []string{"tenant"}),
+		platformReads:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "index_writer_platform_reads_total", Help: "Reads of the platform source by result (ok, object_missing, field_absent, empty, error). Anything but ok leaves the previous platform entry unchanged."}, []string{"result"}),
+		platformMissing:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "index_writer_platform_missing_image_id", Help: "missingImageID of the last platform source read: containers whose pod reported no imageID. Above 0 the platform entry is partial."}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.admitted, m.refused, m.lastProjectionRead)
+		reg.MustRegister(m.admitted, m.refused, m.lastProjectionRead, m.platformReads, m.platformMissing)
 	}
 	return m
 }
@@ -87,7 +93,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 type Writer struct {
 	Client client.Client
 	Charts ChartImagesSource
-	// Platform, when set, feeds the entry named PlatformBlueprint from one CompositionDefinition
+	// Platform, when set, feeds the entry named PlatformBlueprint from the platform source
 	// and switches that name off for the record and sandbox sources: it never needs a record.
 	Platform PlatformSource
 	// PlatformBlueprint names the platform entry (the meter's hostMeter.platformBlueprint).
@@ -364,13 +370,13 @@ func (w *Writer) addTested(ctx context.Context, records map[string]record) error
 	return nil
 }
 
-// reconcilePlatform appends the platform CompositionDefinition's digest-bearing images to the
-// platform entry under the definition's chart digest, with metering host. It needs no record.
+// reconcilePlatform appends the platform source's digests to the platform entry under the
+// digest-set key, with metering host. It needs no record.
 func (w *Writer) reconcilePlatform(ctx context.Context) error {
 	pa, err := w.platform(ctx)
 	if err != nil || pa == nil {
 		return err
 	}
-	return w.apply(ctx, w.PlatformBlueprint, pa.chartDigest, blueprintindex.ModeHost,
+	return w.apply(ctx, w.PlatformBlueprint, pa.key, blueprintindex.ModeHost,
 		&admission{chart: pa.images, sandbox: map[string]struct{}{}}, true)
 }

@@ -8,8 +8,8 @@ the run ends, so a periodic job can miss the pods whose imageIDs it exists to re
 
 Reads: Namespaces, Pods (sandbox runs; with tenantClaims, the synced pods of tenant namespaces), CompositionDefinitions (status.chartImages) and the one
 blueprint rollout ConfigMap by name (<name>.tested-digest).
-With hostMeter.indexWriter.platform.enabled: get on that one CompositionDefinition, by name, in its
-own namespace (a Role, not the cluster-wide list).
+With hostMeter.indexWriter.platform.enabled: get on that one object, by group, resource and
+name, in its own namespace (a Role, not the cluster-wide list), all from values.
 Writes: ConfigMaps in the index namespace only (no resourceNames: the names are per blueprint and
 not known up front, and RBAC cannot restrict create by name, so the admission guard narrows it to
 blueprint-images-*); no delete, no Secret. The username is fixed:
@@ -131,27 +131,27 @@ subjects:
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
 {{- if $w.platform.enabled }}
-{{- $cd := $w.platform.compositionDefinition }}
+{{- $ps := $w.platform }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ $fn }}-index-writer-platform
-  namespace: {{ $cd.namespace }}
+  namespace: {{ $ps.object.namespace }}
   labels:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
     app.kubernetes.io/component: index-writer
 rules:
-  - apiGroups: [core.krateo.io]
-    resources: [compositiondefinitions]
-    resourceNames: [{{ $cd.name | quote }}]
+  - apiGroups: [{{ $ps.object.group | quote }}]
+    resources: [{{ $ps.object.resource | quote }}]
+    resourceNames: [{{ $ps.object.name | quote }}]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ $fn }}-index-writer-platform
-  namespace: {{ $cd.namespace }}
+  namespace: {{ $ps.object.namespace }}
   labels:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
     app.kubernetes.io/component: index-writer
@@ -238,10 +238,18 @@ spec:
             {{- if $w.platform.enabled }}
             - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_ENABLED
               value: "true"
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_CD_NAMESPACE
-              value: {{ $w.platform.compositionDefinition.namespace | quote }}
-            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_CD_NAME
-              value: {{ $w.platform.compositionDefinition.name | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_GROUP
+              value: {{ $w.platform.object.group | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_VERSION
+              value: {{ $w.platform.object.version | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_RESOURCE
+              value: {{ $w.platform.object.resource | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_NAMESPACE
+              value: {{ $w.platform.object.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_NAME
+              value: {{ $w.platform.object.name | quote }}
+            - name: CMP_USAGE_COLLECTOR_INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH
+              value: {{ $w.platform.statusPath | quote }}
             {{- end }}
             - name: CMP_USAGE_COLLECTOR_DEBUG
               value: {{ .Values.controller.debug | quote }}
