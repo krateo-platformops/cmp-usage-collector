@@ -15,8 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
-	"github.com/krateo-platformops/cmp-usage-collector/internal/projectedimages"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/projectedimages"
 )
 
 var (
