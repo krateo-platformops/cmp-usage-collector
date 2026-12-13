@@ -153,7 +153,8 @@ jobs:
           refuse $ho --set collector.bogus=1
           refuse --set showback.url=http://x $H --set collector.enabled=true --set child=null   # still required when on
           # both on: the collector's resources are all there, the same as with the host meter off
-          echo "$out3" | grep -q 'collector-discovery' && echo "$out3" | grep -q '^kind: ClusterPolicy'
+          grep -q 'collector-discovery' <<<"$out3"
+          grep -q '^kind: ClusterPolicy' <<<"$out3"
 
   # The collector's own client with a projected ServiceAccount token against showback's real
   # TokenReview authorization (showback 0.3.0, the first release that enforces it).
