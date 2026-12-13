@@ -13,7 +13,6 @@
 //	generation.ApplyValuesDefaults       schema defaults replaced by values.yaml, none added
 //
 // Usage: crdgen <chart-dir> <out.yaml> [<warnings.txt>]
-//
 package main
 
 import (
