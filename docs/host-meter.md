@@ -13,6 +13,8 @@ Prices in showback are keyed `(blueprint, metric)`, and one tenant child holds c
 several blueprints. The collector's OpenStack path reports what a provider says; the host meter
 reports what the **host** measures, and decides the blueprint from a fact the tenant cannot write.
 It is `source=host-meter`, off by default (`hostMeter.enabled: false`), and never touches credits.
+It can run alone: `collector.enabled=false` leaves the OpenStack collector out of the release
+(see [configuration.md](configuration.md)).
 
 ## What is trusted
 

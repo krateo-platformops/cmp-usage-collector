@@ -89,6 +89,17 @@ Never grant on `default.*`: that includes `default.krateo_audit`.
 Logs are OTel-shaped JSON on stderr (provider-runtime `logging.NewOTelHandler`). The container
 runs as UID 65532 with a read-only root filesystem and no capabilities.
 
+## Collector on or off
+
+| Value | Env | Default | Meaning |
+|---|---|---|---|
+| `collector.enabled` | | `true` | Deploy the OpenStack usage collector: its Deployment, Service, ServiceAccount, RBAC, the integrity and health Alerts and the child-kubeconfig Kyverno grant. `false` renders none of it, and the values only it reads (`child`, `reader`, `integrity`, `alert`, `health`, `rbac`, `serviceAccount`, `replicaCount`, `resources`) are not required. |
+
+At least one of `collector.enabled` and `hostMeter.enabled` must be true: with both false the render
+fails, as there is nothing to deploy. For the host meter alone set `collector.enabled=false` and
+`hostMeter.enabled=true`; `showback.url` stays required. The host meter's ServiceAccount is
+`<fullname>-host-meter` (`cmp-usage-collector-host-meter` for a release named `cmp-usage-collector`).
+
 ## Host meter
 
 Off by default; see [host-meter.md](host-meter.md). `record.org` and `showback.url` are shared with

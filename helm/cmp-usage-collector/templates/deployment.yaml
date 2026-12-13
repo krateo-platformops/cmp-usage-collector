@@ -1,3 +1,4 @@
+{{- if .Values.collector.enabled }}
 {{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
 apiVersion: apps/v1
 kind: Deployment
@@ -194,3 +195,4 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}

@@ -7,11 +7,7 @@
     "showback",
     "record",
     "collection",
-    "child",
-    "rbac",
-    "reader",
-    "integrity",
-    "alert"
+    "collector"
   ],
   "properties": {
     "global": {
@@ -603,6 +599,43 @@
           }
         }
       }
+    },
+    "collector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "description": "The OpenStack usage collector. false renders none of it; at least one of collector.enabled and hostMeter.enabled must be true.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "collector": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "child",
+          "rbac",
+          "reader",
+          "integrity",
+          "alert"
+        ]
+      }
+    }
+  ]
 }

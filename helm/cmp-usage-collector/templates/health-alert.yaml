@@ -1,3 +1,4 @@
+{{- if .Values.collector.enabled }}
 {{- /*
 The platform Alert on failed health writes (alert-provider, HyperDX log alert).
 
@@ -27,4 +28,5 @@ spec:
   threshold: {{ $t }}
   thresholdType: above
   message: {{ printf "The CMP collector failed to write the OpenStack health rows to ClickHouse %d or more times in %s: tenants' service health is going stale. Read the collector's /status (health.lastReason, lastError): clickhouse_unreachable, clickhouse_refused (user/grants) or clickhouse_bootstrap." $t .Values.health.alert.interval | quote }}
+{{- end }}
 {{- end }}
