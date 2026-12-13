@@ -654,6 +654,12 @@
             "platform": {
               "type": "object",
               "additionalProperties": false,
+              "x-kubernetes-validations": [
+                {
+                  "rule": "!has(self.enabled) || !self.enabled || (has(self.object) && has(self.object.version) && size(self.object.version) > 0 && has(self.object.namespace) && size(self.object.namespace) > 0 && has(self.object.name) && size(self.object.name) > 0 && (!has(self.object.group) || size(self.object.group) > 0) && (!has(self.object.resource) || size(self.object.resource) > 0))",
+                  "message": "hostMeter.indexWriter.platform.enabled=true requires object.version, object.namespace and object.name to be set and non-empty (and object.group and object.resource, when given, non-empty)"
+                }
+              ],
               "description": "The platform source: one object whose status field (default status.platformImages: {digests, pods, missingImageID}) feeds the hostMeter.platformBlueprint entry, no record needed. object.version, object.namespace and object.name are required when enabled.",
               "properties": {
                 "enabled": {
@@ -718,7 +724,13 @@
                 "properties": {
                   "object": {
                     "properties": {
+                      "group": {
+                        "minLength": 1
+                      },
                       "version": {
+                        "minLength": 1
+                      },
+                      "resource": {
                         "minLength": 1
                       },
                       "namespace": {

@@ -106,6 +106,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The platform source is checked before anything touches the cluster: a source that is enabled
+	// without its full GVR and name is a configuration error, not a transient one.
+	var platform *indexwriter.PlatformObject
+	if mode == "index-writer" && *platformEnabled {
+		platform = &indexwriter.PlatformObject{Group: *platformGroup, Version: *platformVersion, Resource: *platformResource,
+			Namespace: *platformNS, Name: *platformName, StatusPath: *platformPath}
+		if err := platform.Validate(); err != nil {
+			fail(err, "invalid platform source configuration")
+		}
+	}
+
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		fail(err, "cannot get API server config")
@@ -168,17 +179,13 @@ func main() {
 		w := &indexwriter.Writer{Client: kc, Namespace: *indexNS,
 			RolloutNamespace: *rolloutNS, RolloutName: *rolloutName,
 			Log: log.WithName("index-writer"), Metrics: indexwriter.NewMetrics(reg)}
-		if *platformEnabled {
+		if platform != nil {
 			dc, err := dynamic.NewForConfig(cfg)
 			if err != nil {
 				fail(err, "cannot create the dynamic client")
 			}
-			ps := &indexwriter.PlatformObject{Client: dc, Group: *platformGroup, Version: *platformVersion, Resource: *platformResource,
-				Namespace: *platformNS, Name: *platformName, StatusPath: *platformPath}
-			if err := ps.Validate(); err != nil {
-				fail(err, "invalid platform source configuration")
-			}
-			w.Platform = ps
+			platform.Client = dc
+			w.Platform = platform
 			w.PlatformBlueprint = *platformBP
 		}
 		if *cdSource {

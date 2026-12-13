@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Admission now refuses an enabled platform source without its object.** The chart is installed as a
+  composition, and core-provider compiles `values.schema.json` into the CRD that admits its custom
+  resources. That generator drops the `if`/`then` that required `object.{version,namespace,name}` when
+  `hostMeter.indexWriter.platform.enabled` is true, so `enabled: true` with no object was admitted and only
+  failed later, at helm render time. The platform node now carries an `x-kubernetes-validations` rule
+  (the JSON-schema form stays, helm still uses it); `group` and `resource`, when given, must be non-empty.
+- `host-meter index-writer` checks the platform source (now including the group) before it contacts the
+  API server, and exits non-zero naming the empty field. A unit test starts the binary and proves it.
+- CI: `crdgen-kind` builds core-provider's generator at a pinned tag, generates the CRD from the working-tree
+  chart, fails on any dropped-constraint warning that `hack/crdgen/covered-warnings.txt` does not account for,
+  applies the CRD on a kind cluster and asserts that invalid platform values are refused and valid ones
+  admitted. A planted control (the schema without the rule) must let the invalid values through.
+
 ## 0.7.0
 
 **Breaking change (values):** `hostMeter.indexWriter.platform.compositionDefinition.{namespace,name}` is
