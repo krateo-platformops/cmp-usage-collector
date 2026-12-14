@@ -103,6 +103,35 @@ type fakeParent struct {
 	kinds    map[string]KindEntry
 	secrets  map[string][]byte // "ns/name" -> kubeconfig
 	reads    int
+	patches  []statusPatch
+	patchErr error
+}
+
+type statusPatch struct {
+	name              string
+	watched, observed int
+}
+
+func (p *fakeParent) SetMeterStatus(_ context.Context, name string, w, o int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.patchErr != nil {
+		return p.patchErr
+	}
+	p.patches = append(p.patches, statusPatch{name, w, o})
+	return nil
+}
+
+func (p *fakeParent) patchesOf(name string) []statusPatch {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []statusPatch
+	for _, x := range p.patches {
+		if x.name == name {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func (p *fakeParent) Children(context.Context) ([]Child, error) {
