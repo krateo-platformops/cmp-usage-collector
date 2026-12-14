@@ -15,9 +15,10 @@ package childreader
 
 import (
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
-	"math/rand/v2"
 	"sort"
 	"sync"
 	"time"
@@ -147,7 +148,7 @@ func (r *Reader) jitter() time.Duration {
 	if r.Cfg.Jitter <= 0 {
 		return 0
 	}
-	f := rand.Float64()
+	f := unit()
 	if r.Rand != nil {
 		f = r.Rand()
 	}
@@ -639,4 +640,14 @@ func (r *Reader) syncLedger(ctx context.Context, tenant string, ext externalSnap
 		return false
 	}
 	return true
+}
+
+// unit returns a uniform float in [0,1). The jitter only spreads polls; the system source keeps
+// that spread independent between replicas without a seeded generator.
+func unit() float64 {
+	var b [8]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		return 0.5
+	}
+	return float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
 }
