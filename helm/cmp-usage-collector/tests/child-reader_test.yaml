@@ -1,0 +1,120 @@
+suite: child reader
+templates:
+  - templates/child-reader.yaml
+  - templates/child-reader-secret-grant.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://x
+  collector.enabled: false
+tests:
+  - it: renders nothing while childReader.enabled is false (the default)
+    set:
+      hostMeter.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: runs one child-reader Deployment under its own ServiceAccount
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: t-cmp-usage-collector-child-reader
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: ["/bin/host-meter", "child-reader"]
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/component"]
+          value: child-reader
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/name"]
+          value: cmp-usage-collector
+  - it: reads SelfserviceKrateo and MeterDefinitions cluster-wide, and Secrets not at all
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [namespaces]
+              verbs: [get, list]
+            - apiGroups: ["composition.krateo.io"]
+              resources: ["selfservicekrateoes"]
+              verbs: [list, watch]
+            - apiGroups: [showback.krateo.io]
+              resources: [meterdefinitions]
+              verbs: [list, watch]
+  - it: generates a per-tenant Role with get on the named Secret only (Kyverno)
+    set:
+      childReader.enabled: true
+    template: templates/child-reader-secret-grant.yaml
+    documentSelector:
+      path: kind
+      value: ClusterPolicy
+    asserts:
+      - equal:
+          path: spec.rules[0].generate.kind
+          value: Role
+      - equal:
+          path: spec.rules[0].generate.data.rules[0].resourceNames
+          value: ["{{request.object.status.childAccess.secretRef.name}}"]
+      - equal:
+          path: spec.rules[0].generate.data.rules[0].verbs
+          value: [get]
+      - equal:
+          path: spec.rules[0].generate.data.rules[0].resources
+          value: [secrets]
+      - equal:
+          path: spec.rules[0].generate.namespace
+          value: "{{request.object.metadata.namespace}}"
+      - equal:
+          path: spec.rules[1].generate.data.subjects[0].name
+          value: t-cmp-usage-collector-child-reader
+  - it: renders no grant policy with secretAccess none
+    set:
+      childReader.enabled: true
+      childReader.secretAccess: none
+    template: templates/child-reader-secret-grant.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: refuses a NetworkPolicy without child API endpoints
+    set:
+      childReader.enabled: true
+      childReader.networkPolicy.enabled: true
+    template: templates/child-reader.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "childAPI.to"
+  - it: renders egress to the child API endpoints when the NetworkPolicy is on
+    set:
+      childReader.enabled: true
+      childReader.networkPolicy.enabled: true
+      childReader.networkPolicy.childAPI.to:
+        - ipBlock:
+            cidr: 10.8.0.0/16
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - equal:
+          path: spec.policyTypes
+          value: [Egress]
+      - equal:
+          path: spec.egress[1].to[0].ipBlock.cidr
+          value: 10.8.0.0/16
+      - equal:
+          path: spec.podSelector.matchLabels["app.kubernetes.io/component"]
+          value: child-reader

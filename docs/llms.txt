@@ -5,7 +5,8 @@ docs/overview.md: how it works: parent-only discovery, the window loop, the URL 
 docs/design.md: the design with file:line evidence: discovery, the reader credential and its call matrix, RBAC, network path, recordId/idempotency, failure modes, integrity cross-check, health (the emitter's semantics, expected components, ClickHouse user, failure), open decisions
 docs/usage.md: prerequisites, install in krateo-system, the assembly-repository changes around it, watching gaps
 docs/configuration.md: every chart value and environment variable
-docs/host-meter.md: the host meter (attribution by image digest, quantities, window, ids), the blueprint image index ConfigMap shape and append-only rule, the index writer
+docs/child-reader.md: the child reader: the status.childAccess contract, compute rows, the resource ledger and MeterDefinitions, observed totals, heartbeats and failure classes
+docs/host-meter.md: the sandbox meter: sandbox run namespaces on the host, attribution by approved chart digest
 docs/api.md: what it reads, the UsageRecord it writes, /metrics and /status
 docs/examples.md: index of the runnable examples
 docs/release.md: how a bare-semver tag ships the image and the chart
@@ -13,10 +14,10 @@ docs/log.md: history and decisions
 examples/platform/README.md: install for a CMP parent and read /status
 examples/platform/values.yaml: the values for a CMP parent
 # Source:
-cmd/host-meter/main.go: the host-meter binary: meter and index-writer subcommands
-internal/hostmeter: the meter loop, the join, the quantities
-internal/blueprintindex: the index ConfigMap shape, digest parsing, the append-only merge
-internal/indexwriter: the index writer (chartImages source, sandbox observation, admission rules)
+cmd/host-meter/main.go: the host-meter binary: child-reader and sandbox subcommands
+internal/childreader: the child reader: accumulator, MeterDefinition extraction, ledger diff, kube access, the loop
+internal/sandbox: the sandbox meter
+internal/blueprintindex: the blueprint records: approved digest, metering mode, Kind -> blueprint
 README.md: the six-section overview
 main.go: manager wiring, flags/env, cache restrictions (no Secret cache)
 internal/discovery/discovery.go: tenant namespaces, children, installs, the URL Mapper
@@ -25,9 +26,10 @@ internal/openstack/openstack.go: the measurements with the reader (per-project t
 internal/openstack/bootstrap.go: the reader bootstrap (admin, once), the password generator and the call-matrix probe
 internal/openstack/openstacktest/fake.go: the role-enforcing fake OpenStack (2025.1 default policies) used by the tests and the kind proof
 internal/integrity/integrity.go: host-side signals and the integrity checks
-helm/cmp-usage-collector/tests/platform-source_test.yaml: helm unittest of the platform source RBAC
+helm/cmp-usage-collector/tests/child-reader_test.yaml: helm unittest of the child reader RBAC, grant and NetworkPolicy
 helm/cmp-usage-collector/templates/alert.yaml: the platform Alert on flagged checks
 internal/showback/showback.go: UsageRecord, RecordID, the client
+internal/showback/ledger.go: ResourceRevision, observed rows, heartbeats and their client calls
 internal/collector/collector.go: the window loop, record stamping, gaps
 internal/collector/health.go: the health loop: per-install evaluation with the reader, per-tenant rows, write failures surfaced
 internal/health/health.go: the emitter's health semantics: Classify, Evaluate, expected components, _service, record_id
@@ -37,4 +39,5 @@ internal/health/testdata/upstream_golden.json: the emitter's own rows for fixed 
 helm/cmp-usage-collector/templates/health-alert.yaml: the platform Alert on failed health writes
 helm/cmp-usage-collector/values.yaml: every value with its reason
 helm/cmp-usage-collector/templates/rbac.yaml: the RBAC and why
-hack/kind/e2e-kind.sh: the kind proof
+hack/kind/e2e-kind.sh: the kind proof of the OpenStack collector
+hack/kind/e2e-child-reader.sh: the kind proof of the child reader

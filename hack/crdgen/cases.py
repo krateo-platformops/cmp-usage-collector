@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Write the custom resources hack/crdgen-live.sh sends to a kube-apiserver that serves the generated CRD.
 
-The base CR is the chart's own values.yaml (what a composition with no overrides carries) with the platform
-source's required object left for each case to set. Every case is a (verdict, file, label, message) row in
-OUTDIR/cases.tsv; `message` is a text the refusal must contain.
+The base CR is the chart's own values.yaml (what a composition with no overrides carries) with the child reader
+switched on. Every case is a (verdict, file, label, message) row in OUTDIR/cases.tsv; `message` is a text the refusal
+must contain.
 
 Usage: cases.py VALUES.yaml CRD.yaml OUTDIR
 """
 import copy, json, os, sys
 import yaml
 
-RULE = "hostMeter.indexWriter.platform.enabled=true requires"
+RULE = "childReader.networkPolicy.enabled=true requires"
 
 
 def drop_nulls(v):
@@ -31,51 +31,38 @@ def main():
 
     base = copy.deepcopy(values)
     base.setdefault("showback", {})["url"] = "http://showback.invalid:8080"
-    base.setdefault("hostMeter", {})["enabled"] = True
-    base["hostMeter"].setdefault("indexWriter", {})["enabled"] = True
-    plat = base["hostMeter"]["indexWriter"].setdefault("platform", {})
-    plat["enabled"] = False
-    plat["object"] = {"group": "composition.krateo.io", "version": "", "resource": "installers", "namespace": "", "name": ""}
+    base.setdefault("childReader", {})["enabled"] = True
 
     cases = []
 
     def emit(verdict, label, mutate, message=""):
         spec = copy.deepcopy(base)
-        mutate(spec["hostMeter"]["indexWriter"]["platform"])
+        mutate(spec["childReader"]["networkPolicy"])
         fn = f"case-{len(cases):03d}.json"
         doc = {"apiVersion": api, "kind": kind, "metadata": {"name": f"case-{len(cases):03d}", "namespace": "default"}, "spec": spec}
         json.dump(doc, open(os.path.join(out, fn), "w"))
         cases.append((verdict, fn, label, message))
 
-    def full(p):
-        p["enabled"] = True
-        p["object"].update(version="v1", namespace="krateo-system", name="installer")
+    peer = [{"ipBlock": {"cidr": "10.8.0.0/16"}}]
 
-    def set_(**kv):
+    def on(to=None, drop_child_api=False):
         def f(p):
-            full(p)
-            for k, v in kv.items():
-                if v is None:
-                    p["object"].pop(k, None)
-                else:
-                    p["object"][k] = v
+            p["enabled"] = True
+            if drop_child_api:
+                p.pop("childAPI", None)
+            elif to is not None:
+                p.setdefault("childAPI", {})["to"] = to
         return f
 
     # What a valid values file does.
-    emit("accept", "platform source off, no object (the default)", lambda p: None)
-    emit("accept", "enabled with version, namespace and name", full)
-    emit("accept", "enabled; group and resource left to the chart defaults", set_(group=None, resource=None))
+    emit("accept", "network policy off (the default)", lambda p: None)
+    emit("accept", "network policy on with a child API peer", on(peer))
+    emit("accept", "network policy off with no child API peer", lambda p: p.update(enabled=False))
 
-    # The invalid ones: each must be refused by the rule on the platform node, with its message.
-    def no_object(p):
-        p["enabled"] = True
-        p.pop("object")
-    emit("refuse", "enabled without an object", no_object, RULE)
-    for k in ("version", "namespace", "name"):
-        emit("refuse", f"enabled, object.{k} empty", set_(**{k: ""}), RULE)
-        emit("refuse", f"enabled, object.{k} absent", set_(**{k: None}), RULE)
-    for k in ("group", "resource"):
-        emit("refuse", f"enabled, object.{k} empty", set_(**{k: ""}), RULE)
+    # The invalid ones: each must be refused by the rule on the networkPolicy node, with its message.
+    emit("refuse", "enabled without childAPI", on(drop_child_api=True), RULE)
+    emit("refuse", "enabled, childAPI.to empty", on([]), RULE)
+    emit("refuse", "enabled, childAPI.to absent", lambda p: (p.update(enabled=True), p.get("childAPI", {}).pop("to", None)), RULE)
 
     with open(os.path.join(out, "cases.tsv"), "w") as f:
         for c in cases:

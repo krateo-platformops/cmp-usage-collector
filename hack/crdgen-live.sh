@@ -4,7 +4,7 @@
 #
 # Why. The chart is installed as a Krateo composition: core-provider compiles values.schema.json into the CRD that
 # admits the composition's CRs. That generator keeps authored `x-kubernetes-validations` (CEL) and plain structural
-# keywords, and drops what it cannot express as CEL (the `if`/`then` of the platform source, a nested `allOf`/`if`).
+# keywords, and drops what it cannot express as CEL (a nested `allOf`/`if`).
 # helm still refuses such a CR, but only after admission, deep inside the composition's reconcile. Only the generated
 # CRD shows what admission really enforces.
 #
@@ -12,11 +12,10 @@
 #   1. builds core-provider's own generator at the pinned tag and writes the CRD for the WORKING-TREE chart;
 #   2. fails on any generator warning that reports a dropped constraint (ConstraintDropped, StructureLoosened,
 #      AcceptanceNarrowed) that hack/crdgen/covered-warnings.txt does not list, and on a listed one no longer emitted;
-#   3. applies the CRD and sends the CRs of hack/crdgen/cases.py: valid platform-source values are ADMITTED, every
-#      enabled-without-object / empty-field case is REFUSED with the rule's own message;
-#   4. planted control, which must FAIL: the same schema without the CEL rule and without the if/then. The CRs that
-#      step 3 refused must now be admitted (enabled without an object, an empty name), or the job would pass with
-#      the rule doing nothing.
+#   3. applies the CRD and sends the CRs of hack/crdgen/cases.py: valid child reader network policy values are
+#      ADMITTED, every enabled-without-child-API-endpoints case is REFUSED with the rule's own message;
+#   4. planted control, which must FAIL: the same schema without the CEL rule. The CRs that step 3 refused must now
+#      be admitted (enabled without childAPI, an empty childAPI.to), or the job would pass with the rule doing nothing.
 #
 # THE GENERATOR. The CRD is made by the calls core-provider's CompositionDefinition reconcile makes
 # (internal/controllers/compositiondefinitions/schemadefaults.go): chart.SpecSchema, then
@@ -121,14 +120,13 @@ kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" ${NODE_IMAGE:+-
 log "the chart as it is: apply the CRD and admit"
 admit real || die "the API server's verdicts on the generated CRD are wrong"
 
-log "planted control: no CEL rule and no if/then on the platform node (must FAIL)"
+log "planted control: no CEL rule on the network policy node (must FAIL)"
 python3 -I - "$SCHEMA" "$WORK/planted.json" <<'P'
 import json, sys
 s = json.load(open(sys.argv[1]))
-n = s["properties"]["hostMeter"]["properties"]["indexWriter"]["properties"]["platform"]
-assert n.get("x-kubernetes-validations") and "if" in n and "then" in n, "the platform node no longer has the rule: update the plant"
-for k in ("x-kubernetes-validations", "if", "then"):
-    del n[k]
+n = s["properties"]["childReader"]["properties"]["networkPolicy"]
+assert n.get("x-kubernetes-validations"), "the network policy node no longer has the rule: update the plant"
+del n["x-kubernetes-validations"]
 json.dump(s, open(sys.argv[2], "w"))
 P
 gen planted "$WORK/planted.json"
@@ -136,7 +134,7 @@ if admit planted >"$WORK/planted.out" 2>&1; then
   cat "$WORK/planted.out"; die "planted control was NOT caught: the cases pass with the rule removed"
 fi
 sed 's/^/  /' "$WORK/planted.out"
-for want in "enabled without an object: ADMITTED" "enabled, object.name empty: ADMITTED"; do
+for want in "enabled without childAPI: ADMITTED" "enabled, childAPI.to empty: ADMITTED"; do
   grep -qF "$want" "$WORK/planted.out" || die "planted control failed, but not on '$want'"
 done
 echo "planted control failed as it should"

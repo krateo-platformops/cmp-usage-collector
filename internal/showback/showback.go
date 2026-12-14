@@ -38,6 +38,12 @@ type UsageRecord struct {
 	WindowEnd   time.Time         `json:"windowEnd"`
 	Tags        map[string]string `json:"tags,omitempty"`
 	Source      string            `json:"source,omitempty"`
+	// CompositionID, BlueprintVersion and Class are the optional fields of the composition-level
+	// contract; each is omitted when empty, so a record that carries none is byte-identical to
+	// what this client always sent.
+	CompositionID    string `json:"composition_id,omitempty"`
+	BlueprintVersion string `json:"blueprint_version,omitempty"`
+	Class            string `json:"class,omitempty"`
 }
 
 // DefaultSource is the source showback stores a record with when it names none; the id is
@@ -50,11 +56,22 @@ const DefaultSource = "adapter"
 // fraction). An empty source is replaced by DefaultSource, as showback does before hashing. The
 // source must be the one the record is posted with.
 func RecordID(source, org, tenant, blueprint, resourceID, metric string, windowStart time.Time) string {
+	return RecordIDFor(source, org, tenant, blueprint, resourceID, metric, windowStart, "", "")
+}
+
+// RecordIDFor is RecordID for a record that may carry a composition id and a class: the two are
+// appended to the hashed parts only when either is non-empty, so every id computed without them
+// is unchanged.
+func RecordIDFor(source, org, tenant, blueprint, resourceID, metric string, windowStart time.Time, compositionID, class string) string {
 	if source == "" {
 		source = DefaultSource
 	}
+	parts := []string{source, org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)}
+	if compositionID != "" || class != "" {
+		parts = append(parts, compositionID, class)
+	}
 	h := sha256.New()
-	for _, p := range []string{source, org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)} {
+	for _, p := range parts {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
@@ -133,15 +150,27 @@ func (c *Client) Post(ctx context.Context, records []UsageRecord) error {
 			return fmt.Errorf("record %d (%s/%s): %w", i, r.ResourceID, r.Metric, err)
 		}
 	}
-	body, err := json.Marshal(records)
+	return c.do(ctx, http.MethodPost, "/v1/usage", records, nil)
+}
+
+// do sends one request. A non-nil out receives the JSON answer. A 4xx is a PermanentError, any
+// other failure is transient.
+func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	var rd io.Reader
+	if in != nil {
+		body, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, rd)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/v1/usage", bytes.NewReader(body))
-	if err != nil {
-		return err
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Content-Type", "application/json")
 	token, err := c.bearer()
 	if err != nil {
 		return err // not a PermanentError: the file may appear (or be rotated in) on the next try
@@ -158,13 +187,18 @@ func (c *Client) Post(ctx context.Context, records []UsageRecord) error {
 		return fmt.Errorf("showback unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	switch {
-	case resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent:
+		if out != nil && resp.StatusCode != http.StatusNoContent {
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(out); err != nil {
+				return fmt.Errorf("showback answer does not decode: %w", err)
+			}
+		}
 		return nil
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
-		return &PermanentError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
-	default:
-		return fmt.Errorf("showback answered HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		return &PermanentError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
+	}
+	return fmt.Errorf("showback answered HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 }

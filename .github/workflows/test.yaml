@@ -130,96 +130,92 @@ jobs:
           refuse --set showback.url=http://x $H --set health.alert.threshold=0
           refuse --set showback.url=http://x $H --set 'health.clickhouse.table=a;b'
           refuse --set showback.url=http://x $H --set health.clickhouse.password=x
-          # Host meter and index writer: off by default; read-only meter; the writer alone writes the index.
+          # Sandbox meter: off by default; read-only; no node, kubelet, platform or index-writer left.
           absent "$out" 'host-meter'
           hm="--set showback.url=http://x $H --set hostMeter.enabled=true"
-          out3=$(helm template t $c $hm --set hostMeter.indexWriter.enabled=true)
-          echo "$out3" | grep -q 'command: \["/bin/host-meter", "meter"\]'
-          echo "$out3" | grep -q 'command: \["/bin/host-meter", "index-writer"\]'
-          absent "$(helm template t $c $hm)" 'index-writer'
-          [ "$(echo "$out3" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # only the writer, only configmaps
+          out3=$(helm template t $c $hm)
+          echo "$out3" | grep -q 'command: \["/bin/host-meter", "sandbox"\]'
+          for gone in nodes/stats nodes/proxy index-writer platform-footprint platform-stale PLATFORM_ FOOTPRINT ROLLOUT INDEX_WRITER; do absent "$out3" "$gone"; done
           refuse $hm --set 'hostMeter.metrics={bogus}'
-          refuse $hm --set 'hostMeter.metrics={compute.cpu,compute.cpu}'   # uniqueItems: a duplicate is refused
-          refuse $hm --set-json 'hostMeter.indexWriter.adapterBlueprints=["x"]'   # removed: the record will carry the mode
-          # the collector's Service selects the collector only, never the meter or the writer
-          echo "$out3" | grep -A25 '^kind: Service$' | grep -q 'app.kubernetes.io/component: collector'
-          [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: collector$')" -ge 3 ]   # Service selector, Deployment selector and pod template
-          [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: host-meter$')" -ge 2 ] && [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: index-writer$')" -ge 2 ]
-          # the kubelet is read directly (nodes/stats); nodes/proxy would reach its exec
-          echo "$out3" | grep -B2 -A6 'nodes/stats' | grep -q 'verbs: \[get\]'
-          absent "$out3" 'nodes/proxy'
+          refuse $hm --set 'hostMeter.metrics={blueprint.active}'            # removed metric
+          refuse $hm --set 'hostMeter.metrics={compute.cpu,compute.cpu}'     # uniqueItems: a duplicate is refused
           refuse $hm --set hostMeter.bogus=1
-          # Platform source of the index writer: off by default; on, one Role that gets the one
-          # configured resource by name (never a wider grant), and the platform entry's name.
-          # version, namespace and name have no default: enabling without them is refused.
-          ps="hostMeter.indexWriter.platform"
-          pw="$hm --set hostMeter.indexWriter.enabled=true --set $ps.enabled=true"
-          pf="$pw --set $ps.object.version=v9 --set $ps.object.namespace=ns1 --set $ps.object.name=obj1"
-          absent "$out3" 'index-writer-platform'
-          absent "$out3" 'INDEX_WRITER_PLATFORM'
-          refuse $pw
-          refuse $pw --set $ps.object.version=v9 --set $ps.object.namespace=ns1
-          refuse $pw --set $ps.object.version=v9 --set $ps.object.name=obj1
-          refuse $pw --set $ps.object.namespace=ns1 --set $ps.object.name=obj1
-          out5=$(helm template t $c $pf)
-          echo "$out5" | grep -A12 'name: t-cmp-usage-collector-index-writer-platform$' | grep -q 'namespace: ns1$'
-          echo "$out5" | grep -B2 -A2 'resourceNames: \["obj1"\]' | grep -q 'resources: \["installers"\]'
-          echo "$out5" | grep -B3 'resourceNames: \["obj1"\]' | grep -q 'apiGroups: \["composition.krateo.io"\]'
-          echo "$out5" | grep -A2 'resourceNames: \["obj1"\]' | grep -q 'verbs: \[get\]'
-          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_VERSION' | grep -q 'value: "v9"'
-          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH' | grep -q 'value: "status.platformImages"'
-          echo "$out5" | grep -A1 'INDEX_WRITER_PLATFORM_ENABLED' | grep -q 'value: "true"'
-          [ "$(echo "$out5" | grep -c 'verbs: \[get, list, watch, create, update, patch\]')" = 1 ]   # still only the writer's configmaps
-          [ "$(echo "$out5" | grep -c 'resourceNames: \["obj1"\]')" = 1 ]
-          out5b=$(helm template t $c $pf --set $ps.object.group=g.example --set $ps.object.resource=things --set $ps.statusPath=status.imgs --set hostMeter.platformBlueprint=base)
-          echo "$out5b" | grep -q 'resources: \["things"\]'
-          echo "$out5b" | grep -q 'apiGroups: \["g.example"\]'
-          echo "$out5b" | grep -A1 'INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH' | grep -q 'value: "status.imgs"'
-          absent "$out5b" 'resources: \["\*"\]'
-          refuse $pf --set $ps.bogus=1
-          refuse $pf --set $ps.statusPath=
-          refuse $pf --set $ps.compositionDefinition.name=x   # the old key: no alias
-          refuse $pf --set $ps.object.bogus=1
-          # Footprint alert: off by default; on, a metric-free log Alert and the meter's env; never
-          # on without a size (the default 0 is refused, there is no sane default).
-          absent "$out3" 'platform-footprint'
-          absent "$out3" 'PLATFORM_FOOTPRINT'
-          fp="$hm --set hostMeter.platformFootprint.enabled=true --set hostMeter.platformFootprint.cpuCores=4 --set hostMeter.platformFootprint.memoryGiB=8"
-          out6=$(helm template t $c $fp)
-          echo "$out6" | grep -q 'name: t-cmp-usage-collector-platform-footprint$'
-          echo "$out6" | grep -q "Body LIKE '%cmp.platform_footprint.exceeded%'"
-          echo "$out6" | grep -A1 'PLATFORM_FOOTPRINT_CPU_CORES' | grep -q 'value: "4"'
-          echo "$out6" | grep -A1 'PLATFORM_FOOTPRINT_MEMORY_GIB' | grep -q 'value: "8"'
-          echo "$out6" | grep -A1 'PLATFORM_FOOTPRINT_FACTOR' | grep -q 'value: "1.5"'
-          absent "$(helm template t $c $fp --set hostMeter.platformFootprint.alert.enabled=false)" 'platform-footprint'
-          refuse $hm --set hostMeter.platformFootprint.enabled=true                       # no expected size
-          refuse $fp --set hostMeter.platformFootprint.factor=0
-          refuse $fp --set hostMeter.platformFootprint.alert.threshold=0
-          refuse $fp --set hostMeter.platformFootprint.bogus=1
-          refuse $hm --set hostMeter.platformFootprint.cpuCores=-1
-          # the footprint also works with the OpenStack collector off
-          helm template cmp-usage-collector $c --set showback.url=http://x --set collector.enabled=false --set hostMeter.enabled=true --set hostMeter.platformFootprint.enabled=true --set hostMeter.platformFootprint.cpuCores=4 --set hostMeter.platformFootprint.memoryGiB=8 --set alert=null | grep -q 'platform-footprint'
-          # collector.enabled=false: the host meter alone. Nothing of the OpenStack collector renders,
-          # the host meter keeps its own ServiceAccount, and the default render is unchanged.
+          refuse $hm --set hostMeter.indexWriter.enabled=true                # removed with the image index
+          refuse $hm --set hostMeter.platformFootprint.enabled=true          # removed with the platform set
+          refuse $hm --set hostMeter.platformBlueprint=x
+          # the collector's Service selects the collector only, never the meter
+          echo "$out3" | grep -A25 '^kind: Service$' | grep -q 'app.kubernetes.io/component: collector'
+          [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: host-meter$')" -ge 2 ]
+          # collector.enabled=false: the sandbox meter alone. Nothing of the OpenStack collector renders
+          # and the meter keeps its own ServiceAccount.
           ho="--set showback.url=http://x --set collector.enabled=false --set hostMeter.enabled=true"
           out4=$(helm template cmp-usage-collector $c $ho)
-          echo "$out4" | grep -q 'command: \["/bin/host-meter", "meter"\]'
           echo "$out4" | grep -A3 '^kind: ServiceAccount$' | grep -q 'name: cmp-usage-collector-host-meter$'
           [ "$(echo "$out4" | grep -c '^kind: ServiceAccount')" = 1 ]
           [ "$(echo "$out4" | grep -c '^kind: ClusterRoleBinding')" = 1 ]
           [ "$(echo "$out4" | grep -c '^kind: Deployment')" = 1 ]
           for k in Service Alert ClusterPolicy Namespace; do absent "$out4" "^kind: $k\$"; done
-          for n in collector-discovery reader-store leader-election child-kubeconfig-grant cmp-usage-readers 'component: collector' CMP_USAGE_COLLECTOR_HEALTH_ CMP_USAGE_COLLECTOR_READER 'cmp.integrity' 'cmp.health'; do absent "$out4" "$n"; done
-          # the collector's own values are not required when it is off; the host meter's still are
+          for n in collector-discovery reader-store leader-election child-kubeconfig-grant cmp-usage-readers 'component: collector' CMP_USAGE_COLLECTOR_HEALTH_ CMP_USAGE_COLLECTOR_READER 'cmp.integrity' 'cmp.health' child-reader; do absent "$out4" "$n"; done
+          # the collector's own values are not required when it is off; the meter's still are
           helm template cmp-usage-collector $c $ho --set health.clickhouse.existingSecret= --set child=null --set integrity=null >/dev/null
           refuse --set collector.enabled=false --set hostMeter.enabled=true   # showback.url stays required
           refuse --set showback.url=http://x --set collector.enabled=false     # nothing left to deploy
-          refuse --set showback.url=http://x $H --set collector.enabled=false --set hostMeter.enabled=false
+          refuse --set showback.url=http://x $H --set collector.enabled=false --set hostMeter.enabled=false --set childReader.enabled=false
           refuse $ho --set collector.bogus=1
           refuse --set showback.url=http://x $H --set collector.enabled=true --set child=null   # still required when on
-          # both on: the collector's resources are all there, the same as with the host meter off
-          grep -q 'collector-discovery' <<<"$out3"
-          grep -q '^kind: ClusterPolicy' <<<"$out3"
+          # both on: the collector's resources are all there, the same as with the meter off
+          grep -q 'collector-discovery' <<<"$(helm template t $c $hm)"
+          grep -q '^kind: ClusterPolicy' <<<"$(helm template t $c $hm)"
+          # Child reader: off by default, byte-identical default render (nothing of it appears).
+          cr="--set showback.url=http://x $H --set childReader.enabled=true"
+          absent "$out" 'child-reader'
+          absent "$out3" 'child-reader'
+          out7=$(helm template t $c $cr)
+          echo "$out7" | grep -q 'command: \["/bin/host-meter", "child-reader"\]'
+          echo "$out7" | grep -q 'name: t-cmp-usage-collector-child-reader$'
+          # RBAC: SelfserviceKrateo and MeterDefinitions cluster-wide (list/watch), and no Secret in
+          # the reader's ClusterRole; the Secret is granted per tenant namespace, by name, by Kyverno.
+          echo "$out7" | grep -q 'resources: \["selfservicekrateoes"\]'
+          echo "$out7" | grep -q 'resources: \[meterdefinitions\]'
+          echo "$out7" | grep -A60 'name: t-cmp-usage-collector-child-reader-secret-grant' | grep -q 'resourceNames: \["{{request.object.status.childAccess.secretRef.name}}"\]'
+          absent "$(helm template t $c $cr --set childReader.secretAccess=none)" 'child-reader-secret-grant'
+          refuse $cr --set childReader.secretAccess=cluster                 # no cluster-wide Secret access
+          refuse $cr --set childReader.bogus=1
+          refuse $cr --set childReader.concurrency=0
+          refuse $cr --set childReader.poll=soon
+          refuse $cr --set childReader.networkPolicy.enabled=true           # no child API endpoints
+          out8=$(helm template t $c $cr --set childReader.networkPolicy.enabled=true --set 'childReader.networkPolicy.childAPI.to[0].ipBlock.cidr=10.8.0.0/16')
+          echo "$out8" | grep -q '^kind: NetworkPolicy'
+          echo "$out8" | grep -q 'cidr: 10.8.0.0/16'
+          absent "$out7" '^kind: NetworkPolicy'
+          # the reader alone, with the OpenStack collector off
+          helm template cmp-usage-collector $c --set showback.url=http://x --set collector.enabled=false --set childReader.enabled=true >/dev/null
+
+  # No vendor-specific child-cluster label may appear where the child reader and the chart live: the
+  # reader reads children through the contract (status.childAccess), never through a substrate's own
+  # labels. The OpenStack adapter's own files are the only exceptions, listed one by one.
+  no-vcluster-labels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: no 'vcluster.loft.sh' outside the listed OpenStack adapter files
+        run: |
+          set -euo pipefail
+          allow=$(grep -Ev '^[[:space:]]*(#|$)' .github/vcluster-label-allowlist.txt)
+          hits=$(grep -rIl 'vcluster\.loft\.sh' main.go cmd internal helm Dockerfile Makefile || true)
+          bad=""
+          for f in $hits; do
+            if ! grep -qxF "$f" <<<"$allow"; then bad="$bad $f"; fi
+          done
+          if [ -n "$bad" ]; then echo "::error::'vcluster.loft.sh' in:$bad (only the files in .github/vcluster-label-allowlist.txt may carry it)"; exit 1; fi
+          # an allow-listed file that no longer carries the string must leave the list
+          for f in $allow; do
+            if ! grep -qI 'vcluster\.loft\.sh' "$f"; then echo "::error::$f is allow-listed but no longer carries the string: remove it from the list"; exit 1; fi
+          done
+          # the child reader, the sandbox meter and the chart never carry it
+          for d in internal/childreader internal/sandbox internal/showback internal/blueprintindex cmd/host-meter helm; do
+            if grep -rIn 'vcluster\.loft\.sh' "$d"; then echo "::error::'vcluster.loft.sh' in $d"; exit 1; fi
+          done
 
   # The collector's own client with a projected ServiceAccount token against showback's real
   # TokenReview authorization (showback 0.3.0, the first release that enforces it).

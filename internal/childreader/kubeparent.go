@@ -1,0 +1,249 @@
+package childreader
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
+)
+
+// TenantUserLabel is the tenant identity on the namespace of a composition: nothing read from
+// inside a child decides a tenant.
+const TenantUserLabel = "krateo.io/tenant-user"
+
+// MeterDefinitionGVR is where showback publishes the meter definitions.
+var MeterDefinitionGVR = schema.GroupVersionResource{Group: "showback.krateo.io", Version: "v1alpha1", Resource: "meterdefinitions"}
+
+// KubeParent is the Parent over client-go interfaces (real or fake). Every call is a read.
+type KubeParent struct {
+	CS   kubernetes.Interface
+	Dyn  dynamic.Interface
+	Disc discovery.DiscoveryInterface
+	// Kind is the composition kind that publishes status.childAccess (default SelfserviceKrateo).
+	Kind string
+	// RecordsNamespace holds the blueprint records (default blueprintindex.Namespace).
+	RecordsNamespace string
+}
+
+func (p *KubeParent) kind() string {
+	if p.Kind != "" {
+		return p.Kind
+	}
+	return "SelfserviceKrateo"
+}
+
+func (p *KubeParent) recordsNS() string {
+	if p.RecordsNamespace != "" {
+		return p.RecordsNamespace
+	}
+	return blueprintindex.Namespace
+}
+
+// Children implements Parent. The served versions of the composition group are discovered, never
+// assumed: the kind is listed in each version that serves it and the answers are merged by UID,
+// preferring the version in which status.childAccess is present (an older schema version may
+// prune it).
+func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
+	groups, err := p.Disc.ServerGroups()
+	if err != nil {
+		return nil, fmt.Errorf("discovery: %w", err)
+	}
+	var gvrs []schema.GroupVersionResource
+	for _, g := range groups.Groups {
+		if g.Name != CompositionGroup {
+			continue
+		}
+		for _, v := range g.Versions {
+			l, err := p.Disc.ServerResourcesForGroupVersion(v.GroupVersion)
+			if err != nil {
+				continue
+			}
+			for _, r := range l.APIResources {
+				if r.Kind == p.kind() && r.Namespaced {
+					gvrs = append(gvrs, schema.GroupVersionResource{Group: g.Name, Version: v.Version, Resource: r.Name})
+					break
+				}
+			}
+		}
+	}
+	if len(gvrs) == 0 {
+		return nil, nil
+	}
+	tenants, err := p.tenantNamespaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byUID := map[string]Child{}
+	var firstErr error
+	listed := 0
+	for _, gvr := range gvrs {
+		var items []unstructured.Unstructured
+		opts := metav1.ListOptions{Limit: pageSize}
+		var lerr error
+		for {
+			l, err := p.Dyn.Resource(gvr).List(ctx, opts)
+			if err != nil {
+				lerr = err
+				break
+			}
+			items = append(items, l.Items...)
+			if l.GetContinue() == "" {
+				break
+			}
+			opts.Continue = l.GetContinue()
+		}
+		if lerr != nil {
+			if firstErr == nil {
+				firstErr = lerr
+			}
+			continue
+		}
+		listed++
+		for i := range items {
+			c, ok := parseChild(&items[i], tenants)
+			if !ok {
+				continue
+			}
+			if prev, seen := byUID[c.UID]; seen && (prev.Access != nil || c.Access == nil) {
+				continue
+			}
+			byUID[c.UID] = c
+		}
+	}
+	if listed == 0 {
+		return nil, fmt.Errorf("list %s: %w", p.kind(), firstErr)
+	}
+	out := make([]Child, 0, len(byUID))
+	for _, c := range byUID {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UID < out[j].UID })
+	return out, nil
+}
+
+func (p *KubeParent) tenantNamespaces(ctx context.Context) (map[string]string, error) {
+	l, err := p.CS.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: TenantUserLabel})
+	if err != nil {
+		return nil, fmt.Errorf("list namespaces: %w", err)
+	}
+	out := map[string]string{}
+	for _, ns := range l.Items {
+		if v := ns.Labels[TenantUserLabel]; v != "" {
+			out[ns.Name] = v
+		}
+	}
+	return out, nil
+}
+
+// parseChild reads one composition. ok is false when its namespace carries no tenant label: such
+// a composition has no tenant to report under.
+func parseChild(u *unstructured.Unstructured, tenants map[string]string) (Child, bool) {
+	tenant := tenants[u.GetNamespace()]
+	if tenant == "" {
+		return Child{}, false
+	}
+	c := Child{UID: string(u.GetUID()), Name: u.GetName(), Namespace: u.GetNamespace(), Tenant: tenant,
+		APIVersion: u.GetAPIVersion(), Kind: u.GetKind(), Created: u.GetCreationTimestamp().UTC()}
+	if dt := u.GetDeletionTimestamp(); dt != nil {
+		t := dt.UTC()
+		c.Deleting = &t
+	}
+	ca, ok, _ := unstructured.NestedMap(u.Object, "status", "childAccess")
+	if !ok {
+		return c, true
+	}
+	if v, _ := ca["version"].(string); v != "v1" {
+		return c, true
+	}
+	sr, _ := ca["secretRef"].(map[string]any)
+	name, _ := sr["name"].(string)
+	key, _ := sr["key"].(string)
+	if name == "" || key == "" {
+		return c, true
+	}
+	access := &ChildAccess{Version: "v1", SecretRef: SecretRef{Name: name, Key: key}}
+	access.Identity, _ = ca["identity"].(string)
+	if s, _ := ca["observedAt"].(string); s != "" {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			access.ObservedAt = t
+		}
+	}
+	c.Access = access
+	return c, true
+}
+
+// MeterDefinitions implements Parent. A cluster without the CRD has no definitions.
+func (p *KubeParent) MeterDefinitions(ctx context.Context) ([]MeterDefinition, int, error) {
+	var items []unstructured.Unstructured
+	opts := metav1.ListOptions{Limit: pageSize}
+	for {
+		l, err := p.Dyn.Resource(MeterDefinitionGVR).List(ctx, opts)
+		if err != nil {
+			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+				return nil, 0, nil
+			}
+			return nil, 0, fmt.Errorf("list meterdefinitions: %w", err)
+		}
+		items = append(items, l.Items...)
+		if l.GetContinue() == "" {
+			break
+		}
+		opts.Continue = l.GetContinue()
+	}
+	var defs []MeterDefinition
+	invalid := 0
+	for i := range items {
+		d, err := ParseMeterDefinition(&items[i])
+		if err != nil {
+			invalid++
+			continue
+		}
+		defs = append(defs, d)
+	}
+	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
+	return defs, invalid, nil
+}
+
+// KindMap implements Parent.
+func (p *KubeParent) KindMap(ctx context.Context) (map[string]KindEntry, error) {
+	l, err := p.CS.CoreV1().ConfigMaps(p.recordsNS()).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list blueprint records: %w", err)
+	}
+	out := map[string]KindEntry{}
+	for kind, e := range blueprintindex.BuildKindMap(l.Items) {
+		out[kind] = KindEntry{Blueprint: e.Blueprint, Adapter: e.Metering == blueprintindex.ModeAdapter}
+	}
+	return out, nil
+}
+
+// Kubeconfig implements Parent: a get of one Secret by name (the collector holds `get` on these
+// Secrets by resourceNames in the tenant namespace, never a list or a watch).
+func (p *KubeParent) Kubeconfig(ctx context.Context, namespace string, ref SecretRef) ([]byte, error) {
+	s, err := p.CS.CoreV1().Secrets(namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, noCred("secret %s/%s not found", namespace, ref.Name)
+		}
+		if apierrors.IsForbidden(err) {
+			return nil, noCred("secret %s/%s is not readable by the collector", namespace, ref.Name)
+		}
+		return nil, fmt.Errorf("read secret %s/%s: %w", namespace, ref.Name, err)
+	}
+	b := s.Data[ref.Key]
+	if len(b) == 0 {
+		return nil, noCred("secret %s/%s has no key %q", namespace, ref.Name, ref.Key)
+	}
+	return b, nil
+}

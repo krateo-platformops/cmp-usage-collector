@@ -9,8 +9,9 @@ imagePullSecrets: []
 # The OpenStack usage collector (Deployment, Service, ServiceAccount, RBAC, the integrity and
 # health Alerts, the child-kubeconfig Kyverno grant). false: none of it is rendered and the values
 # only it reads (child, reader, integrity, alert, health, rbac, serviceAccount, replicaCount,
-# resources ...) are not read. At least one of collector.enabled and hostMeter.enabled must be
-# true. showback.url, record, collection.httpTimeout and image stay required by the host meter.
+# resources ...) are not read. At least one of collector.enabled, hostMeter.enabled and
+# childReader.enabled must be true. showback.url, record, collection.httpTimeout and image stay
+# required by the sandbox meter and the child reader.
 collector:
   enabled: true
 
@@ -253,54 +254,31 @@ securityContext:
     drop:
       - ALL
 
-# The host meter and the blueprint image index writer (docs/host-meter.md): a second and a third
-# Deployment of this chart, each with its own ServiceAccount. Off by default.
+# The sandbox meter (docs/host-meter.md): a Deployment with its own read-only ServiceAccount that
+# meters the sandbox run namespaces the platform creates and stamps on the host cluster, under the
+# tenant the platform stamped on them. It reads nothing else of the host: tenant children are read
+# by the child reader below. Off by default.
 hostMeter:
   enabled: false
-  # UsageRecord.source of the meter's rows. UsageRecord.org is record.org.
+  # UsageRecord.source of the rows (also the child reader's compute rows). UsageRecord.org is
+  # record.org.
   source: host-meter
   # The usage window: must equal the price list's window (same rule as collection.interval).
   interval: 5m
-  # Sampling period of the kubelet stats, pods and PVCs inside a window.
+  # Sampling period of the run namespaces' pods and PVCs inside a window.
   tick: 30s
-  # A window is closed (written) this long after it ends, so the last kubelet status is in.
+  # A window is closed (written) this long after it ends, so the last pod state is in.
   grace: 30s
   # A window the host could not be read for is retried this long, then counted as a gap.
   maxLate: 10m
   # The emitted metrics. Emit only metrics that have a price row: an unpriced metric lands in
   # showback_unrated by design.
-  metrics: [compute.cpu, compute.memory, storage.pvc, blueprint.active]
-  # The index entry (blueprint-images-<name>) whose digests are the child's platform components:
-  # metered as blueprint=_platform.
-  platformBlueprint: platform
+  metrics: [compute.cpu, compute.memory, storage.pvc]
   # Compute and log, post nothing.
   dryRun: false
   index:
-    # Where the blueprint records and the image index live.
+    # Where the blueprint records live (approved digest and metering mode per blueprint).
     namespace: krateo-blueprint-records
-  # The platform's blueprint rollout ConfigMap, read-only by name: <blueprint>.stage and
-  # <blueprint>.tenants say which tenants hold which blueprint (the meter bills a blueprint's
-  # fee only to a tenant that holds it); <blueprint>.tested-digest gates sandbox observations.
-  rollout:
-    namespace: krateo-system
-    name: blueprint-rollout
-  # A signal, never a billing input: a tenant whose _platform CPU or memory in a window exceeds
-  # factor x the expected footprint is flagged (gauge host_meter_platform_footprint_ratio, a log
-  # line, and the Alert below). A tenant that runs general-purpose images the platform also runs
-  # gets them metered as _platform; this makes an abnormal amount of that visible.
-  platformFootprint:
-    enabled: false
-    # The expected _platform usage of one tenant. Required (> 0) when enabled: there is no sane
-    # default, size it from a healthy tenant.
-    cpuCores: 0
-    memoryGiB: 0
-    factor: 1.5
-    # The Alert (alert-provider) on the log marker, in alert.namespace for alert.serviceName.
-    alert:
-      enabled: true
-      interval: 1h
-      # Flagged windows (one log line per tenant, resource and window) within the interval.
-      threshold: 3
   resources:
     requests:
       cpu: 20m
@@ -308,65 +286,73 @@ hostMeter:
     limits:
       cpu: 200m
       memory: 256Mi
-  # The only identity that may write the index (an admission policy, shipped separately, pins
-  # writes to this ServiceAccount). Off until that policy is in place.
-  indexWriter:
+
+# The child reader (docs/child-reader.md): reads each tenant child through the read-only
+# credential that the tenant's SelfserviceKrateo publishes (status.childAccess) and posts compute
+# rows (source hostMeter.source), resource ledger revisions, observed totals and heartbeats to
+# showback. Off by default: the render with childReader.enabled=false has none of it.
+childReader:
+  enabled: false
+  # How often one child is read (plus up to `jitter`), and how many are read at once.
+  poll: 60s
+  jitter: 10s
+  concurrency: 4
+  # Timeout of each request to a child API server.
+  timeout: 20s
+  # How often the children, the MeterDefinitions and the blueprint records are re-read.
+  refresh: 1m
+  # The compute window (must equal the price list's window), and how long after it ends it is
+  # written, and how long an unwritable window is retried before it is a counted gap.
+  interval: 5m
+  grace: 90s
+  maxLate: 10m
+  # The parent composition that stands for one tenant child and publishes status.childAccess.
+  # Its served versions are discovered, never pinned.
+  composition:
+    group: composition.krateo.io
+    kind: SelfserviceKrateo
+    # The RBAC resource (plural, lower case) of kind.
+    resource: selfservicekrateoes
+  # The child namespace whose pods are the child composition itself, and the blueprint they are
+  # attributed to.
+  platformNamespace: krateo-system
+  platformBlueprint: selfservice-krateo
+  # Where the blueprint records live (composition Kind -> blueprint, and the metering mode).
+  index:
+    namespace: krateo-blueprint-records
+  # Compute and log, post nothing.
+  dryRun: false
+  # Reading the credential Secret named by status.childAccess is granted per tenant, never
+  # cluster-wide:
+  #   kyverno: a Kyverno ClusterPolicy generates, in each tenant namespace, a Role allowing `get`
+  #            on exactly the Secret that composition's status.childAccess.secretRef names
+  #            (resourceNames) and a RoleBinding to this Deployment's ServiceAccount.
+  #   none:    nothing is granted; bind it yourself.
+  # There is deliberately no cluster-wide option.
+  secretAccess: kyverno
+  kyverno:
+    # Aggregate the permissions the generation needs into Kyverno's background controller
+    # (read the composition, manage Roles/RoleBindings, `get` Secrets: RBAC requires the granter
+    # to hold what it grants). false: Kyverno's own values must grant them.
+    aggregateToBackgroundController: true
+  # Egress for the reader's pods. Off: no NetworkPolicy. On: DNS, the parent API server
+  # (kubeAPI.to), showback (showback.to) and the child API servers (childAPI.to, required) are
+  # the only egress; `to` entries are NetworkPolicy peers (ipBlock, namespaceSelector, podSelector).
+  networkPolicy:
     enabled: false
-    serviceAccount:
-      # FIXED, not derived from the release name, so an admission guard can name it:
-      # the writer's username is system:serviceaccount:<release namespace>:<this name>.
-      name: cmp-usage-collector-index-writer
-    # Sandbox run namespaces are short-lived, so they are polled, not swept hourly.
-    interval: 15s
-    # Read status.chartImages of the CompositionDefinitions.
-    compositionDefinitions: true
-    # The platform source: one object that carries the platform's installed image digests in a
-    # status field (status.platformImages: {digests, pods, missingImageID}, projected onto it by a
-    # RESTAction), feeding the hostMeter.platformBlueprint entry (the images metered as
-    # _platform). The digests are what the platform's pods actually run, overrides included. It
-    # needs no blueprint record, and while it is on the record and sandbox sources never write that
-    # entry. Only sha256:<64 hex> digests are taken; anything else is dropped and counted. An
-    # absent object or field leaves the previous entry untouched. Off by default.
-    # When enabled, version, namespace and name are required (no default, no discovery: the
-    # served version of a composition changes per release, and an unqualified read can hit an old
-    # one). The chart renders a Role with get on this one resource name, nothing wider.
-    platform:
-      enabled: false
-      object:
-        group: composition.krateo.io
-        version: ""      # required when enabled, no default
-        resource: installers
-        namespace: ""    # required when enabled
-        name: ""         # required when enabled
-      # Dotted path of the field on the object.
-      statusPath: status.platformImages
-      # The Alert (alert-provider) on the log marker cmp.index.platform_stale, in alert.namespace
-      # for alert.serviceName. The marker repeats once a minute while the source is stale, so
-      # 30 in 1h means stale for at least 30 minutes.
-      alert:
-        enabled: true
-        interval: 1h
-        threshold: 30
-    # Tenant-scoped image claims: images a tenant's own compositions run (an overridden image
-    # digest, say), recorded per tenant in blueprint-tenant-images-<tenant>. The global index
-    # always wins, and a claim needs the host to have run the digest in the tenant's namespace, in a
-    # pod carrying that composition's krateo.io/composition-id, and the tenant to hold the
-    # blueprint's grant. The composition list is read from the PARENT only: the per-composition
-    # breakdown projected on the tenant's own object in its host namespace. The collector never
-    # opens a child and holds no child credential. Off by default.
-    tenantClaims:
-      enabled: false
-      interval: 1m
-      projectionGroup: composition.krateo.io
-      projectionKind: SelfserviceKrateo
-      # The RBAC resource (plural, lower case) of projectionKind.
-      projectionResource: selfservicekrateoes
-      # Status field listing, per composition, {compositionId, group, kind, namespace, images: [kubelet imageID strings]}.
-      imagesField: runningImagesByComposition
-    resources:
-      requests:
-        cpu: 10m
-        memory: 32Mi
-      limits:
-        cpu: 100m
-        memory: 128Mi
+    kubeAPI:
+      to: []
+      ports: [443, 6443]
+    showback:
+      to: []
+      ports: [8080]
+    childAPI:
+      to: []
+      ports: [443, 6443, 8443]
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi

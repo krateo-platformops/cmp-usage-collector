@@ -1,0 +1,34 @@
+name: e2e-child-reader
+
+# The kind proof of the child reader (hack/kind/e2e-child-reader.sh): a disposable plain kind
+# cluster plays the parent and the child, the real reader runs as the host-meter binary, a fake
+# showback records what it posts, and the contract is asserted (compute rows per composition, the
+# observed totals, the ledger, the heartbeat failure classes). Takes about 8 minutes.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - name: kind e2e
+        run: bash hack/kind/e2e-child-reader.sh
+      - name: logs on failure
+        if: failure()
+        run: |
+          for f in hack/.work/child-reader/reader.log hack/.work/child-reader/fake-showback.err; do echo "=== $f"; tail -n 80 "$f" 2>/dev/null | cut -c1-400; done
