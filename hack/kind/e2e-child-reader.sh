@@ -203,6 +203,7 @@ rev "$SKUID" "" | jq -e '.type=="composition" and .blueprint=="selfservice-krate
 SVC=$(k -n apps get service svc-a -o jsonpath='{.metadata.uid}')
 rev "$SVC" net.service | jq -e '.type=="managed-resource" and .composition_id=="'"$WEBUID"'" and .attributes.class=="ClusterIP" and .quantity==1 and .unit=="service" and .ended_at==null' >/dev/null && pass "MeterDefinition row: class from spec.type, owned by the composition" || fail "service revision: $(rev "$SVC" net.service)"
 jq -e 'select(.endpoint=="observed") | .rows[] | select(.feed=="external" and .metric=="net.service" and .quantity>=2)' "$LOG" >/dev/null && pass "observed external counts ALL objects of the kind (kubernetes, kube-dns, svc-a)" || fail "observed external count"
+wait_for 40 "MeterDefinition status carries the counts (1 child watching, all Services observed)" bash -c "kubectl --kubeconfig '$KCFG' get meterdefinition services -o json | jq -e '.status.childrenWatched==1 and .status.objectsObserved>=2'"
 k -n apps delete service svc-a >/dev/null
 wait_for 40 "a deleted object ends its row (estimated)" bash -c "jq -e 'select(.endpoint==\"resources\") | .revisions[] | select(.resource_id==\"$SVC\" and .ended_at!=null and .ended_estimated==true)' '$LOG'"
 

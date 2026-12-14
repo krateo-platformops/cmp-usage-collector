@@ -12,6 +12,9 @@ Update your values before upgrading.
   revisions from `showback.krateo.io` MeterDefinitions (poll-and-diff against `GET /v1/resources?open=true`),
   observed totals and heartbeats with the failure classes `unreachable`, `unauthorized`, `forbidden_kind`,
   `no_credential` and `never_observed` (`ok` only after a complete snapshot). See `docs/child-reader.md`.
+- **MeterDefinition status counts**: the child reader writes `status.childrenWatched` and
+  `status.objectsObserved` on each MeterDefinition (merge patch on `/status` naming only those two fields,
+  on change, at most once a minute per definition). RBAC: `patch` on `meterdefinitions/status`.
 - **Chart**: `childReader.*` values; RBAC to list/watch the composition kind and MeterDefinitions
   cluster-wide and no Secret read; a Kyverno policy that generates, per tenant namespace, a Role with `get`
   on exactly the Secret the composition names (`childReader.secretAccess=kyverno|none`); an optional egress

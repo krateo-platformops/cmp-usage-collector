@@ -29,6 +29,11 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
   once before it calls the child `unauthorized`. Nothing is written to disk or logged.
 - **MeterDefinitions.** `showback.krateo.io/v1alpha1` `MeterDefinition`, cluster-scoped, read from the
   parent. An invalid definition is skipped and counted (`child_reader_meter_definitions_invalid`).
+  The reader also publishes, on each definition's status subresource, `status.childrenWatched` (children
+  that could list the kind in their last poll) and `status.objectsObserved` (objects of that kind listed
+  across them). The write is a merge patch naming only those two fields (the `Ready` condition is
+  showback's), sent only when a value changed and at most once a minute per definition, and not before
+  every child has been polled once. A child whose last snapshot failed does not count as watching.
 
 ## What it does every poll (60 s per child, plus jitter, at most `concurrency` at once)
 
@@ -113,7 +118,7 @@ helm install cmp-usage-collector ... --set childReader.enabled=true --set showba
 showback must list the reader's ServiceAccount (`<fullname>-child-reader`) as a writer for the sources
 `host-meter` (compute rows) and `ledger-reader` (resources, observed, heartbeat). Grants: see
 `helm/cmp-usage-collector/templates/child-reader.yaml` (cluster-wide list/watch of the composition kind and
-of MeterDefinitions, no Secret) and `child-reader-secret-grant.yaml` (a Kyverno policy that generates, per
+of MeterDefinitions, patch on `meterdefinitions/status`, no Secret) and `child-reader-secret-grant.yaml` (a Kyverno policy that generates, per
 tenant namespace, a Role with `get` on exactly the Secret that composition names, and its RoleBinding).
 With `childReader.networkPolicy.enabled`, egress is limited to DNS, the parent API server
 (`kubeAPI.to`), showback (`showback.to`) and the child API servers (`childAPI.to`, required).

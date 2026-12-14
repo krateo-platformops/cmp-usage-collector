@@ -110,6 +110,10 @@ type Parent interface {
 	Children(ctx context.Context) ([]Child, error)
 	// MeterDefinitions lists the valid definitions; invalid counts the ones skipped.
 	MeterDefinitions(ctx context.Context) (defs []MeterDefinition, invalid int, err error)
+	// SetMeterStatus merge-patches status.childrenWatched and status.objectsObserved of one
+	// MeterDefinition on its status subresource. It touches no other field: the conditions are
+	// showback's.
+	SetMeterStatus(ctx context.Context, name string, childrenWatched, objectsObserved int) error
 	// KindMap reads the blueprint records.
 	KindMap(ctx context.Context) (kinds map[string]KindEntry, err error)
 	// Kubeconfig reads one key of one Secret by name. ErrNoCredential when it is not there.

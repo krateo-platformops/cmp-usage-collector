@@ -2,6 +2,7 @@ package childreader
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -11,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -25,7 +27,7 @@ const TenantUserLabel = "krateo.io/tenant-user"
 // MeterDefinitionGVR is where showback publishes the meter definitions.
 var MeterDefinitionGVR = schema.GroupVersionResource{Group: "showback.krateo.io", Version: "v1alpha1", Resource: "meterdefinitions"}
 
-// KubeParent is the Parent over client-go interfaces (real or fake). Every call is a read.
+// KubeParent is the Parent over client-go interfaces (real or fake). Every call is a read, but SetMeterStatus.
 type KubeParent struct {
 	CS   kubernetes.Interface
 	Dyn  dynamic.Interface
@@ -213,6 +215,18 @@ func (p *KubeParent) MeterDefinitions(ctx context.Context) ([]MeterDefinition, i
 	}
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
 	return defs, invalid, nil
+}
+
+// SetMeterStatus implements Parent: a JSON merge patch on the status subresource whose body names
+// the two counts and nothing else, so showback's conditions are never touched.
+func (p *KubeParent) SetMeterStatus(ctx context.Context, name string, childrenWatched, objectsObserved int) error {
+	body, err := json.Marshal(map[string]any{"status": map[string]any{
+		"childrenWatched": childrenWatched, "objectsObserved": objectsObserved}})
+	if err != nil {
+		return err
+	}
+	_, err = p.Dyn.Resource(MeterDefinitionGVR).Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{}, "status")
+	return err
 }
 
 // KindMap implements Parent.

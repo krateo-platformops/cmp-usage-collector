@@ -55,6 +55,9 @@ tests:
             - apiGroups: [showback.krateo.io]
               resources: [meterdefinitions]
               verbs: [list, watch]
+            - apiGroups: [showback.krateo.io]
+              resources: [meterdefinitions/status]
+              verbs: [patch]
   - it: generates a per-tenant Role with get on the named Secret only (Kyverno)
     set:
       childReader.enabled: true

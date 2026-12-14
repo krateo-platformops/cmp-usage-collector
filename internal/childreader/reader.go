@@ -119,6 +119,7 @@ type Reader struct {
 	kinds       map[string]KindEntry
 	lastRefresh time.Time
 	closing     map[string]struct{} // tenants whose rows must be ended (their child is gone)
+	status      map[string]meterStatus
 	sem         chan struct{}
 	wg          sync.WaitGroup
 }
@@ -135,6 +136,11 @@ type childState struct {
 
 	acc     *Accumulator
 	pending []Closed
+
+	// polled: a snapshot was attempted. kindObjs: objects listed per kind (KindKey) in the last
+	// poll, nil when that poll failed (the kinds could not be listed).
+	polled   bool
+	kindObjs map[string]int
 }
 
 func (r *Reader) now() time.Time {
@@ -186,12 +192,14 @@ func (r *Reader) Step(ctx context.Context) {
 		r.sem = make(chan struct{}, r.Cfg.Concurrency)
 		r.states = map[types.UID]*childState{}
 		r.closing = map[string]struct{}{}
+		r.status = map[string]meterStatus{}
 	}
 	due := r.lastRefresh.IsZero() || now.Sub(r.lastRefresh) >= r.Cfg.Refresh
 	r.mu.Unlock()
 	if due {
 		r.refresh(ctx)
 	}
+	r.writeMeterStatus(ctx, now)
 	r.mu.Lock()
 	var run []*childState
 	for _, st := range r.states {
@@ -415,11 +423,22 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 		st.mu.Unlock()
 	}
 	if fail != nil {
+		st.mu.Lock()
+		st.polled, st.kindObjs = true, nil
+		st.mu.Unlock()
 		r.Metrics.poll(fail.Class)
 		r.Log.Info("child snapshot failed; no heartbeat, nothing is read as zero", "tenant", child.Tenant, "class", fail.Class, "detail", fail.Detail)
 		r.heartbeat(ctx, child.Tenant, fail.Class, fail.Detail, now)
 		return
 	}
+
+	counts := make(map[string]int, len(snap.objs))
+	for k, items := range snap.objs {
+		counts[k] = len(items)
+	}
+	st.mu.Lock()
+	st.polled, st.kindObjs = true, counts
+	st.mu.Unlock()
 
 	rs, cinfo, comps := r.resolve(child, snap, kinds)
 

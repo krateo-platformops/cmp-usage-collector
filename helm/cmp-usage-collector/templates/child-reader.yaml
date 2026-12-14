@@ -6,7 +6,8 @@ it; app.kubernetes.io/component tells the pods apart.
 What it may do on the PARENT, and nothing else:
   - list/watch the compositions that publish status.childAccess (one kind, cluster-wide, every
     tenant namespace), and read tenant Namespaces (the tenant is the krateo.io/tenant-user label);
-  - list/watch the showback MeterDefinitions (cluster-scoped);
+  - list/watch the showback MeterDefinitions (cluster-scoped), and patch their status subresource
+    (the two counts the collector owns; never the conditions);
   - get/list the blueprint record ConfigMaps in childReader.index.namespace;
   - NO Secret here. The credential Secret of each child is granted per tenant namespace, by name,
     by the generated Roles of child-reader-secret-grant.yaml. Never a cluster-wide Secret read.
@@ -43,6 +44,9 @@ rules:
   - apiGroups: [showback.krateo.io]
     resources: [meterdefinitions]
     verbs: [list, watch]
+  - apiGroups: [showback.krateo.io]
+    resources: [meterdefinitions/status]
+    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
