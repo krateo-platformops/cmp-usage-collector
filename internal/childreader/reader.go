@@ -323,7 +323,7 @@ func (r *Reader) applyChildren(ctx context.Context, children []Child, now time.T
 	}
 	// A composition that publishes no usable childAccess is itself reported.
 	for _, c := range noCred {
-		r.heartbeat(ctx, c.Tenant, showback.StatusNoCredential, "the composition publishes no status.childAccess", now)
+		r.heartbeat(ctx, c.Tenant, showback.StatusMissingAccess, "the composition publishes no status.childAccess", now)
 	}
 }
 
@@ -456,7 +456,7 @@ func (r *Reader) session(ctx context.Context, st *childState, child Child) (Chil
 	kc, err := r.Parent.Kubeconfig(ctx, child.Namespace, child.Access.SecretRef)
 	if err != nil {
 		if errors.Is(err, ErrNoCredential) {
-			return nil, &Failure{Class: showback.StatusNoCredential, Detail: err.Error()}
+			return nil, &Failure{Class: showback.StatusMissingAccess, Detail: err.Error()}
 		}
 		return nil, &Failure{Class: showback.StatusUnreachable, Detail: "cannot read the credential Secret on the parent"}
 	}
@@ -475,7 +475,7 @@ func (r *Reader) session(ctx context.Context, st *childState, child Child) (Chil
 		if errors.As(err, &f) {
 			return nil, f
 		}
-		return nil, &Failure{Class: showback.StatusNoCredential, Detail: "the credential does not open a client"}
+		return nil, &Failure{Class: showback.StatusMissingAccess, Detail: "the credential does not open a client"}
 	}
 	served := api.MetricsServed(ctx)
 	st.mu.Lock()

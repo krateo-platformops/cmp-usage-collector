@@ -190,7 +190,7 @@ func TestHeartbeatOnlyAfterACompleteSnapshotAndWithTheFailureClass(t *testing.T)
 			e.parent.defs = []MeterDefinition{{Name: "d", Metric: "m", Unit: "u", Group: "g", Kind: "K", Quantity: Quantity{Value: 1}}}
 			a.errKind["g/K"] = apierrors.NewForbidden(schema.GroupResource{Group: "g", Resource: "ks"}, "", errors.New("no"))
 		}, showback.StatusForbiddenKind},
-		{"no credential", func(e *env, a *fakeAPI) { delete(e.parent.secrets, "tenant-alice/uid-1-reader") }, showback.StatusNoCredential},
+		{"no credential", func(e *env, a *fakeAPI) { delete(e.parent.secrets, "tenant-alice/uid-1-reader") }, showback.StatusMissingAccess},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

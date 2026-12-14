@@ -26,7 +26,7 @@ const (
 	StatusUnreachable   = "unreachable"
 	StatusUnauthorized  = "unauthorized"
 	StatusForbiddenKind = "forbidden_kind"
-	StatusNoCredential  = "no_credential"
+	StatusMissingAccess = "no_credential"
 	StatusNeverObserved = "never_observed"
 )
 

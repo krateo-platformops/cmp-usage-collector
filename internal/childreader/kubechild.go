@@ -38,7 +38,7 @@ type KubeOpener struct {
 func (o KubeOpener) Open(kubeconfig []byte) (ChildAPI, error) {
 	cfg, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
 	if err != nil {
-		return nil, &Failure{Class: showback.StatusNoCredential, Detail: "the kubeconfig does not parse"}
+		return nil, &Failure{Class: showback.StatusMissingAccess, Detail: "the kubeconfig does not parse"}
 	}
 	cfg.Timeout = o.Timeout
 	cfg.UserAgent = "cmp-usage-collector/child-reader"
