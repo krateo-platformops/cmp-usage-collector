@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+**Breaking change (values and binaries):** the host meter's tenant path is replaced by the child reader.
+Update your values before upgrading.
+
+- **New: the child reader** (`childReader.enabled`, default `false`; `host-meter child-reader`). It reads each
+  tenant child through the read-only credential the tenant's SelfserviceKrateo publishes in
+  `status.childAccess`, and posts compute rows (source `host-meter`, per 5-minute window per composition,
+  `max(requested, used)` when the child serves pod metrics, else requests; tag `basis`), resource ledger
+  revisions from `showback.krateo.io` MeterDefinitions (poll-and-diff against `GET /v1/resources?open=true`),
+  observed totals and heartbeats with the failure classes `unreachable`, `unauthorized`, `forbidden_kind`,
+  `no_credential` and `never_observed` (`ok` only after a complete snapshot). See `docs/child-reader.md`.
+- **Chart**: `childReader.*` values; RBAC to list/watch the composition kind and MeterDefinitions
+  cluster-wide and no Secret read; a Kyverno policy that generates, per tenant namespace, a Role with `get`
+  on exactly the Secret the composition names (`childReader.secretAccess=kyverno|none`); an optional egress
+  NetworkPolicy (`childReader.networkPolicy`, `childAPI.to` required when on).
+- **Removed** (values refused by the schema, no alias): the kubelet `/stats/summary` sampler and the
+  `nodes/stats` RBAC, the host pod listing of tenant namespaces, the vcluster label logic, the platform
+  digest set and its writer (`hostMeter.indexWriter`, the `index-writer` mode and Deployment), the platform
+  footprint check (`hostMeter.platformFootprint`) and its Alert, the platform-stale Alert, the per-blueprint
+  image attribution (the image index and the tenant claims), the blueprint rollout read
+  (`hostMeter.rollout`), `hostMeter.platformBlueprint`, and the `blueprint.active` metric.
+- **Kept**: the OpenStack adapter and its health loop, and the sandbox meter (`host-meter sandbox`, was
+  `host-meter meter`): sandbox run namespaces are still metered under the tenant the platform stamped, now
+  on requests (no kubelet read). Record ids of sandbox rows are unchanged.
+- `hostMeter.metrics` no longer accepts `blueprint.active`. At least one of `collector.enabled`,
+  `hostMeter.enabled` and `childReader.enabled` must be true.
+- showback client: `POST /v1/resources`, `GET /v1/resources?open=true`, `POST /v1/observed`,
+  `POST /v1/heartbeat`; `UsageRecord` gains the optional `composition_id`, `blueprint_version` and `class`
+  (omitted when empty; the record id appends `composition_id` and `class` only when non-empty).
+- CI: `e2e-child-reader` (a plain kind cluster as parent and child, a fake showback) replaces
+  `e2e-host-meter`; the `no-vcluster-labels` job fails on any `vcluster.loft.sh` string outside the
+  OpenStack adapter files listed in `.github/vcluster-label-allowlist.txt`; the `crdgen-kind` proof now
+  covers the child reader's network policy rule.
+
 ## 0.7.1
 
 **Deploy 0.7.1, not 0.7.0.** In 0.7.0 the requirement that an enabled platform source names its object

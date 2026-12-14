@@ -1,0 +1,252 @@
+package childreader
+
+import (
+	"sort"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
+)
+
+// Labels read from child objects. They are tenant-writable claims: a forged composition id only
+// moves cost between compositions of the same tenant.
+const (
+	CompositionIDLabel   = "krateo.io/composition-id"
+	CompositionKindLabel = "krateo.io/composition-kind"
+)
+
+// Blueprint names the reader assigns itself.
+const (
+	BlueprintUnattributed = "_unattributed"
+	// ResourceUnattributed is the resource id of usage no composition owns.
+	ResourceUnattributed = "_unattributed"
+)
+
+// compInfo is what a composition id resolves to.
+type compInfo struct {
+	id, kind, version, blueprint string
+	adapter                      bool
+	known                        bool // the kind maps to a blueprint record
+}
+
+// resolver turns a pod or PVC into a Bucket.
+type resolver struct {
+	comps        map[string]compInfo // composition id -> info
+	kinds        map[string]KindEntry
+	platformNS   string
+	platformBP   string
+	parentID     string
+	parentVer    string
+	parentExists bool
+}
+
+// bucket returns the bucket of an object in namespace ns carrying labels, and skip when the
+// object belongs to an adapter-metered blueprint (its adapter is the bill, never this reader).
+func (rs *resolver) bucket(ns string, labels map[string]string) (b Bucket, skip bool) {
+	if ns == rs.platformNS && rs.parentID != "" {
+		// The child's own krateo-system namespace is the child composition itself.
+		return Bucket{CompositionID: rs.parentID, Blueprint: rs.platformBP, Version: rs.parentVer}, false
+	}
+	id := labels[CompositionIDLabel]
+	if id == "" {
+		return Bucket{Blueprint: BlueprintUnattributed}, false
+	}
+	if ci, ok := rs.comps[id]; ok {
+		if ci.adapter {
+			return Bucket{}, true
+		}
+		if !ci.known {
+			return Bucket{CompositionID: id, Blueprint: BlueprintUnattributed, Version: ci.version, Registry: "unknown"}, false
+		}
+		return Bucket{CompositionID: id, Blueprint: ci.blueprint, Version: ci.version}, false
+	}
+	// Not among the compositions the child lists: the composition-kind label through the same
+	// Kind -> blueprint mapping, version unknown.
+	if e, ok := rs.kinds[labels[CompositionKindLabel]]; ok {
+		if e.Adapter {
+			return Bucket{}, true
+		}
+		return Bucket{CompositionID: id, Blueprint: e.Blueprint, Registry: "unknown"}, false
+	}
+	return Bucket{Blueprint: BlueprintUnattributed}, false
+}
+
+// podLevel is the pod's CPU (cores) and memory (GiB): the sum of the regular containers'
+// requests (init and ephemeral containers are ignored), and, when pod metrics are served and
+// hold the pod, max(requested, used).
+func podLevel(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool) (cpu, mem float64, hasUsed bool) {
+	var reqCPU, reqMem float64
+	for _, c := range p.Spec.Containers {
+		reqCPU += c.Resources.Requests.Cpu().AsApproximateFloat64()
+		reqMem += float64(c.Resources.Requests.Memory().Value()) / (1 << 30)
+	}
+	cpu, mem = reqCPU, reqMem
+	if !haveMetrics {
+		return cpu, mem, false
+	}
+	u, ok := usage[p.Namespace+"/"+p.Name]
+	if !ok {
+		return cpu, mem, false
+	}
+	var usedCPU, usedMem float64
+	for _, c := range p.Spec.Containers {
+		usedCPU += u.CPU[c.Name]
+		usedMem += u.MemGiB[c.Name]
+	}
+	return max(reqCPU, usedCPU), max(reqMem, usedMem), true
+}
+
+func running(p *corev1.Pod) bool { return p.Status.Phase == corev1.PodRunning }
+
+func podStart(p *corev1.Pod) time.Time {
+	if p.Status.StartTime != nil {
+		return p.Status.StartTime.UTC()
+	}
+	return time.Time{}
+}
+
+// classifySample turns one snapshot into the accumulator's inputs. The totals are computed over
+// the raw listing, independently of the classification below (adapter-metered workloads are left
+// out of both: their adapter is their bill).
+func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVolumeClaim, usage map[string]PodUsage, haveMetrics bool) ([]PodObs, []PVCObs, Totals) {
+	var tot Totals
+	for i := range pods {
+		p := &pods[i]
+		if !running(p) {
+			continue
+		}
+		if _, skip := rs.bucket(p.Namespace, p.Labels); skip {
+			continue
+		}
+		c, m, _ := podLevel(p, usage, haveMetrics)
+		tot.CPU += c
+		tot.MemGiB += m
+	}
+	var obs []PodObs
+	mounts := map[string][]Bucket{} // ns/claim -> buckets of the pods that mount it
+	skipMount := map[string]bool{}
+	for i := range pods {
+		p := &pods[i]
+		b, skip := rs.bucket(p.Namespace, p.Labels)
+		for _, v := range p.Spec.Volumes {
+			if v.PersistentVolumeClaim == nil {
+				continue
+			}
+			k := p.Namespace + "/" + v.PersistentVolumeClaim.ClaimName
+			if skip {
+				skipMount[k] = true
+			} else {
+				mounts[k] = append(mounts[k], b)
+			}
+		}
+		if skip || !running(p) {
+			continue
+		}
+		c, m, used := podLevel(p, usage, haveMetrics)
+		obs = append(obs, PodObs{Bucket: b, Start: podStart(p), CPU: c, MemGiB: m, HasUsed: used})
+	}
+	var po []PVCObs
+	for i := range pvcs {
+		c := &pvcs[i]
+		if c.Status.Phase != corev1.ClaimBound {
+			continue
+		}
+		q, ok := c.Status.Capacity[corev1.ResourceStorage]
+		if !ok {
+			continue
+		}
+		gib := float64(q.Value()) / (1 << 30)
+		k := c.Namespace + "/" + c.Name
+		var b Bucket
+		if c.Labels[CompositionIDLabel] != "" || c.Namespace == rs.platformNS {
+			var skip bool
+			if b, skip = rs.bucket(c.Namespace, c.Labels); skip {
+				continue
+			}
+		} else if bs := mounts[k]; len(bs) > 0 {
+			b = pickBucket(bs)
+		} else if skipMount[k] {
+			continue // mounted only by adapter-metered workloads
+		} else {
+			b = Bucket{Blueprint: BlueprintUnattributed}
+		}
+		tot.PVCGiB += gib
+		class := "default"
+		if c.Spec.StorageClassName != nil && *c.Spec.StorageClassName != "" {
+			class = *c.Spec.StorageClassName
+		}
+		po = append(po, PVCObs{Bucket: b, Class: class, Start: c.CreationTimestamp.UTC(), GiB: gib})
+	}
+	return obs, po, tot
+}
+
+// pickBucket is the deterministic bucket of a PVC mounted by pods of several buckets: the
+// smallest composition id that has one, else the unattributed bucket.
+func pickBucket(bs []Bucket) Bucket {
+	sort.Slice(bs, func(i, j int) bool {
+		a, b := bs[i], bs[j]
+		if (a.CompositionID == "") != (b.CompositionID == "") {
+			return a.CompositionID != ""
+		}
+		return a.CompositionID < b.CompositionID
+	})
+	return bs[0]
+}
+
+// UsageRecords turns a closed window into showback usage records (source as given, usually
+// host-meter). Rows of the same bucket and metric are already unique.
+func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
+	out := make([]showback.UsageRecord, 0, len(c.Rows))
+	for _, r := range c.Rows {
+		res := r.Bucket.CompositionID
+		if res == "" {
+			res = r.Bucket.Scope
+		}
+		if res == "" {
+			res = ResourceUnattributed
+		}
+		tags := map[string]string{"basis": r.Basis}
+		if r.Bucket.CompositionID != "" {
+			tags["composition_id"] = r.Bucket.CompositionID
+		}
+		if r.Bucket.Version != "" {
+			tags["blueprint_version"] = r.Bucket.Version
+		}
+		if r.Bucket.Registry != "" {
+			tags["registry"] = r.Bucket.Registry
+		}
+		if r.Metric == MetricPVC {
+			res += "/" + r.Class
+			tags["storage_class"] = r.Class
+		}
+		out = append(out, showback.UsageRecord{
+			RecordID: showback.RecordIDFor(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, r.Bucket.CompositionID, ""),
+			Org:      org, Tenant: tenant, Blueprint: r.Bucket.Blueprint, ResourceID: res,
+			Metric: r.Metric, Quantity: r.Quantity, Unit: r.Unit, WindowStart: c.Start, WindowEnd: c.End,
+			Tags: tags, Source: source,
+			CompositionID: r.Bucket.CompositionID, BlueprintVersion: r.Bucket.Version,
+		})
+	}
+	return out
+}
+
+// ObservedRows are the unclassified compute totals of a closed window.
+func ObservedRows(c Closed, tenant string) []showback.ObservedRow {
+	units := map[string]string{MetricCPU: UnitCore, MetricMemory: UnitGiB, MetricPVC: UnitGiB}
+	var out []showback.ObservedRow
+	for _, m := range []string{MetricCPU, MetricMemory, MetricPVC} {
+		out = append(out, showback.ObservedRow{Feed: showback.FeedCompute, Tenant: tenant, Metric: m,
+			WindowStart: c.Start, WindowEnd: c.End, Quantity: c.Observed[m], Unit: units[m]})
+	}
+	return out
+}
+
+// versionOf is the version part of an apiVersion ("group/version").
+func versionOf(apiVersion string) string {
+	if i := strings.LastIndex(apiVersion, "/"); i >= 0 {
+		return apiVersion[i+1:]
+	}
+	return apiVersion
+}

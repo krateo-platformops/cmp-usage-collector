@@ -9,6 +9,14 @@ timestamp: 2026-11-14T00:00:00Z
 
 # Log
 
+## 2026-12-14 — child reader replaces the host meter's tenant path
+
+One loop reads each tenant child through the read-only credential its composition publishes
+(`status.childAccess`) and posts compute rows, resource ledger revisions, observed totals and
+heartbeats. The kubelet sampler, the host pod listing, the vcluster label logic, the platform digest
+set, its writer and footprint, and the per-blueprint image attribution are removed; the sandbox
+meter, the OpenStack adapter and the blueprint records stay. See [child-reader.md](child-reader.md).
+
 ## 2026-12-12 — index writer accepts `renderedWith: defaults+render-values`
 
 The index writer admits a CompositionDefinition's `status.chartImages` when `renderedWith` is

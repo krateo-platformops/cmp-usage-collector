@@ -95,43 +95,54 @@ runs as UID 65532 with a read-only root filesystem and no capabilities.
 |---|---|---|---|
 | `collector.enabled` | | `true` | Deploy the OpenStack usage collector: its Deployment, Service, ServiceAccount, RBAC, the integrity and health Alerts and the child-kubeconfig Kyverno grant. `false` renders none of it, and the values only it reads (`child`, `reader`, `integrity`, `alert`, `health`, `rbac`, `serviceAccount`, `replicaCount`, `resources`) are not required. |
 
-At least one of `collector.enabled` and `hostMeter.enabled` must be true: with both false the render
-fails, as there is nothing to deploy. For the host meter alone set `collector.enabled=false` and
-`hostMeter.enabled=true`; `showback.url` stays required. The host meter's ServiceAccount is
-`<fullname>-host-meter` (`cmp-usage-collector-host-meter` for a release named `cmp-usage-collector`).
+At least one of `collector.enabled`, `hostMeter.enabled` and `childReader.enabled` must be true: with
+all false the render fails, as there is nothing to deploy. For the sandbox meter alone set
+`collector.enabled=false` and `hostMeter.enabled=true`; `showback.url` stays required. The sandbox meter's
+ServiceAccount is `<fullname>-host-meter` (`cmp-usage-collector-host-meter` for a release named
+`cmp-usage-collector`).
 
-## Host meter
+## Sandbox meter
 
 Off by default; see [host-meter.md](host-meter.md). `record.org` and `showback.url` are shared with
 the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
 
 | Value | Env | Default | Meaning |
 |---|---|---|---|
-| `hostMeter.enabled` | | `false` | Deploy the meter (own read-only ServiceAccount). |
-| `hostMeter.source` | `HOST_METER_SOURCE` | `host-meter` | `UsageRecord.source`. |
+| `hostMeter.enabled` | | `false` | Deploy the sandbox meter (own read-only ServiceAccount). |
+| `hostMeter.source` | `HOST_METER_SOURCE` | `host-meter` | `UsageRecord.source` (also of the child reader's compute rows). |
 | `hostMeter.interval` | `HOST_METER_INTERVAL` | `5m` | Window; must equal the price list's. |
 | `hostMeter.tick` | `HOST_METER_TICK` | `30s` | Sampling period inside a window. |
 | `hostMeter.grace` | `HOST_METER_GRACE` | `30s` | A window is written this long after it ends. |
-| `hostMeter.maxLate` | `HOST_METER_MAX_LATE` | `10m` | Retry limit of a window the host could not be read for, then a counted gap. |
-| `hostMeter.metrics` | `HOST_METER_METRICS` | all four | Emitted metrics: `compute.cpu`, `compute.memory`, `storage.pvc`, `blueprint.active`. |
-| `hostMeter.platformBlueprint` | `HOST_METER_PLATFORM_BLUEPRINT` | `platform` | Index entry whose digests are metered as `_platform`. |
+| `hostMeter.maxLate` | `HOST_METER_MAX_LATE` | `10m` | Retry limit of an unwritable window, then a counted gap. |
+| `hostMeter.metrics` | `HOST_METER_METRICS` | all three | Emitted metrics: `compute.cpu`, `compute.memory`, `storage.pvc`. |
 | `hostMeter.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
-| `hostMeter.rollout.namespace`, `.name` | `HOST_METER_ROLLOUT_NAMESPACE`, `_NAME` | `krateo-system`, `blueprint-rollout` | The blueprint rollout ConfigMap (read-only, by name): grants and `<name>.tested-digest`. |
-| `hostMeter.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Records and index namespace. |
-| `hostMeter.indexWriter.enabled` | | `false` | Deploy the index writer (own ServiceAccount, the only one with write on the index). |
-| `hostMeter.indexWriter.serviceAccount.name` | | `cmp-usage-collector-index-writer` | Fixed name (not release-derived); the writer's username is `system:serviceaccount:<release namespace>:<name>`. |
-| `hostMeter.indexWriter.interval` | `INDEX_WRITER_INTERVAL` | `15s` | Poll period. |
-| `hostMeter.indexWriter.compositionDefinitions` | `INDEX_WRITER_COMPOSITION_DEFINITIONS` | `true` | Read `status.chartImages`. |
-| `hostMeter.indexWriter.platform.enabled` | `INDEX_WRITER_PLATFORM_ENABLED` | `false` | The platform source: feed the `hostMeter.platformBlueprint` entry from a status field projected onto one object, with no record (see [host-meter.md](host-meter.md#the-platform-entry)). Adds a Role with `get` on that one resource name. |
-| `hostMeter.indexWriter.platform.object.group`, `.resource` | `INDEX_WRITER_PLATFORM_SOURCE_GROUP`, `_RESOURCE` | `composition.krateo.io`, `installers` | API group and resource (plural) of the object. Never empty: the binary exits at start when either is empty with the source enabled. |
-| `hostMeter.indexWriter.platform.object.version` | `INDEX_WRITER_PLATFORM_SOURCE_VERSION` | none | API version of the object. Required when enabled: no default and no discovery, because the served version of a composition can change per release and an unqualified read can hit an old one. |
-| `hostMeter.indexWriter.platform.object.namespace`, `.name` | `INDEX_WRITER_PLATFORM_SOURCE_NAMESPACE`, `_NAME` | none | The object read, uncached. Required when enabled; admission (a CEL rule on the CRD core-provider generates), the schema and the binary refuse an empty value. |
-| `hostMeter.indexWriter.platform.statusPath` | `INDEX_WRITER_PLATFORM_SOURCE_STATUS_PATH` | `status.platformImages` | Dotted path of `{digests, pods, missingImageID}` on the object. |
-| `hostMeter.indexWriter.platform.alert.enabled`, `.interval`, `.threshold` | | `true`, `1h`, `30` | The Alert `<release>-platform-stale` (in `alert.namespace`, for `alert.serviceName`) on the log marker `cmp.index.platform_stale`, logged once a minute while the source is stale: `threshold` lines within `interval`. `threshold` must be at least 1. |
-| `hostMeter.platformFootprint.enabled` | `HOST_METER_PLATFORM_FOOTPRINT_ENABLED` | `false` | Flag a tenant whose `_platform` usage exceeds `factor` x the expected footprint. A signal only: it never changes what is billed. |
-| `hostMeter.platformFootprint.cpuCores`, `.memoryGiB` | `HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES`, `_MEMORY_GIB` | `0`, `0` | Expected `_platform` usage of one tenant. Must be above 0 when enabled (no default: size it from a healthy tenant); the render and the binary refuse otherwise. |
-| `hostMeter.platformFootprint.factor` | `HOST_METER_PLATFORM_FOOTPRINT_FACTOR` | `1.5` | Multiple of the expected footprint above which a tenant is flagged. |
-| `hostMeter.platformFootprint.alert.enabled`, `.interval`, `.threshold` | | `true`, `1h`, `3` | The Alert (in `alert.namespace`, for `alert.serviceName`) on the log marker: `threshold` flagged tenant-windows within `interval`. `threshold` must be at least 1. |
+| `hostMeter.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
+
+## Child reader
+
+Off by default; see [child-reader.md](child-reader.md). The render with `childReader.enabled=false` has
+none of it. `record.org`, `showback.url` and `hostMeter.source` are shared. The ServiceAccount is
+`<fullname>-child-reader`.
+
+| Value | Env | Default | Meaning |
+|---|---|---|---|
+| `childReader.enabled` | | `false` | Deploy the child reader. |
+| `childReader.poll`, `.jitter` | `CHILD_READER_POLL`, `_JITTER` | `60s`, `10s` | Period of one child's snapshot, and the random delay added to each. |
+| `childReader.concurrency` | `CHILD_READER_CONCURRENCY` | `4` | Snapshots running at once. |
+| `childReader.timeout` | `CHILD_READER_TIMEOUT` | `20s` | Timeout of each request to a child API server. |
+| `childReader.refresh` | `CHILD_READER_REFRESH` | `1m` | How often the children, MeterDefinitions and blueprint records are re-read. |
+| `childReader.interval`, `.grace`, `.maxLate` | `HOST_METER_INTERVAL`, `_GRACE`, `_MAX_LATE` | `5m`, `90s`, `10m` | The compute window (must equal the price list's), when it is written, and the retry limit. |
+| `childReader.composition.group`, `.kind`, `.resource` | `CHILD_READER_COMPOSITION_KIND` | `composition.krateo.io`, `SelfserviceKrateo`, `selfservicekrateoes` | The parent composition that publishes `status.childAccess`; `resource` is its RBAC plural. Versions are discovered. |
+| `childReader.platformNamespace`, `.platformBlueprint` | `CHILD_READER_PLATFORM_NAMESPACE`, `_BLUEPRINT` | `krateo-system`, `selfservice-krateo` | The child namespace whose pods are the child composition itself, and their blueprint. |
+| `childReader.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
+| `childReader.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
+| `childReader.secretAccess` | | `kyverno` | `kyverno`: a ClusterPolicy generates, per tenant namespace, a Role with `get` on the Secret the composition names (`resourceNames`) and its RoleBinding. `none`: nothing is granted. No cluster-wide option. |
+| `childReader.kyverno.aggregateToBackgroundController` | | `true` | Aggregate what the generation needs into Kyverno's background controller. |
+| `childReader.networkPolicy.enabled` | | `false` | Limit the reader's egress to DNS, `kubeAPI.to`, `showback.to` and `childAPI.to`. Requires `childAPI.to` (refused by the render and by admission otherwise). |
+| `childReader.networkPolicy.kubeAPI`, `.showback`, `.childAPI` | | `to: []`, ports `[443, 6443]`, `[8080]`, `[443, 6443, 8443]` | NetworkPolicy peers (`ipBlock`, `namespaceSelector`, `podSelector`) and TCP ports. |
+
+showback must authorize the reader as a writer for the sources `host-meter` and `ledger-reader`.
+
 ## Authorizing the collector in showback
 
 showback refuses writes without a valid token (`401`) and from a caller that is not mapped to the

@@ -497,7 +497,7 @@
     "hostMeter": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The host meter and the blueprint image index writer (docs/host-meter.md). Off by default.",
+      "description": "The sandbox meter (docs/host-meter.md): meters the sandbox run namespaces on the host. Off by default.",
       "properties": {
         "enabled": {
           "type": "boolean"
@@ -529,57 +529,13 @@
             "enum": [
               "compute.cpu",
               "compute.memory",
-              "storage.pvc",
-              "blueprint.active"
+              "storage.pvc"
             ]
           },
           "uniqueItems": true
         },
-        "platformBlueprint": {
-          "type": "string",
-          "minLength": 1
-        },
         "dryRun": {
           "type": "boolean"
-        },
-        "platformFootprint": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Flags a tenant whose _platform usage exceeds factor x the expected footprint. A signal only: it never changes billing.",
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "cpuCores": {
-              "type": "number",
-              "minimum": 0
-            },
-            "memoryGiB": {
-              "type": "number",
-              "minimum": 0
-            },
-            "factor": {
-              "type": "number",
-              "exclusiveMinimum": 0
-            },
-            "alert": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "interval": {
-                  "type": "string",
-                  "pattern": "^[0-9]+(ms|s|m|h)$"
-                },
-                "threshold": {
-                  "type": "integer",
-                  "minimum": 1
-                }
-              }
-            }
-          }
         },
         "index": {
           "type": "object",
@@ -593,180 +549,6 @@
         },
         "resources": {
           "type": "object"
-        },
-        "indexWriter": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "interval": {
-              "type": "string",
-              "pattern": "^[0-9]+(ms|s|m|h)$"
-            },
-            "compositionDefinitions": {
-              "type": "boolean"
-            },
-            "tenantClaims": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "Tenant-scoped image claims read from the per-composition breakdown projected on the parent (the child is never read).",
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "interval": {
-                  "type": "string",
-                  "pattern": "^[0-9]+(ms|s|m|h)$"
-                },
-                "imagesField": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "projectionGroup": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "projectionKind": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "projectionResource": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              }
-            },
-            "resources": {
-              "type": "object"
-            },
-            "serviceAccount": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              }
-            },
-            "platform": {
-              "type": "object",
-              "additionalProperties": false,
-              "x-kubernetes-validations": [
-                {
-                  "rule": "!has(self.enabled) || !self.enabled || (has(self.object) && has(self.object.version) && size(self.object.version) > 0 && has(self.object.namespace) && size(self.object.namespace) > 0 && has(self.object.name) && size(self.object.name) > 0 && (!has(self.object.group) || size(self.object.group) > 0) && (!has(self.object.resource) || size(self.object.resource) > 0))",
-                  "message": "hostMeter.indexWriter.platform.enabled=true requires object.version, object.namespace and object.name to be set and non-empty (and object.group and object.resource, when given, non-empty)"
-                }
-              ],
-              "description": "The platform source: one object whose status field (default status.platformImages: {digests, pods, missingImageID}) feeds the hostMeter.platformBlueprint entry, no record needed. object.version, object.namespace and object.name are required when enabled.",
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "object": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "group": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "version": {
-                      "type": "string"
-                    },
-                    "resource": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "namespace": {
-                      "type": "string"
-                    },
-                    "name": {
-                      "type": "string"
-                    }
-                  }
-                },
-                "statusPath": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
-                },
-                "alert": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "interval": {
-                      "type": "string",
-                      "enum": ["5m", "15m", "30m", "1h", "6h", "12h", "1d"]
-                    },
-                    "threshold": {
-                      "type": "integer",
-                      "minimum": 1
-                    }
-                  }
-                }
-              },
-              "if": {
-                "properties": {
-                  "enabled": {
-                    "const": true
-                  }
-                },
-                "required": [
-                  "enabled"
-                ]
-              },
-              "then": {
-                "properties": {
-                  "object": {
-                    "properties": {
-                      "group": {
-                        "minLength": 1
-                      },
-                      "version": {
-                        "minLength": 1
-                      },
-                      "resource": {
-                        "minLength": 1
-                      },
-                      "namespace": {
-                        "minLength": 1
-                      },
-                      "name": {
-                        "minLength": 1
-                      }
-                    },
-                    "required": [
-                      "version",
-                      "namespace",
-                      "name"
-                    ]
-                  }
-                },
-                "required": [
-                  "object"
-                ]
-              }
-            }
-          }
-        },
-        "rollout": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "namespace": {
-              "type": "string",
-              "minLength": 1
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
         }
       }
     },
@@ -776,10 +558,193 @@
       "required": [
         "enabled"
       ],
-      "description": "The OpenStack usage collector. false renders none of it; at least one of collector.enabled and hostMeter.enabled must be true.",
+      "description": "The OpenStack usage collector. false renders none of it; at least one of collector.enabled, hostMeter.enabled and childReader.enabled must be true.",
       "properties": {
         "enabled": {
           "type": "boolean"
+        }
+      }
+    },
+    "childReader": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The child reader (docs/child-reader.md): reads each tenant child through the read-only credential the tenant's composition publishes in status.childAccess. Off by default.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "poll": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "jitter": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "timeout": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "refresh": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "interval": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "grace": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "maxLate": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$"
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "composition": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "group": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Za-z0-9]*$"
+            },
+            "resource": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+$"
+            }
+          }
+        },
+        "platformNamespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platformBlueprint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "index": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "secretAccess": {
+          "type": "string",
+          "enum": [
+            "kyverno",
+            "none"
+          ]
+        },
+        "kyverno": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "aggregateToBackgroundController": {
+              "type": "boolean"
+            }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Egress of the reader's pods. enabled=true requires childAPI.to.",
+          "x-kubernetes-validations": [
+            {
+              "rule": "!has(self.enabled) || !self.enabled || (has(self.childAPI) && has(self.childAPI.to) && size(self.childAPI.to) > 0)",
+              "message": "childReader.networkPolicy.enabled=true requires childReader.networkPolicy.childAPI.to (the child API server endpoints the reader may reach)"
+            }
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "kubeAPI": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              }
+            },
+            "showback": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              }
+            },
+            "childAPI": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "to": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              }
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
         }
       }
     }

@@ -1,0 +1,8 @@
+# Files that may carry the string 'vcluster.loft.sh' (checked by the no-vcluster-labels job of test.yaml).
+# They are the OpenStack adapter's own child discovery (docs/design.md): the adapter reads a child's
+# synced Services by the substrate's label, which is outside the child reader's contract. The child
+# reader, the sandbox meter, the showback client, the blueprint records and the chart must never
+# carry the string, and a file that stops carrying it must be removed from this list.
+internal/discovery/discovery.go
+internal/discovery/discovery_test.go
+internal/integrity/integrity.go

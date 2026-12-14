@@ -1,0 +1,38 @@
+suite: sandbox meter
+templates:
+  - templates/host-meter.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://x
+  collector.enabled: false
+  hostMeter.enabled: true
+tests:
+  - it: reads namespaces, pods and PVCs only, with no node or kubelet access
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [namespaces, pods, persistentvolumeclaims]
+              verbs: [get, list]
+  - it: starts the sandbox command
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: ["/bin/host-meter", "sandbox"]
+  - it: has no footprint, platform or rollout settings left
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers[0].env
+          count: 13

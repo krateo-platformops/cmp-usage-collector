@@ -1,0 +1,270 @@
+{{- /*
+The child reader (docs/child-reader.md): a Deployment with its own ServiceAccount. Same
+app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already admits
+it; app.kubernetes.io/component tells the pods apart.
+
+What it may do on the PARENT, and nothing else:
+  - list/watch the compositions that publish status.childAccess (one kind, cluster-wide, every
+    tenant namespace), and read tenant Namespaces (the tenant is the krateo.io/tenant-user label);
+  - list/watch the showback MeterDefinitions (cluster-scoped);
+  - get/list the blueprint record ConfigMaps in childReader.index.namespace;
+  - NO Secret here. The credential Secret of each child is granted per tenant namespace, by name,
+    by the generated Roles of child-reader-secret-grant.yaml. Never a cluster-wide Secret read.
+What it may do in a CHILD is what the child's own read-only identity (showback-reader) allows.
+*/ -}}
+{{- if .Values.childReader.enabled }}
+{{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
+{{- $fn := include "cmp-usage-collector.fullname" . }}
+{{- $cr := .Values.childReader }}
+{{- $sa := printf "%s-child-reader" $fn }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $sa }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list]
+  - apiGroups: [{{ $cr.composition.group | quote }}]
+    resources: [{{ $cr.composition.resource | quote }}]
+    verbs: [list, watch]
+  - apiGroups: [showback.krateo.io]
+    resources: [meterdefinitions]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $sa }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $sa }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-records
+  namespace: {{ $cr.index.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-records
+  namespace: {{ $cr.index.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $sa }}-records
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+spec:
+  # One replica: every window id is deterministic and the ledger is a poll-and-diff, so a replay is
+  # harmless, but two readers would read every child twice for nothing.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: child-reader
+  template:
+    metadata:
+      labels:
+        {{- include "cmp-usage-collector.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: child-reader
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $sa }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: child-reader
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/host-meter", "child-reader"]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: CMP_USAGE_COLLECTOR_SHOWBACK_URL
+              value: {{ $url | quote }}
+            - name: CMP_USAGE_COLLECTOR_SHOWBACK_TOKEN_FILE
+              value: /var/run/secrets/showback/token
+            - name: CMP_USAGE_COLLECTOR_ORG
+              value: {{ .Values.record.org | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_SOURCE
+              value: {{ .Values.hostMeter.source | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INTERVAL
+              value: {{ $cr.interval | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_GRACE
+              value: {{ $cr.grace | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_MAX_LATE
+              value: {{ $cr.maxLate | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_DRY_RUN
+              value: {{ $cr.dryRun | quote }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
+              value: {{ $cr.index.namespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_POLL
+              value: {{ $cr.poll | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_JITTER
+              value: {{ $cr.jitter | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_REFRESH
+              value: {{ $cr.refresh | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_CONCURRENCY
+              value: {{ $cr.concurrency | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_TIMEOUT
+              value: {{ $cr.timeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_COMPOSITION_KIND
+              value: {{ $cr.composition.kind | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
+              value: {{ $cr.platformNamespace | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_BLUEPRINT
+              value: {{ $cr.platformBlueprint | quote }}
+            - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
+              value: {{ .Values.collection.httpTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_DEBUG
+              value: {{ .Values.controller.debug | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          volumeMounts:
+            - name: showback-token
+              mountPath: /var/run/secrets/showback
+              readOnly: true
+          resources:
+            {{- toYaml $cr.resources | nindent 12 }}
+      volumes:
+        # The token showback authenticates writes with: audience showback, rotated by the kubelet.
+        - name: showback-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.showback.tokenAudience | quote }}
+                  expirationSeconds: 3600
+                  path: token
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- with $cr.networkPolicy }}
+{{- if .enabled }}
+{{- if not .childAPI.to }}{{ fail "childReader.networkPolicy.enabled=true requires childReader.networkPolicy.childAPI.to (the child API server endpoints the reader may reach)" }}{{ end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "cmp-usage-collector.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: child-reader
+  policyTypes: [Egress]
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- with .kubeAPI.to }}
+    # The parent API server.
+    - to:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        {{- range $.Values.childReader.networkPolicy.kubeAPI.ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    {{- end }}
+    {{- with .showback.to }}
+    # showback.
+    - to:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        {{- range $.Values.childReader.networkPolicy.showback.ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    {{- end }}
+    # The child API servers.
+    - to:
+        {{- toYaml .childAPI.to | nindent 8 }}
+      ports:
+        {{- range .childAPI.ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

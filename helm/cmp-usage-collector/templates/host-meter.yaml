@@ -1,13 +1,12 @@
 {{- /*
-The host meter (docs/host-meter.md): a second Deployment with its own read-only ServiceAccount.
-Same app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already
-admits it; app.kubernetes.io/component tells the pods apart.
+The sandbox meter (docs/host-meter.md): a Deployment with its own read-only ServiceAccount. Same
+app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already admits
+it; app.kubernetes.io/component tells the pods apart.
 
-Reads, all read-only: tenant Namespaces, Pods, PersistentVolumeClaims and Nodes cluster-wide; the
-kubelets' /stats/summary read directly on the node's InternalIP:10250 (nodes/stats get: the
-cumulative CPU counter; never nodes/proxy, whose GET reaches the kubelet's exec);
-the index ConfigMaps in hostMeter.index.namespace; and the one blueprint rollout ConfigMap by
-name. No Secret, no write anywhere.
+It meters the sandbox run namespaces the platform creates on the host, and nothing else of the
+host. Reads, all read-only: Namespaces, Pods and PersistentVolumeClaims cluster-wide (a run
+namespace is not known up front) and the blueprint record ConfigMaps in hostMeter.index.namespace.
+No Node, no kubelet, no Secret, no write anywhere.
 */ -}}
 {{- if .Values.hostMeter.enabled }}
 {{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
@@ -31,11 +30,8 @@ metadata:
     app.kubernetes.io/component: host-meter
 rules:
   - apiGroups: [""]
-    resources: [namespaces, pods, persistentvolumeclaims, nodes]
+    resources: [namespaces, pods, persistentvolumeclaims]
     verbs: [get, list]
-  - apiGroups: [""]
-    resources: [nodes/stats]
-    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -83,37 +79,6 @@ subjects:
     name: {{ $fn }}-host-meter
     namespace: {{ .Release.Namespace }}
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $fn }}-host-meter-rollout
-  namespace: {{ $hm.rollout.namespace }}
-  labels:
-    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
-    app.kubernetes.io/component: host-meter
-rules:
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [{{ $hm.rollout.name | quote }}]
-    verbs: [get]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $fn }}-host-meter-rollout
-  namespace: {{ $hm.rollout.namespace }}
-  labels:
-    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
-    app.kubernetes.io/component: host-meter
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $fn }}-host-meter-rollout
-subjects:
-  - kind: ServiceAccount
-    name: {{ $fn }}-host-meter
-    namespace: {{ .Release.Namespace }}
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -124,7 +89,7 @@ metadata:
     app.kubernetes.io/component: host-meter
 spec:
   # One replica: the window ids are deterministic, so a replay is harmless, but two meters would
-  # sample the same pods twice for nothing.
+  # sample the same namespaces twice for nothing.
   replicas: 1
   strategy:
     type: Recreate
@@ -156,7 +121,7 @@ spec:
         - name: host-meter
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["/bin/host-meter", "meter"]
+          command: ["/bin/host-meter", "sandbox"]
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:
@@ -178,29 +143,10 @@ spec:
               value: {{ $hm.maxLate | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_METRICS
               value: {{ join "," $hm.metrics | quote }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_BLUEPRINT
-              value: {{ $hm.platformBlueprint | quote }}
-            {{- with $hm.platformFootprint }}
-            {{- if .enabled }}
-            {{- if or (le (float64 .cpuCores) 0.0) (le (float64 .memoryGiB) 0.0) (le (float64 .factor) 0.0) }}{{ fail "hostMeter.platformFootprint needs cpuCores, memoryGiB and factor above 0 when enabled" }}{{ end }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_ENABLED
-              value: "true"
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_CPU_CORES
-              value: {{ .cpuCores | quote }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_MEMORY_GIB
-              value: {{ .memoryGiB | quote }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_PLATFORM_FOOTPRINT_FACTOR
-              value: {{ .factor | quote }}
-            {{- end }}
-            {{- end }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_DRY_RUN
               value: {{ $hm.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
               value: {{ $hm.index.namespace | quote }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAMESPACE
-              value: {{ $hm.rollout.namespace | quote }}
-            - name: CMP_USAGE_COLLECTOR_HOST_METER_ROLLOUT_NAME
-              value: {{ $hm.rollout.name | quote }}
             - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_DEBUG

@@ -5,11 +5,6 @@
 # A line belongs here only when the constraint it reports is enforced at admission some other way, or cannot be a
 # CRD constraint at all. Say which, below the line.
 
-# The platform node's `then` also says object.{version,namespace,name} are non-empty, which the generator cannot
-# express (it keeps only `required: [object]`). The x-kubernetes-validations rule on that node enforces all of it, and
-# hack/crdgen/cases.py sends one refused CR per field to prove it.
-crdgen ConstraintDropped: spec.hostMeter.indexWriter.platform: then: property "object": properties, required not expressible in CEL -> dropped
-
 # The root allOf/if/then: collector.enabled implies child, rbac, reader, integrity and alert are present. It guards
 # an explicit `null` of those keys (helm's --set child=null), which a CR cannot carry (the API server prunes a null
 # of a non-nullable field before it validates), and a key left out falls back to values.yaml in the chart. A CEL
