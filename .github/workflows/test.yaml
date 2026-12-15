@@ -190,6 +190,14 @@ jobs:
           absent "$out7" '^kind: NetworkPolicy'
           # the reader alone, with the OpenStack collector off
           helm template cmp-usage-collector $c --set showback.url=http://x --set collector.enabled=false --set childReader.enabled=true >/dev/null
+          # The CR the installer emits carries only these keys (no values.yaml defaults): host meter and child reader
+          # render, the collector Deployment does not; with all three off nothing renders at all.
+          min="--set collector.enabled=false --set hostMeter.enabled=true --set childReader.enabled=true --set showback.url=http://showback.krateo-system.svc.cluster.local:8080"
+          outm=$(helm template t $c $min)
+          echo "$outm" | grep -q 'name: t-cmp-usage-collector-host-meter$'
+          echo "$outm" | grep -q 'name: t-cmp-usage-collector-child-reader$'
+          absent "$(echo "$outm" | grep -A3 '^kind: Deployment')" 'name: t-cmp-usage-collector$'
+          refuse --set showback.url=http://x --set collector.enabled=false --set hostMeter.enabled=false --set childReader.enabled=false
 
   # No vendor-specific child-cluster label may appear where the child reader and the chart live: the
   # reader reads children through the contract (status.childAccess), never through a substrate's own
