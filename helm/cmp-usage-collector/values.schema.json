@@ -2,12 +2,6 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "x-kubernetes-validations": [
-    {
-      "rule": "(!has(self.collector) || !has(self.collector.enabled) || self.collector.enabled) || (has(self.hostMeter) && has(self.hostMeter.enabled) && self.hostMeter.enabled) || (has(self.childReader) && has(self.childReader.enabled) && self.childReader.enabled)",
-      "message": "nothing to deploy: collector.enabled, hostMeter.enabled and childReader.enabled are all false; enable at least one (an absent collector.enabled means true, absent hostMeter.enabled and childReader.enabled mean false)"
-    }
-  ],
   "properties": {
     "global": {
       "type": "object",

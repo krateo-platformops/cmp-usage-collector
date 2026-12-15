@@ -15,9 +15,9 @@
 #   3. applies the CRD and sends the CRs of hack/crdgen/cases.py: valid child reader network policy values are
 #      ADMITTED, every enabled-without-child-API-endpoints case is REFUSED with the rule's own message;
 #   3b. the CR the installer emits (collector off, host meter and child reader on, showback.url, nothing else) is
-#      ADMITTED; all three enabled false is REFUSED, also with `collector` absent (rule on the root, has()-guarded);
-#   4. planted controls, which must FAIL: the same schema without the CEL rule, without the root rule, and with the
-#      root `required` restored (the minimal CR is then refused). The CRs that step 3 refused must now
+#      ADMITTED (root `required` must not refuse it). "At least one of the three enabled" is enforced at render, not here;
+#   4. planted controls, which must FAIL: the same schema without the CEL rule, and with the root `required` restored
+#      (the minimal CR is then refused). The CRs that step 3 refused must now
 #      be admitted (enabled without childAPI, an empty childAPI.to), or the job would pass with the rule doing nothing.
 #
 # THE GENERATOR. The CRD is made by the calls core-provider's CompositionDefinition reconcile makes
@@ -141,24 +141,6 @@ for want in "enabled without childAPI: ADMITTED" "enabled, childAPI.to empty: AD
   grep -qF "$want" "$WORK/planted.out" || die "planted control failed, but not on '$want'"
 done
 echo "planted control failed as it should"
-
-log "planted control: no root CEL rule, so all three enabled false is admitted (must FAIL)"
-python3 -I - "$SCHEMA" "$WORK/planted-root.json" <<'P'
-import json, sys
-s = json.load(open(sys.argv[1]))
-assert s.get("x-kubernetes-validations"), "the root no longer has the rule: update the plant"
-del s["x-kubernetes-validations"]
-json.dump(s, open(sys.argv[2], "w"))
-P
-gen planted-root "$WORK/planted-root.json"
-if admit planted-root >"$WORK/planted-root.out" 2>&1; then
-  cat "$WORK/planted-root.out"; die "planted control was NOT caught: the cases pass with the root rule removed"
-fi
-sed 's/^/  /' "$WORK/planted-root.out"
-for want in "all three enabled false: ADMITTED" "collector off, others absent: ADMITTED"; do
-  grep -qF "$want" "$WORK/planted-root.out" || die "planted root control failed, but not on '$want'"
-done
-echo "planted root control failed as it should"
 
 log "planted control: root required restored (the incident), so the minimal installer CR is refused (must FAIL)"
 python3 -I - "$SCHEMA" "$WORK/planted-required.json" <<'P'

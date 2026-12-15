@@ -11,7 +11,6 @@ import copy, json, os, sys
 import yaml
 
 RULE = "childReader.networkPolicy.enabled=true requires"
-NOTHING = "nothing to deploy"
 
 
 def drop_nulls(v):
@@ -66,8 +65,9 @@ def main():
     emit("refuse", "enabled, childAPI.to absent", lambda p: (p.update(enabled=True), p.get("childAPI", {}).pop("to", None)), RULE)
 
     # The CR the installer emits: only these keys, no defaults from values.yaml (the CRD carries none, because the
-    # schema declares no `default`). Root `required` must not refuse it; the "something to deploy" rule must hold
-    # with `collector` absent (absent collector.enabled means true, as in values.yaml).
+    # schema declares no `default`). Root `required` must not refuse it. The "at least one of collector, hostMeter,
+    # childReader enabled" rule is not a CRD constraint: the generator drops root-level CEL when the root also has the
+    # conditional allOf, so it is enforced at render (templates/validate.yaml) and tested in test.yaml.
     def emit_spec(verdict, label, spec, message=""):
         fn = f"case-{len(cases):03d}.json"
         doc = {"apiVersion": api, "kind": kind, "metadata": {"name": f"case-{len(cases):03d}", "namespace": "default"}, "spec": spec}
@@ -87,10 +87,6 @@ def main():
     emit_spec("accept", "minimal CR, collector absent, host meter on", minimal(None, True, None))
     emit_spec("accept", "minimal CR, collector absent only", minimal(None, None, None))
     emit_spec("accept", "minimal CR, collector off, child reader on", minimal(False, None, True))
-    emit_spec("refuse", "all three enabled false", minimal(False, False, False), NOTHING)
-    emit_spec("refuse", "collector off, others absent", minimal(False, None, None), NOTHING)
-    emit_spec("refuse", "collector off, host meter off, child reader absent", minimal(False, False, None), NOTHING)
-    emit_spec("refuse", "collector off, hostMeter and childReader present without enabled", {"showback": dict(url), "collector": {"enabled": False}, "hostMeter": {}, "childReader": {}}, NOTHING)
 
     with open(os.path.join(out, "cases.tsv"), "w") as f:
         for c in cases:
