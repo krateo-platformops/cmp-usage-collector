@@ -1,0 +1,34 @@
+suite: installer-shaped minimal values
+# The CR the installer emits carries only these keys; every other value comes from values.yaml.
+templates:
+  - templates/deployment.yaml
+  - templates/host-meter.yaml
+  - templates/child-reader.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  collector.enabled: false
+  hostMeter.enabled: true
+  childReader.enabled: true
+  showback.url: http://showback.krateo-system.svc.cluster.local:8080
+tests:
+  - it: renders the host meter and the child reader Deployments and no collector Deployment
+    asserts:
+      - template: templates/host-meter.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: metadata.name
+          value: t-cmp-usage-collector-host-meter
+      - template: templates/child-reader.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: metadata.name
+          value: t-cmp-usage-collector-child-reader
+      - template: templates/deployment.yaml
+        hasDocuments:
+          count: 0

@@ -64,6 +64,30 @@ def main():
     emit("refuse", "enabled, childAPI.to empty", on([]), RULE)
     emit("refuse", "enabled, childAPI.to absent", lambda p: (p.update(enabled=True), p.get("childAPI", {}).pop("to", None)), RULE)
 
+    # The CR the installer emits: only these keys, no defaults from values.yaml (the CRD carries none, because the
+    # schema declares no `default`). Root `required` must not refuse it. The "at least one of collector, hostMeter,
+    # childReader enabled" rule is not a CRD constraint: the generator drops root-level CEL when the root also has the
+    # conditional allOf, so it is enforced at render (templates/validate.yaml) and tested in test.yaml.
+    def emit_spec(verdict, label, spec, message=""):
+        fn = f"case-{len(cases):03d}.json"
+        doc = {"apiVersion": api, "kind": kind, "metadata": {"name": f"case-{len(cases):03d}", "namespace": "default"}, "spec": spec}
+        json.dump(doc, open(os.path.join(out, fn), "w"))
+        cases.append((verdict, fn, label, message))
+
+    url = {"url": "http://showback.krateo-system.svc.cluster.local:8080"}
+
+    def minimal(collector=None, host=None, reader=None):
+        s = {"showback": dict(url)}
+        for key, v in (("collector", collector), ("hostMeter", host), ("childReader", reader)):
+            if v is not None:
+                s[key] = {"enabled": v}
+        return s
+
+    emit_spec("accept", "minimal installer CR (collector off, host meter and child reader on)", minimal(False, True, True))
+    emit_spec("accept", "minimal CR, collector absent, host meter on", minimal(None, True, None))
+    emit_spec("accept", "minimal CR, collector absent only", minimal(None, None, None))
+    emit_spec("accept", "minimal CR, collector off, child reader on", minimal(False, None, True))
+
     with open(os.path.join(out, "cases.tsv"), "w") as f:
         for c in cases:
             f.write("\t".join(c) + "\n")

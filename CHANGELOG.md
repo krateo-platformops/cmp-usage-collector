@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fix: the chart is instantiable as a composition with the CR the installer emits.** The schema root no longer
+  lists `image`, `showback`, `record`, `collection` and `collector` as `required`: the generated CRD carries no
+  `default`, so a CR holding only `collector`, `hostMeter`, `childReader` and `showback.url` was refused with
+  `Required value`. Helm merges `values.yaml` before validating, so the render is unchanged (`showback.url` stays
+  required inside `showback`, and the chart still fails without it). "At least one of `collector.enabled`,
+  `hostMeter.enabled`, `childReader.enabled`" is unchanged: enforced at render by `templates/validate.yaml`
+  (core-provider's generator drops a root-level CEL rule when the root also carries the conditional `allOf`, so it
+  cannot be a CRD constraint). `hack/crdgen-live.sh` admits the minimal CR against the generated CRD, with a planted
+  control that restores root `required` and must fail.
+
 **Breaking change (values and binaries):** the host meter's tenant path is replaced by the child reader.
 Update your values before upgrading.
 
