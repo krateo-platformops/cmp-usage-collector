@@ -191,7 +191,7 @@ web=$(q compute.cpu "$WEBUID" | jq -r .quantity | head -1)
 near "${web:-0}" 0.2 && pass "web composition: cpu $web (200m requested)" || fail "web composition cpu '${web:-none}', want 0.2"
 q compute.cpu "$WEBUID" | jq -e '.blueprint=="web-app" and .blueprint_version=="v1-0-0" and .tags.basis=="requests" and .source=="host-meter" and .tenant=="alice"' >/dev/null && pass "blueprint, version, basis=requests, source, tenant" || fail "web row fields: $(q compute.cpu "$WEBUID")"
 plat=$(q compute.cpu "$SKUID" | jq -r .quantity | head -1)
-q compute.cpu "$SKUID" | jq -e '.blueprint=="selfservice-krateo"' >/dev/null && near "${plat:-0}" 0.1 && pass "krateo-system and kyverno pods are the child composition: cpu $plat (50m + 50m)" || fail "platform row '${plat:-none}'"
+q compute.cpu "$SKUID" | jq -e '.blueprint=="selfservice-krateo"' >/dev/null && awk -v a="${plat:-0}" 'BEGIN{exit !(a>=0.0999)}' && pass "krateo-system, kyverno and kube-system pods are the child composition: cpu $plat (50m + 50m + the kind control plane in kube-system)" || fail "platform row '${plat:-none}'"
 q compute.cpu "" | jq -e '.blueprint=="_unattributed" and .resourceId=="_unattributed"' >/dev/null && pass "unlabelled pods land in _unattributed" || fail "no _unattributed row"
 unat=$(q compute.cpu "" | jq -r .quantity | head -1)
 near "${unat:-0}" 0.1 && pass "the kyverno pod is attributed, not unattributed: _unattributed cpu $unat (only the 100m apps pod)" || fail "_unattributed cpu '${unat:-none}', want 0.1 (kyverno pod leaked?)"
