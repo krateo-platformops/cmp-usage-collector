@@ -11,4 +11,4 @@ permissions:
 
 jobs:
   lint-docs:
-    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@b963a32a7dc993fb2b342f4b5caed765e6ec2fea # main 2026-11-23
+    uses: krateo-platformops/.github/.github/workflows/lint-docs.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # main 2026-11-23
