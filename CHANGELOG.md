@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fix: the child platform's own pods are no longer `_unattributed`.** `childReader.platformNamespaces` (new, a
+  list, default `krateo-system`, `kyverno`, `kube-system`; env `CHILD_READER_PLATFORM_NAMESPACES`, flag
+  `--child-platform-namespaces`) names the child namespaces whose pods are the child composition itself. Before,
+  only `krateo-system` was, so the child's Kyverno and CoreDNS pods landed in `_unattributed` every window. The legacy
+  single `childReader.platformNamespace` is no longer defaulted; when set it is added to the list (union). Pods
+  elsewhere without `krateo.io/composition-id` stay `_unattributed`; labelled pods keep their composition.
+
 - **Fix: the chart is instantiable as a composition with the CR the installer emits.** The schema root no longer
   lists `image`, `showback`, `record`, `collection` and `collector` as `required`: the generated CRD carries no
   `default`, so a CR holding only `collector`, `hostMeter`, `childReader` and `showback.url` was refused with

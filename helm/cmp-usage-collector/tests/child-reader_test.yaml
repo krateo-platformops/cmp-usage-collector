@@ -121,3 +121,59 @@ tests:
       - equal:
           path: spec.podSelector.matchLabels["app.kubernetes.io/component"]
           value: child-reader
+  - it: passes the platform namespaces as one comma-separated list, default krateo-system, kyverno, kube-system
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACES
+            value: "krateo-system,kyverno,kube-system"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
+            value: "krateo-system"
+  - it: carries a custom list, and the legacy single namespace alongside it
+    set:
+      childReader.enabled: true
+      childReader.platformNamespaces: [a, b]
+      childReader.platformNamespace: legacy
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACES
+            value: "a,b"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
+            value: "legacy"
+  - it: refuses an empty list
+    set:
+      childReader.enabled: true
+      childReader.platformNamespaces: []
+    asserts:
+      - failedTemplate: {}
+  - it: refuses a duplicate namespace
+    set:
+      childReader.enabled: true
+      childReader.platformNamespaces: [a, a]
+    asserts:
+      - failedTemplate: {}
+  - it: refuses an upper-case namespace
+    set:
+      childReader.enabled: true
+      childReader.platformNamespaces: [Bad_NS]
+    asserts:
+      - failedTemplate: {}

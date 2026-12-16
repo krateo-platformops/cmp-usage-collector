@@ -35,7 +35,7 @@ type compInfo struct {
 type resolver struct {
 	comps        map[string]compInfo // composition id -> info
 	kinds        map[string]KindEntry
-	platformNS   string
+	platformNS   map[string]bool
 	platformBP   string
 	parentID     string
 	parentVer    string
@@ -45,8 +45,8 @@ type resolver struct {
 // bucket returns the bucket of an object in namespace ns carrying labels, and skip when the
 // object belongs to an adapter-metered blueprint (its adapter is the bill, never this reader).
 func (rs *resolver) bucket(ns string, labels map[string]string) (b Bucket, skip bool) {
-	if ns == rs.platformNS && rs.parentID != "" {
-		// The child's own krateo-system namespace is the child composition itself.
+	if rs.platformNS[ns] && rs.parentID != "" {
+		// The child's own platform namespaces are the child composition itself.
 		return Bucket{CompositionID: rs.parentID, Blueprint: rs.platformBP, Version: rs.parentVer}, false
 	}
 	id := labels[CompositionIDLabel]
@@ -160,7 +160,7 @@ func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVol
 		gib := float64(q.Value()) / (1 << 30)
 		k := c.Namespace + "/" + c.Name
 		var b Bucket
-		if c.Labels[CompositionIDLabel] != "" || c.Namespace == rs.platformNS {
+		if c.Labels[CompositionIDLabel] != "" || rs.platformNS[c.Namespace] {
 			var skip bool
 			if b, skip = rs.bucket(c.Namespace, c.Labels); skip {
 				continue

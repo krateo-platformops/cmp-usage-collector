@@ -12,7 +12,7 @@
 # Secret: no credential is written to disk or printed.
 #
 # Proves: (1) compute rows per composition (composition-id label -> its blueprint, krateo-system
-# pods -> the child composition itself, the rest -> _unattributed), basis=requests (kind has no
+# and kyverno pods -> the child composition itself, the rest -> _unattributed), basis=requests (kind has no
 # metrics-server); (2) the observed compute total equals the attributed rows of the same window;
 # (3) ledger revisions from the composition CRs and the MeterDefinition, with class and the open
 # rows read back from showback; (4) a deleted object ends its row (estimated); (5) heartbeats: ok
@@ -91,7 +91,7 @@ spec:
     default: other
   quantity: {value: 1}
 YAML
-k create ns krateo-system >/dev/null 2>&1; k create ns apps >/dev/null
+k create ns krateo-system >/dev/null 2>&1; k create ns kyverno >/dev/null; k create ns apps >/dev/null
 pass "parent seeded"
 
 step "2. the child: workloads, and the read-only identity published through status.childAccess"
@@ -118,9 +118,10 @@ YAML
 pod apps web "$WEBUID" 200m 128Mi
 pod apps loose "" 100m 64Mi
 pod krateo-system portal "" 50m 32Mi
+pod kyverno admission "" 50m 32Mi
 k -n apps create service clusterip svc-a --tcp=80:80 >/dev/null
 k -n apps label service svc-a "krateo.io/composition-id=$WEBUID" >/dev/null
-k -n apps wait --for=condition=Ready pod/web pod/loose --timeout=120s >/dev/null && k -n krateo-system wait --for=condition=Ready pod/portal --timeout=120s >/dev/null && pass "workloads running" || fail "workloads not ready"
+k -n apps wait --for=condition=Ready pod/web pod/loose --timeout=120s >/dev/null && k -n krateo-system wait --for=condition=Ready pod/portal --timeout=120s >/dev/null && k -n kyverno wait --for=condition=Ready pod/admission --timeout=120s >/dev/null && pass "workloads running" || fail "workloads not ready"
 
 k apply -f - >/dev/null <<'YAML'
 apiVersion: composition.krateo.io/v0-2-1
@@ -190,8 +191,10 @@ web=$(q compute.cpu "$WEBUID" | jq -r .quantity | head -1)
 near "${web:-0}" 0.2 && pass "web composition: cpu $web (200m requested)" || fail "web composition cpu '${web:-none}', want 0.2"
 q compute.cpu "$WEBUID" | jq -e '.blueprint=="web-app" and .blueprint_version=="v1-0-0" and .tags.basis=="requests" and .source=="host-meter" and .tenant=="alice"' >/dev/null && pass "blueprint, version, basis=requests, source, tenant" || fail "web row fields: $(q compute.cpu "$WEBUID")"
 plat=$(q compute.cpu "$SKUID" | jq -r .quantity | head -1)
-q compute.cpu "$SKUID" | jq -e '.blueprint=="selfservice-krateo"' >/dev/null && near "${plat:-0}" 0.05 && pass "krateo-system pods are the child composition: cpu $plat" || fail "platform row '${plat:-none}'"
+q compute.cpu "$SKUID" | jq -e '.blueprint=="selfservice-krateo"' >/dev/null && awk -v a="${plat:-0}" 'BEGIN{exit !(a>=0.0999)}' && pass "krateo-system, kyverno and kube-system pods are the child composition: cpu $plat (50m + 50m + the kind control plane in kube-system)" || fail "platform row '${plat:-none}'"
 q compute.cpu "" | jq -e '.blueprint=="_unattributed" and .resourceId=="_unattributed"' >/dev/null && pass "unlabelled pods land in _unattributed" || fail "no _unattributed row"
+unat=$(q compute.cpu "" | jq -r .quantity | head -1)
+near "${unat:-0}" 0.1 && pass "the kyverno pod is attributed, not unattributed: _unattributed cpu $unat (only the 100m apps pod)" || fail "_unattributed cpu '${unat:-none}', want 0.1 (kyverno pod leaked?)"
 attr=$(rows | jq -s --arg w "$LAST" '[.[]|select(.windowStart==$w and .metric=="compute.cpu")|.quantity]|add')
 obs=$(jq -s --arg w "$LAST" '[.[]|select(.endpoint=="observed")|.rows[]|select(.feed=="compute" and .metric=="compute.cpu" and .window_start==$w)|.quantity]|last' "$LOG")
 awk -v a="$attr" -v b="$obs" 'BEGIN{d=a-b; if (d<0) d=-d; exit !(b!="null" && d<0.001)}' && pass "observed compute total ($obs) equals the attributed rows ($attr)" || fail "observed $obs vs attributed $attr in window $LAST"

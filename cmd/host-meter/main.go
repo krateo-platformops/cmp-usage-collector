@@ -77,7 +77,8 @@ func main() {
 	concurrency := fs.Int("concurrency", env.Int(e("CHILD_READER_CONCURRENCY"), 4), "Snapshots running at once.")
 	childTimeout := fs.Duration("child-timeout", env.Duration(e("CHILD_READER_TIMEOUT"), 20*time.Second), "Timeout of each request to a child API server.")
 	compKind := fs.String("composition-kind", env.String(e("CHILD_READER_COMPOSITION_KIND"), "SelfserviceKrateo"), "Kind (group composition.krateo.io) of the parent composition that publishes status.childAccess.")
-	platformNS := fs.String("child-platform-namespace", env.String(e("CHILD_READER_PLATFORM_NAMESPACE"), "krateo-system"), "Child namespace whose pods are the child composition itself.")
+	platformNS := fs.String("child-platform-namespace", env.String(e("CHILD_READER_PLATFORM_NAMESPACE"), ""), "Legacy single child namespace; added to --child-platform-namespaces when set.")
+	platformNSList := fs.String("child-platform-namespaces", env.String(e("CHILD_READER_PLATFORM_NAMESPACES"), strings.Join(childreader.DefaultPlatformNamespaces, ",")), "Comma-separated child namespaces whose pods are the child composition itself.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
 	// sandbox
 	metricSet := fs.String("metrics", env.String(e("HOST_METER_METRICS"), strings.Join(sandboxMetrics, ",")), "Emitted metrics of the sandbox meter, comma-separated; emit only metrics that have a price row.")
@@ -126,7 +127,7 @@ func main() {
 		}
 		r := &childreader.Reader{
 			Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-				Window: *interval, Grace: *grace, MaxLate: *maxLate, PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun},
+				Window: *interval, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun},
 			Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
 			Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 			Sink:    sink,

@@ -170,8 +170,12 @@ spec:
               value: {{ $cr.timeout | quote }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_COMPOSITION_KIND
               value: {{ $cr.composition.kind | quote }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACES
+              value: {{ join "," $cr.platformNamespaces | quote }}
+            {{- with $cr.platformNamespace }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
-              value: {{ $cr.platformNamespace | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_BLUEPRINT
               value: {{ $cr.platformBlueprint | quote }}
             - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT

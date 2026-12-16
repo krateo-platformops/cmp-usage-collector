@@ -49,8 +49,10 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    (`child_reader_window_gaps_total`), never zero-filled.
    - `composition_id` is the pod's label `krateo.io/composition-id`; `blueprint` and `blueprint_version`
      come from the composition CR the id names (its Kind through the blueprint records, its CRD version);
-   - pods in the child's `krateo-system` namespace are the child composition itself
-     (`composition_id` = the parent composition's UID, blueprint `selfservice-krateo`);
+   - pods in any of the child's platform namespaces (`childReader.platformNamespaces`, default
+     `krateo-system`, `kyverno`, `kube-system`; the legacy single `childReader.platformNamespace`, when set, is
+     added to the list) are the child composition itself (`composition_id` = the parent composition's UID,
+     blueprint `selfservice-krateo`), whatever label they carry;
    - an unlabelled pod, or an id no composition has, is `_unattributed` (resource id `_unattributed`);
    - a composition whose Kind is in no blueprint record is `_unattributed` with the id kept and tag
      `registry=unknown`; a pod without a known composition but with a mapped `krateo.io/composition-kind`
