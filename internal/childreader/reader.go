@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,10 +47,13 @@ type Config struct {
 	Concurrency int
 	// Window is the compute window; Grace and MaxLate close it (see Accumulator.Take).
 	Window, Grace, MaxLate time.Duration
-	// PlatformNamespace is the child namespace whose pods are the child composition itself, and
-	// PlatformBlueprint the blueprint they are attributed to.
-	PlatformNamespace string
-	PlatformBlueprint string
+	// PlatformNamespaces are the child namespaces whose pods are the child composition itself
+	// (the child's own platform), and PlatformBlueprint the blueprint they are attributed to.
+	// PlatformNamespace is the legacy single namespace: when set it is added to the list. When
+	// both are empty, DefaultPlatformNamespaces apply.
+	PlatformNamespaces []string
+	PlatformNamespace  string
+	PlatformBlueprint  string
 	// DryRun computes and logs, posts nothing.
 	DryRun bool
 }
@@ -83,13 +87,41 @@ func (c Config) Defaults() Config {
 	if c.MaxLate <= 0 {
 		c.MaxLate = 10 * time.Minute
 	}
-	if c.PlatformNamespace == "" {
-		c.PlatformNamespace = "krateo-system"
-	}
+	c.PlatformNamespaces = PlatformSet(c.PlatformNamespaces, c.PlatformNamespace)
+	c.PlatformNamespace = ""
 	if c.PlatformBlueprint == "" {
 		c.PlatformBlueprint = "selfservice-krateo"
 	}
 	return c
+}
+
+// DefaultPlatformNamespaces are the child namespaces attributed to the parent composition when
+// none is configured: the child platform's own namespaces.
+var DefaultPlatformNamespaces = []string{"krateo-system", "kyverno", "kube-system"}
+
+// PlatformSet is the effective list of platform namespaces: list plus the legacy single
+// namespace (added when set, de-duplicated, order kept); DefaultPlatformNamespaces when both are empty.
+func PlatformSet(list []string, single string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range append(append([]string{}, list...), single) {
+		if n = strings.TrimSpace(n); n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return append([]string{}, DefaultPlatformNamespaces...)
+	}
+	return out
+}
+
+func nsSet(l []string) map[string]bool {
+	m := make(map[string]bool, len(l))
+	for _, n := range l {
+		m[n] = true
+	}
+	return m
 }
 
 // Sink is where everything goes (showback.Client).
@@ -551,7 +583,7 @@ func (r *Reader) read(ctx context.Context, api ChildAPI, st *childState, defs []
 // and the composition objects (the child's own, plus the parent composition that stands for the
 // child itself).
 func (r *Reader) resolve(child Child, snap *snapshot, kinds map[string]KindEntry) (*resolver, map[string]compInfo, []unstructured.Unstructured) {
-	rs := &resolver{comps: map[string]compInfo{}, kinds: kinds, platformNS: r.Cfg.PlatformNamespace, platformBP: r.Cfg.PlatformBlueprint,
+	rs := &resolver{comps: map[string]compInfo{}, kinds: kinds, platformNS: nsSet(r.Cfg.PlatformNamespaces), platformBP: r.Cfg.PlatformBlueprint,
 		parentID: child.UID, parentVer: versionOf(child.APIVersion), parentExists: true}
 	cinfo := map[string]compInfo{}
 	for i := range snap.comps {

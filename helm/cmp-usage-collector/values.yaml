@@ -313,9 +313,13 @@ childReader:
     kind: SelfserviceKrateo
     # The RBAC resource (plural, lower case) of kind.
     resource: selfservicekrateoes
-  # The child namespace whose pods are the child composition itself, and the blueprint they are
-  # attributed to.
-  platformNamespace: krateo-system
+  # The child namespaces whose pods are the child composition itself (the child platform's own
+  # namespaces), and the blueprint they are attributed to. The legacy single `platformNamespace`
+  # is unset by default; when set it is added to this list.
+  platformNamespaces:
+    - krateo-system
+    - kyverno
+    - kube-system
   platformBlueprint: selfservice-krateo
   # Where the blueprint records live (composition Kind -> blueprint, and the metering mode).
   index:
