@@ -79,9 +79,23 @@ func TestKubeParentDiscoversServedVersionsAndMergesByUID(t *testing.T) {
 	}
 }
 
-func TestKubeParentWithoutTheCompositionGroupHasNoChildren(t *testing.T) {
+// Kind not served is an error, never an empty list: it may be a CRD roll, and an empty answer would retire every tenant.
+func TestKubeParentKindNotServedIsAnError(t *testing.T) {
 	cs := kubefake.NewSimpleClientset()
 	p := &KubeParent{CS: cs, Dyn: dynfake.NewSimpleDynamicClient(runtime.NewScheme()), Disc: cs.Discovery()}
+	kids, err := p.Children(context.Background())
+	if !errors.Is(err, ErrCompositionKindNotServed) || kids != nil {
+		t.Fatalf("%v %v", kids, err)
+	}
+}
+
+// Served, listed in every version, zero items: a complete, empty answer.
+func TestKubeParentServedWithZeroItemsIsEmptyWithoutError(t *testing.T) {
+	cs := kubefake.NewSimpleClientset()
+	fakeDisc(cs, &metav1.APIResourceList{GroupVersion: "composition.krateo.io/v0-3-0", APIResources: []metav1.APIResource{{Name: "selfservicekrateos", Kind: "SelfserviceKrateo", Namespaced: true, Verbs: []string{"list"}}}})
+	g := schema.GroupVersionResource{Group: CompositionGroup, Version: "v0-3-0", Resource: "selfservicekrateos"}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{g: "SelfserviceKrateoList"})
+	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
 	kids, err := p.Children(context.Background())
 	if err != nil || len(kids) != 0 {
 		t.Fatalf("%v %v", kids, err)

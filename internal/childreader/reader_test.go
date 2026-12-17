@@ -12,7 +12,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
@@ -541,5 +544,28 @@ func TestFailedListingPostsNoRoster(t *testing.T) {
 	e.minute()
 	if n := len(e.sink.rosters); n != before {
 		t.Errorf("a failed listing posted a roster: %+v", e.sink.rosters[before:])
+	}
+}
+
+// End to end through the real KubeParent: kind not served posts no roster (and keeps the known child); served with zero items posts an
+// empty roster.
+func TestRosterKindNotServedPostsNothingServedEmptyPostsEmpty(t *testing.T) {
+	e := newEnv(t)
+	cs := kubefake.NewSimpleClientset()
+	md := map[schema.GroupVersionResource]string{MeterDefinitionGVR: "MeterDefinitionList"}
+	notServed := &KubeParent{CS: cs, Dyn: dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), md), Disc: cs.Discovery()}
+	e.r.Parent = notServed
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	if len(e.sink.rosters) != 0 {
+		t.Fatalf("kind not served posted a roster: %+v", e.sink.rosters)
+	}
+	cs2 := kubefake.NewSimpleClientset()
+	fakeDisc(cs2, &metav1.APIResourceList{GroupVersion: "composition.krateo.io/v0-3-0", APIResources: []metav1.APIResource{{Name: "selfservicekrateos", Kind: "SelfserviceKrateo", Namespaced: true, Verbs: []string{"list"}}}})
+	g := schema.GroupVersionResource{Group: CompositionGroup, Version: "v0-3-0", Resource: "selfservicekrateos"}
+	e.r.Parent = &KubeParent{CS: cs2, Dyn: dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{g: "SelfserviceKrateoList", MeterDefinitionGVR: "MeterDefinitionList"}), Disc: cs2.Discovery()}
+	e.minute()
+	if len(e.sink.rosters) != 1 || e.sink.rosters[0].Tenants == nil || len(e.sink.rosters[0].Tenants) != 0 {
+		t.Fatalf("%+v", e.sink.rosters)
 	}
 }

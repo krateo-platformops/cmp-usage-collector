@@ -3,6 +3,7 @@ package childreader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -52,6 +53,9 @@ func (p *KubeParent) recordsNS() string {
 	return blueprintindex.Namespace
 }
 
+// ErrCompositionKindNotServed: discovery found no served version of the composition kind.
+var ErrCompositionKindNotServed = errors.New("composition kind is not served by any version")
+
 // Children implements Parent. It answers only a complete listing: a version that cannot be discovered or listed is an error, never a
 // shorter list. The served versions of the composition group are discovered, never
 // assumed: the kind is listed in each version that serves it and the answers are merged by UID,
@@ -82,7 +86,9 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 		}
 	}
 	if len(gvrs) == 0 {
-		return nil, nil
+		// No served version found: the kind may be mid-roll (a CRD rewrite), so "no children" cannot be told from "not served". An error
+		// keeps the known children and posts no roster; an empty roster is only a kind that is served and listed with zero items.
+		return nil, ErrCompositionKindNotServed
 	}
 	tenants, err := p.tenantNamespaces(ctx)
 	if err != nil {
