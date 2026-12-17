@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fix: a deleted tenant's feeds no longer read as stale for ever.** After every successful listing of the children
+  the child reader posts the set of live tenants (`POST /v1/roster`, `{"observed_at", "tenants": [...]}`), and
+  showback stops expecting heartbeats from a tenant that is not in the latest roster (its usage history is kept).
+  Only a complete listing posts a roster: `KubeParent.Children` now fails when any served version of the
+  composition kind cannot be discovered or listed, and when no version of the kind is served (a CRD roll; it used to
+  return an empty list, which would have posted an empty roster and retired every tenant), where it used to return the children of the versions that
+  answered (the reader keeps the known children on a failed listing, and posts no roster). **Needs a showback that
+  serves `/v1/roster`** (showback releases first); against an older showback the post is refused, logged and
+  counted (`postFail` kind `roster`) and nothing else changes.
+
 - **Fix: the child platform's own pods are no longer `_unattributed`.** `childReader.platformNamespaces` (new, a
   list, default `krateo-system`, `kyverno`, `kube-system`; env `CHILD_READER_PLATFORM_NAMESPACES`, flag
   `--child-platform-namespaces`) names the child namespaces whose pods are the child composition itself. Before,

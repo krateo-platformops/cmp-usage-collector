@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,5 +145,31 @@ func TestRefusalsArePermanentAndOutagesAreNot(t *testing.T) {
 		if errors.As(err, &perm) != permanent || err == nil {
 			t.Errorf("HTTP %d: permanent=%v err=%v", status, errors.As(err, &perm), err)
 		}
+	}
+}
+
+func TestPostRosterUsesTheContractsBodyAndPath(t *testing.T) {
+	var gotPath, gotMethod, raw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod = r.URL.Path, r.Method
+		b := new(strings.Builder)
+		_, _ = io.Copy(b, r.Body)
+		raw = b.String()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL}
+	if err := c.PostRoster(context.Background(), Roster{ObservedAt: ts, Tenants: []string{"alice", "bob"}}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v1/roster" || gotMethod != "POST" || raw != `{"observed_at":"2026-12-14T10:00:00Z","tenants":["alice","bob"]}`+"\n" && raw != `{"observed_at":"2026-12-14T10:00:00Z","tenants":["alice","bob"]}` {
+		t.Errorf("%s %s %q", gotMethod, gotPath, raw)
+	}
+	// an empty roster is sent as [] and never as null (showback refuses a missing list)
+	if err := c.PostRoster(context.Background(), Roster{ObservedAt: ts}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(raw, `"tenants":[]`) {
+		t.Errorf("%q", raw)
 	}
 }

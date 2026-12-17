@@ -81,6 +81,14 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    Secret, no key, unparseable kubeconfig). A child that is new is announced `never_observed` before its
    first snapshot. A failed snapshot posts no rows at all: a failure reads as stale, never as zero.
 
+**Roster** (`POST /v1/roster`): after every successful, complete listing of the children the reader posts the
+set of live tenants. Showback expects only those tenants to report, so the feeds of a tenant whose child is
+deleted stop being flagged stale (its usage history stays). A failed or partial listing (a served version that
+cannot be discovered or listed, or the composition kind served by no version at all, as during a CRD roll) posts no
+roster and keeps the known children, so neither an API error nor a roll retires a live tenant. An empty roster is
+posted only when the kind is served and every served version listed with zero items. It needs a showback
+that serves `/v1/roster`.
+
 When a child's composition disappears from the parent, its open ledger rows are ended (estimated). A
 parent read that fails keeps every known child. A reader that was down while a child was removed does
 not know it: end such rows with showback's admin tools.

@@ -2,6 +2,7 @@ package childreader
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -78,9 +79,23 @@ func TestKubeParentDiscoversServedVersionsAndMergesByUID(t *testing.T) {
 	}
 }
 
-func TestKubeParentWithoutTheCompositionGroupHasNoChildren(t *testing.T) {
+// Kind not served is an error, never an empty list: it may be a CRD roll, and an empty answer would retire every tenant.
+func TestKubeParentKindNotServedIsAnError(t *testing.T) {
 	cs := kubefake.NewSimpleClientset()
 	p := &KubeParent{CS: cs, Dyn: dynfake.NewSimpleDynamicClient(runtime.NewScheme()), Disc: cs.Discovery()}
+	kids, err := p.Children(context.Background())
+	if !errors.Is(err, ErrCompositionKindNotServed) || kids != nil {
+		t.Fatalf("%v %v", kids, err)
+	}
+}
+
+// Served, listed in every version, zero items: a complete, empty answer.
+func TestKubeParentServedWithZeroItemsIsEmptyWithoutError(t *testing.T) {
+	cs := kubefake.NewSimpleClientset()
+	fakeDisc(cs, &metav1.APIResourceList{GroupVersion: "composition.krateo.io/v0-3-0", APIResources: []metav1.APIResource{{Name: "selfservicekrateos", Kind: "SelfserviceKrateo", Namespaced: true, Verbs: []string{"list"}}}})
+	g := schema.GroupVersionResource{Group: CompositionGroup, Version: "v0-3-0", Resource: "selfservicekrateos"}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{g: "SelfserviceKrateoList"})
+	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
 	kids, err := p.Children(context.Background())
 	if err != nil || len(kids) != 0 {
 		t.Fatalf("%v %v", kids, err)
@@ -181,3 +196,28 @@ func TestKubeChildReadsPodsCompositionsObjectsAndMetrics(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A version that cannot be listed (or discovered) makes the whole listing fail: a shorter list would read as deleted tenants.
+func TestKubeParentPartialListingIsAFailure(t *testing.T) {
+	cs := kubefake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-alice", Labels: map[string]string{TenantUserLabel: "alice"}}})
+	res := func(gv string) *metav1.APIResourceList {
+		return &metav1.APIResourceList{GroupVersion: gv, APIResources: []metav1.APIResource{{Name: "selfservicekrateos", Kind: "SelfserviceKrateo", Namespaced: true, Verbs: []string{"list"}}}}
+	}
+	fakeDisc(cs, res("composition.krateo.io/v0-3-0"), res("composition.krateo.io/v0-2-1"))
+	gvr := func(v string) schema.GroupVersionResource {
+		return schema.GroupVersionResource{Group: CompositionGroup, Version: v, Resource: "selfservicekrateos"}
+	}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		gvr("v0-3-0"): "SelfserviceKrateoList", gvr("v0-2-1"): "SelfserviceKrateoList"},
+		skObj("v0-3-0", "sk-alice", "tenant-alice", "u-a", nil))
+	dyn.PrependReactor("list", "selfservicekrateos", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetResource().Version == "v0-2-1" {
+			return true, nil, errors.New("etcd timeout")
+		}
+		return false, nil, nil
+	})
+	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
+	if kids, err := p.Children(context.Background()); err == nil {
+		t.Fatalf("one version failed to list and the listing still succeeded: %+v", kids)
+	}
+}

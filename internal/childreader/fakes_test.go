@@ -184,6 +184,7 @@ type fakeSink struct {
 	revs      []showback.ResourceRevision
 	observed  []showback.ObservedRow
 	hbs       []showback.Heartbeat
+	rosters   []showback.Roster
 	open      map[string][]showback.ResourceRevision // by tenant
 	failUsage error
 	failOpen  error
@@ -214,6 +215,12 @@ func (s *fakeSink) PostHeartbeat(_ context.Context, h showback.Heartbeat) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hbs = append(s.hbs, h)
+	return nil
+}
+func (s *fakeSink) PostRoster(_ context.Context, ro showback.Roster) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rosters = append(s.rosters, ro)
 	return nil
 }
 func (s *fakeSink) OpenResources(_ context.Context, tenant string) ([]showback.ResourceRevision, error) {
