@@ -52,7 +52,8 @@ func (p *KubeParent) recordsNS() string {
 	return blueprintindex.Namespace
 }
 
-// Children implements Parent. The served versions of the composition group are discovered, never
+// Children implements Parent. It answers only a complete listing: a version that cannot be discovered or listed is an error, never a
+// shorter list. The served versions of the composition group are discovered, never
 // assumed: the kind is listed in each version that serves it and the answers are merged by UID,
 // preferring the version in which status.childAccess is present (an older schema version may
 // prune it).
@@ -69,7 +70,8 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 		for _, v := range g.Versions {
 			l, err := p.Disc.ServerResourcesForGroupVersion(v.GroupVersion)
 			if err != nil {
-				continue
+				// A version that cannot be discovered may hold children: the listing is not complete.
+				return nil, fmt.Errorf("discovery of %s: %w", v.GroupVersion, err)
 			}
 			for _, r := range l.APIResources {
 				if r.Kind == p.kind() && r.Namespaced {
@@ -87,8 +89,6 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 		return nil, err
 	}
 	byUID := map[string]Child{}
-	var firstErr error
-	listed := 0
 	for _, gvr := range gvrs {
 		var items []unstructured.Unstructured
 		opts := metav1.ListOptions{Limit: pageSize}
@@ -106,12 +106,10 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 			opts.Continue = l.GetContinue()
 		}
 		if lerr != nil {
-			if firstErr == nil {
-				firstErr = lerr
-			}
-			continue
+			// A version that cannot be listed may hold children: a partial listing is a failed one (the reader keeps the known children
+			// and posts no roster).
+			return nil, fmt.Errorf("list %s (%s): %w", p.kind(), gvr.Version, lerr)
 		}
-		listed++
 		for i := range items {
 			c, ok := parseChild(&items[i], tenants)
 			if !ok {
@@ -122,9 +120,6 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 			}
 			byUID[c.UID] = c
 		}
-	}
-	if listed == 0 {
-		return nil, fmt.Errorf("list %s: %w", p.kind(), firstErr)
 	}
 	out := make([]Child, 0, len(byUID))
 	for _, c := range byUID {

@@ -130,6 +130,7 @@ type Sink interface {
 	PostResources(ctx context.Context, revs []showback.ResourceRevision) error
 	PostObserved(ctx context.Context, rows []showback.ObservedRow) error
 	PostHeartbeat(ctx context.Context, hb showback.Heartbeat) error
+	PostRoster(ctx context.Context, ro showback.Roster) error
 	OpenResources(ctx context.Context, tenant string) ([]showback.ResourceRevision, error)
 }
 
@@ -275,6 +276,9 @@ func (r *Reader) refresh(ctx context.Context) {
 		r.Metrics.refreshFail("children")
 	} else {
 		r.applyChildren(ctx, children, now)
+		// Only a successful, complete listing is authoritative: a failed (or partial) one posts no roster, so an API blip never
+		// retires a live tenant.
+		r.postRoster(ctx, children, now)
 	}
 	defs, invalid, err := r.Parent.MeterDefinitions(ctx)
 	if err != nil {
@@ -364,6 +368,27 @@ func (r *Reader) applyChildren(ctx context.Context, children []Child, now time.T
 	// A composition that publishes no usable childAccess is itself reported.
 	for _, c := range noCred {
 		r.heartbeat(ctx, c.Tenant, showback.StatusMissingAccess, "the composition publishes no status.childAccess", now)
+	}
+}
+
+// postRoster tells showback which tenants are alive, so that the feeds of a deleted tenant stop being expected.
+func (r *Reader) postRoster(ctx context.Context, children []Child, now time.Time) {
+	seen := map[string]bool{}
+	tenants := []string{}
+	for _, c := range children {
+		if c.Tenant != "" && !seen[c.Tenant] {
+			seen[c.Tenant] = true
+			tenants = append(tenants, c.Tenant)
+		}
+	}
+	sort.Strings(tenants)
+	if r.Cfg.DryRun {
+		r.Log.Info("dry-run roster", "tenants", len(tenants))
+		return
+	}
+	if err := r.Sink.PostRoster(ctx, showback.Roster{ObservedAt: now, Tenants: tenants}); err != nil {
+		r.Metrics.postFail("roster")
+		r.Log.Error(err, "roster not posted", "tenants", len(tenants))
 	}
 }
 

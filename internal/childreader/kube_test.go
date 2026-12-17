@@ -2,6 +2,7 @@ package childreader
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -181,3 +182,28 @@ func TestKubeChildReadsPodsCompositionsObjectsAndMetrics(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A version that cannot be listed (or discovered) makes the whole listing fail: a shorter list would read as deleted tenants.
+func TestKubeParentPartialListingIsAFailure(t *testing.T) {
+	cs := kubefake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-alice", Labels: map[string]string{TenantUserLabel: "alice"}}})
+	res := func(gv string) *metav1.APIResourceList {
+		return &metav1.APIResourceList{GroupVersion: gv, APIResources: []metav1.APIResource{{Name: "selfservicekrateos", Kind: "SelfserviceKrateo", Namespaced: true, Verbs: []string{"list"}}}}
+	}
+	fakeDisc(cs, res("composition.krateo.io/v0-3-0"), res("composition.krateo.io/v0-2-1"))
+	gvr := func(v string) schema.GroupVersionResource {
+		return schema.GroupVersionResource{Group: CompositionGroup, Version: v, Resource: "selfservicekrateos"}
+	}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		gvr("v0-3-0"): "SelfserviceKrateoList", gvr("v0-2-1"): "SelfserviceKrateoList"},
+		skObj("v0-3-0", "sk-alice", "tenant-alice", "u-a", nil))
+	dyn.PrependReactor("list", "selfservicekrateos", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetResource().Version == "v0-2-1" {
+			return true, nil, errors.New("etcd timeout")
+		}
+		return false, nil, nil
+	})
+	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
+	if kids, err := p.Children(context.Background()); err == nil {
+		t.Fatalf("one version failed to list and the listing still succeeded: %+v", kids)
+	}
+}

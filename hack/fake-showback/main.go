@@ -120,6 +120,19 @@ func main() {
 		_ = enc.Encode(map[string]any{"endpoint": "heartbeat", "status": http.StatusAccepted, "heartbeat": hb})
 		w.WriteHeader(http.StatusAccepted)
 	})
+	http.HandleFunc("/v1/roster", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		var ro showback.Roster
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&ro); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = enc.Encode(map[string]any{"endpoint": "roster", "status": http.StatusAccepted, "roster": ro})
+		w.WriteHeader(http.StatusAccepted)
+	})
 	fmt.Fprintln(os.Stderr, "fake-showback listening on", *addr)
 	srv := &http.Server{Addr: *addr, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {

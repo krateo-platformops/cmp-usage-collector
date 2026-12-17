@@ -103,6 +103,22 @@ type Heartbeat struct {
 	Detail     string    `json:"detail,omitempty"`
 }
 
+// Roster is the set of tenants found alive in one complete listing of the children. Showback expects only the tenants of the latest
+// roster to report: a tenant absent from it is retired from the freshness check (its history is kept). Tenants is never nil: an empty
+// roster says that no tenant is alive.
+type Roster struct {
+	ObservedAt time.Time `json:"observed_at"`
+	Tenants    []string  `json:"tenants"`
+}
+
+// PostRoster sends the roster (POST /v1/roster). Send it only from a successful, complete listing.
+func (c *Client) PostRoster(ctx context.Context, ro Roster) error {
+	if ro.Tenants == nil {
+		ro.Tenants = []string{}
+	}
+	return c.do(ctx, http.MethodPost, "/v1/roster", ro, nil)
+}
+
 // PostResources sends ledger revisions.
 func (c *Client) PostResources(ctx context.Context, revs []ResourceRevision) error {
 	if len(revs) == 0 {
