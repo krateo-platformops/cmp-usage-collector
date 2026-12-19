@@ -18,6 +18,9 @@
 #   create    a new trigger gets the grant, with the chart's labels (plus the ones Kyverno adds itself);
 #   sync      renaming the Secret in status updates the Role in place (same UID); deleting the
 #             trigger removes both downstream objects;
+#   flip      a CRD version flip (v1-0-1 added and stored, v1-0-0 unserved) with no Kyverno restart: a new
+#             trigger at the new version is granted, an existing one's status update reaches its Role,
+#             and both policies stay Ready;
 #   no secret read   the grant itself holds `get` on named Secrets only (verified from the objects).
 set -uo pipefail
 
@@ -70,7 +73,7 @@ k create ns plain >/dev/null
 # comp KIND PLURAL NS NAME [SECRET]: the trigger; SECRET goes in status.childAccess.secretRef.name.
 comp() {
   k apply -f - >/dev/null <<YAML
-apiVersion: composition.krateo.io/v1-0-0
+apiVersion: composition.krateo.io/${VER:-v1-0-0}
 kind: $1
 metadata: {name: $4, namespace: $3}
 spec: {}
@@ -151,6 +154,29 @@ wait_for 60 bash -c "! kubectl --kubeconfig '$KCFG' -n t-a get role $CL >/dev/nu
 step "6. nothing broader than named Secrets"
 k get role,rolebinding -A -o json | jq -e '[.items[] | select(.metadata.name | startswith("t-cmp-usage-collector-")) | select(.kind=="Role") | .rules[] | select((.resourceNames | length) != 1 or .verbs != ["get"])] | length == 0' >/dev/null \
   && pass "every generated Role is one resourceName, verb get" || fail "a generated Role is broader than one named Secret"
+
+
+step "7. a CRD version flip with no Kyverno restart (a blueprint bump adds a served version, then unserves the old one)"
+# Both policies are Ready on v1-0-0 here. Add v1-0-1 (storage moves to it), then set v1-0-0 served=false,
+# as core-provider does on every blueprint bump.
+sch='{"openAPIV3Schema":{"type":"object","x-kubernetes-preserve-unknown-fields":true}}'
+flip() { # flip PLURAL
+  k patch crd "$1.composition.krateo.io" --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/versions/0/storage\",\"value\":false},{\"op\":\"add\",\"path\":\"/spec/versions/-\",\"value\":{\"name\":\"v1-0-1\",\"served\":true,\"storage\":true,\"subresources\":{\"status\":{}},\"schema\":$sch}}]" >/dev/null || return 1
+  sleep 20
+  k patch crd "$1.composition.krateo.io" --type=json -p '[{"op":"replace","path":"/spec/versions/0/served","value":false}]' >/dev/null
+}
+flip selfservicekrateoes && flip vclusters && pass "CRDs: v1-0-1 served and stored, v1-0-0 unserved" || fail "CRD flip"
+sleep 45
+VER=v1-0-1 comp SelfserviceKrateo selfservicekrateoes t-a flip sec-flip
+VER=v1-0-1 comp Vcluster vclusters t-a flip-vc
+wait_for 60 exists t-a rolebinding t-cmp-usage-collector-child-reader-flip && role_ok t-a t-cmp-usage-collector-child-reader-flip sec-flip \
+  && pass "flip: a NEW composition at v1-0-1 is granted" || fail "flip: no grant for a new composition at v1-0-1"
+wait_for 60 exists t-a rolebinding t-cmp-usage-collector-kubeconfig-flip-vc && role_ok t-a t-cmp-usage-collector-kubeconfig-flip-vc vc-flip-vc \
+  && pass "flip: a NEW child at v1-0-1 is granted" || fail "flip: no kubeconfig grant for a new child at v1-0-1"
+k -n t-a patch selfservicekrateoes.composition.krateo.io pre --subresource=status --type=merge -p '{"status":{"childAccess":{"secretRef":{"name":"sec-flipped"}}}}' >/dev/null
+wait_for 60 role_ok t-a "$CR" sec-flipped && pass "flip: an EXISTING composition's status update reaches its Role" || fail "flip: an existing composition's Role did not follow"
+k get generatingpolicies -o json | jq -e '[.items[] | select(.status.conditionStatus.ready==true)] | length==2' >/dev/null \
+  && pass "flip: both policies still Ready" || fail "flip: a policy is no longer Ready"
 
 echo; echo "passed $PASS, failed $FAIL"
 if [ "$FAIL" -gt 0 ]; then k -n kyverno logs -l app.kubernetes.io/component=background-controller --tail=40 2>/dev/null | cut -c1-300; exit 1; fi

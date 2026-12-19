@@ -11,8 +11,9 @@
   `generateExisting`. The legacy objects are removed from the chart, so a chart upgrade replaces them. Each grant also
   ships a read-only ClusterRole aggregated into Kyverno's **reports controller** (`get`/`list`/`watch` on the trigger kind):
   a GeneratingPolicy is not Ready without it. Needs Kyverno 1.17 or later (`policies.kyverno.io/v1`, served by 1.19 and
-  1.20). Kyverno resolves the policies' wildcard API versions from the discovery it holds: if the trigger CRD is installed
-  after Kyverno started, restart Kyverno's background and admission controllers once.
+  1.20). The grants keep working across a trigger CRD version flip (a new version served, the old one unserved), with no Kyverno
+  restart (proven in the e2e). Kyverno resolves wildcard API versions from the discovery it holds at start, so a trigger
+  CRD that did not exist when Kyverno started needs one restart of its background and admission controllers.
   New proof: `hack/kind/e2e-kyverno-grant.sh` (workflow `e2e-kyverno-grant`, Kyverno 1.19.2 and 1.20.0) runs both policies
   on a real Kyverno and asserts the generated objects; the chart tests and the render checks assert no `kyverno.io/` object
   is rendered.
