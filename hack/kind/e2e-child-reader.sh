@@ -111,7 +111,7 @@ metadata: {name: $2, namespace: $1, labels: {app: $2, $lbl}}
 spec:
   containers:
     - name: main
-      image: registry.k8s.io/pause:3.9
+      image: registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
       resources: {requests: {cpu: $4, memory: $5}}
 YAML
 }

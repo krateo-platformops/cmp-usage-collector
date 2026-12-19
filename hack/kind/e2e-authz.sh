@@ -68,7 +68,7 @@ spec:
     spec:
       containers:
         - name: clickhouse
-          image: clickhouse/clickhouse-server:26.8-alpine
+          image: clickhouse/clickhouse-server:26.11.25.11-alpine@sha256:a0e767d4da1247655e5a57ff43aa0b98744e5b71ee1d42847bd4984943458f81
           env: [{name: CLICKHOUSE_SKIP_USER_SETUP, value: "1"}]
           ports: [{containerPort: 9000}]
 ---
@@ -90,7 +90,7 @@ render --show-only templates/auth-delegator.yaml | k apply -f - >/dev/null
 render --show-only templates/deployment.yaml | k -n $NS apply -f - >/dev/null
 render --show-only templates/service.yaml | k -n $NS apply -f - >/dev/null
 k -n $NS patch deploy sb-showback --type=json -p '[
- {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"busybox:1.37"},
+ {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"},
  {"op":"add","path":"/spec/template/spec/containers/0/command","value":["/opt/bin/showback"]},
  {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"bin","mountPath":"/opt/bin"}]},
  {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"bin","hostPath":{"path":"/opt/bin","type":"Directory"}}]},
@@ -109,7 +109,7 @@ spec:
   serviceAccountName: $2
   containers:
     - name: c
-      image: busybox:1.37
+      image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
       command: ["sleep", "3600"]
       volumeMounts:
         - {name: bin, mountPath: /opt/bin}
