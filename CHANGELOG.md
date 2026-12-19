@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Third-party images are at their latest stable release, each pinned by version and digest: the Go builder (golang 1.27.5, Debian trixie) and the distroless runtime base (static, Debian 13) of the controller image, and the test images of the kind end-to-end scripts and the test workflow (alpine/k8s 1.37.4, busybox 1.38.0, curl 8.24.0, python 3.15.3, pause 3.10.2, ClickHouse 26.11.25.11).
 - **Fix: a deleted tenant's feeds no longer read as stale for ever.** After every successful listing of the children
   the child reader posts the set of live tenants (`POST /v1/roster`, `{"observed_at", "tenants": [...]}`), and
   showback stops expecting heartbeats from a tenant that is not in the latest roster (its usage history is kept).

@@ -106,7 +106,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: run
-          image: docker.io/alpine/k8s:1.36.5
+          image: docker.io/alpine/k8s:1.37.4@sha256:cab28545efcaa712d0493994d01040683f625ee4db65aa43c37d8e666a65a887
           command: [sh, -c]
           args:
             - |
@@ -152,7 +152,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: gcr.io/distroless/static:nonroot
+          image: gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
           command: [/opt/cmpuc/fake-openstack]
           envFrom: [{secretRef: {name: keystone-keystone-admin}}]
           env:
@@ -172,10 +172,10 @@ spec:
     spec:
       containers:
         - name: cpu
-          image: busybox:1.36
+          image: busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
           command: ${COMPUTE[$ns]}
         - name: mem
-          image: python:3.12-alpine
+          image: python:3.15.3-alpine3.25@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
           command: [python3, -c, "import time; b = bytes(range(256)) * (${MEMHOLD[$ns]} * 4096); time.sleep(10**9)"]
 EOF
     for s in keystone-api:5000 nova-api:8774 cinder-api:8776 neutron-server:9696 glance-api:9292 placement-api:8778; do
@@ -231,7 +231,7 @@ spec:
     spec:
       containers:
         - name: clickhouse
-          image: clickhouse/clickhouse-server:26.8-alpine
+          image: clickhouse/clickhouse-server:26.11.25.11-alpine@sha256:a0e767d4da1247655e5a57ff43aa0b98744e5b71ee1d42847bd4984943458f81
           env: [{name: CLICKHOUSE_SKIP_USER_SETUP, value: "1"}]
           ports: [{containerPort: 9000}, {containerPort: 8123}]
           volumeMounts: [{name: users, mountPath: /etc/clickhouse-server/users.d/cmp-usage-collector.xml, subPath: cmp-usage-collector.xml}]
@@ -255,7 +255,7 @@ h status showback -n krateo-system >/dev/null 2>&1 || h install showback oci://g
 k -n krateo-system rollout status deploy/showback --timeout=300s >/dev/null && pass "showback $SHOWBACK_VERSION up" || fail "showback"
 curlpod() {
   k -n krateo-system delete pod "$1" --ignore-not-found >/dev/null
-  k -n krateo-system run "$1" --restart=Never --image=curlimages/curl:8.11.1 --command -- sh -c "$2" >/dev/null
+  k -n krateo-system run "$1" --restart=Never --image=curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c --command -- sh -c "$2" >/dev/null
   k -n krateo-system wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$1" --timeout=120s >/dev/null
   k -n krateo-system logs "$1"
   k -n krateo-system delete pod "$1" --ignore-not-found >/dev/null
@@ -292,7 +292,7 @@ k auth can-i get secret/vc-alice -n alice --as=system:serviceaccount:krateo-syst
   && ! k auth can-i get secrets -n krateo-system --as=system:serviceaccount:krateo-system:cmp-usage-collector >/dev/null 2>&1 \
   && pass "the collector can get vc-alice, and no other Secret in alice or krateo-system" || fail "kubeconfig grant scope"
 k -n krateo-system patch deploy cmp-usage-collector --type=json -p='[
- {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"gcr.io/distroless/static:nonroot"},
+ {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"},
  {"op":"add","path":"/spec/template/spec/containers/0/command","value":["/opt/cmpuc/manager"]},
  {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"bin","hostPath":{"path":"/opt/cmpuc","type":"Directory"}}]},
  {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"bin","mountPath":"/opt/cmpuc","readOnly":true}]}]' >/dev/null

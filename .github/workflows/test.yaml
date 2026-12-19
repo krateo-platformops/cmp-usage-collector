@@ -18,7 +18,7 @@ jobs:
     services:
       clickhouse:
         # The health table's migration is tested against a real ClickHouse (the version the platform ships).
-        image: clickhouse/clickhouse-server:26.8-alpine
+        image: clickhouse/clickhouse-server:26.11.25.11-alpine@sha256:a0e767d4da1247655e5a57ff43aa0b98744e5b71ee1d42847bd4984943458f81
         env:
           CLICKHOUSE_SKIP_USER_SETUP: "1"
         ports:
