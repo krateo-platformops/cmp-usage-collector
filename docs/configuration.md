@@ -33,7 +33,7 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | `hostClusterDomain` | `HOST_CLUSTER_DOMAIN` | `cluster.local` | parent cluster domain |
 | `controller.debug` | `DEBUG` | `false` | debug logs |
 | `controller.leaderElection` | `LEADER_ELECTION` | `true` | only the leader collects |
-| `rbac.secretAccess` | – | `kyverno` | how a child's kubeconfig `vc-<vcluster>` is granted: `kyverno` (a ClusterPolicy generates a per-child Role with `get` by name and its RoleBinding, in the child's host namespace) or `none` (bind it yourself). No cluster-wide option |
+| `rbac.secretAccess` | – | `kyverno` | how a child's kubeconfig `vc-<vcluster>` is granted: `kyverno` (a GeneratingPolicy generates a per-child Role with `get` by name and its RoleBinding, in the child's host namespace) or `none` (bind it yourself). No cluster-wide option |
 | `rbac.kyverno.trigger` | – | `composition.krateo.io` / `Vcluster` / `vclusters` | the object marking one child (matched at every API version), named after the vcluster |
 | `rbac.kyverno.aggregateToBackgroundController` | – | `true` | aggregate into Kyverno's background controller what generation needs: read the trigger, manage Roles/RoleBindings, `get` Secrets (required of a subject that grants it) |
 | `reader.username` | `READER_USERNAME` | `krateo-usage-reader` | the read-only Keystone user bootstrapped in every installation |
@@ -136,7 +136,7 @@ none of it. `record.org`, `showback.url` and `hostMeter.source` are shared. The 
 | `childReader.platformNamespaces`, `.platformNamespace`, `.platformBlueprint` | `CHILD_READER_PLATFORM_NAMESPACES` (comma-separated), `_NAMESPACE`, `_BLUEPRINT` | `[krateo-system, kyverno, kube-system]`, unset, `selfservice-krateo` | The child namespaces whose pods are the child composition itself (the child platform's own), and their blueprint. The legacy single `platformNamespace`, when set, is added to the list (union, never a replacement); to drop a default, set `platformNamespaces` explicitly. The list is non-empty, unique DNS-1123 labels. |
 | `childReader.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
 | `childReader.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
-| `childReader.secretAccess` | | `kyverno` | `kyverno`: a ClusterPolicy generates, per tenant namespace, a Role with `get` on the Secret the composition names (`resourceNames`) and its RoleBinding. `none`: nothing is granted. No cluster-wide option. |
+| `childReader.secretAccess` | | `kyverno` | `kyverno`: a GeneratingPolicy generates, per tenant namespace, a Role with `get` on the Secret the composition names (`resourceNames`) and its RoleBinding. `none`: nothing is granted. No cluster-wide option. |
 | `childReader.kyverno.aggregateToBackgroundController` | | `true` | Aggregate what the generation needs into Kyverno's background controller. |
 | `childReader.networkPolicy.enabled` | | `false` | Limit the reader's egress to DNS, `kubeAPI.to`, `showback.to` and `childAPI.to`. Requires `childAPI.to` (refused by the render and by admission otherwise). |
 | `childReader.networkPolicy.kubeAPI`, `.showback`, `.childAPI` | | `to: []`, ports `[443, 6443]`, `[8080]`, `[443, 6443, 8443]` | NetworkPolicy peers (`ipBlock`, `namespaceSelector`, `podSelector`) and TCP ports. |
