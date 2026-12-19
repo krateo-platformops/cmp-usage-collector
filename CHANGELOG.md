@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The chart's two Kyverno grants are `policies.kyverno.io/v1` GeneratingPolicies, no longer legacy `kyverno.io/v1`
+  ClusterPolicies** (Kyverno 1.20 stops enforcing the legacy kinds, so the grants would silently stop being generated).
+  `<release>-child-reader-secret-grant` (child reader) and `<release>-child-kubeconfig-grant` (collector) keep their names,
+  match scope (the trigger kind at every API version, in namespaces labelled `krateo.io/tenant=true`; the child reader's
+  also on `/status` and only once `status.childAccess.secretRef.name` is set), generated objects (a `Role` with `get` on
+  exactly one named Secret and its `RoleBinding`, same names, namespace, labels, subjects), `synchronize` and
+  `generateExisting`. The legacy objects are removed from the chart, so a chart upgrade replaces them. Each grant also
+  ships a read-only ClusterRole aggregated into Kyverno's **reports controller** (`get`/`list`/`watch` on the trigger kind):
+  a GeneratingPolicy is not Ready without it. Needs Kyverno 1.17 or later (`policies.kyverno.io/v1`, served by 1.19 and
+  1.20). The grants keep working across a trigger CRD version flip (a new version served, the old one unserved), with no Kyverno
+  restart (proven in the e2e). Kyverno resolves wildcard API versions from the discovery it holds at start, so a trigger
+  CRD that did not exist when Kyverno started needs one restart of its background and admission controllers.
+  New proof: `hack/kind/e2e-kyverno-grant.sh` (workflow `e2e-kyverno-grant`, Kyverno 1.19.2 and 1.20.0) runs both policies
+  on a real Kyverno and asserts the generated objects; the chart tests and the render checks assert no `kyverno.io/` object
+  is rendered.
+
 - Third-party images are at their latest stable release, each pinned by version and digest: the Go builder (golang 1.27.5, Debian trixie) and the distroless runtime base (static, Debian 13) of the controller image, and the test images of the kind end-to-end scripts and the test workflow (alpine/k8s 1.37.4, busybox 1.38.0, curl 8.24.0, python 3.15.3, pause 3.10.2, ClickHouse 26.11.25.11).
 - **Fix: a deleted tenant's feeds no longer read as stale for ever.** After every successful listing of the children
   the child reader posts the set of live tenants (`POST /v1/roster`, `{"observed_at", "tenants": [...]}`), and

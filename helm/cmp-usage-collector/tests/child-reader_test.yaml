@@ -58,32 +58,56 @@ tests:
             - apiGroups: [showback.krateo.io]
               resources: [meterdefinitions/status]
               verbs: [patch]
-  - it: generates a per-tenant Role with get on the named Secret only (Kyverno)
+  - it: generates a per-tenant Role with get on the named Secret only (Kyverno GeneratingPolicy)
     set:
       childReader.enabled: true
     template: templates/child-reader-secret-grant.yaml
     documentSelector:
       path: kind
-      value: ClusterPolicy
+      value: GeneratingPolicy
     asserts:
       - equal:
-          path: spec.rules[0].generate.kind
-          value: Role
+          path: apiVersion
+          value: policies.kyverno.io/v1
       - equal:
-          path: spec.rules[0].generate.data.rules[0].resourceNames
-          value: ["{{request.object.status.childAccess.secretRef.name}}"]
+          path: spec.evaluation.synchronize.enabled
+          value: true
       - equal:
-          path: spec.rules[0].generate.data.rules[0].verbs
-          value: [get]
+          path: spec.evaluation.generateExisting.enabled
+          value: true
       - equal:
-          path: spec.rules[0].generate.data.rules[0].resources
-          value: [secrets]
+          path: spec.matchConstraints.namespaceSelector.matchLabels
+          value:
+            krateo.io/tenant: "true"
       - equal:
-          path: spec.rules[0].generate.namespace
-          value: "{{request.object.metadata.namespace}}"
+          path: spec.matchConstraints.resourceRules[0].resources
+          value: [selfservicekrateoes, selfservicekrateoes/status]
       - equal:
-          path: spec.rules[1].generate.data.subjects[0].name
-          value: t-cmp-usage-collector-child-reader
+          path: spec.matchConstraints.resourceRules[0].apiVersions
+          value: ["*"]
+      - matchRegex:
+          path: spec.variables[2].expression
+          pattern: 'resourceNames": \[string\(object.status.childAccess.secretRef.name\)\], "verbs": \["get"\]'
+      - matchRegex:
+          path: spec.variables[2].expression
+          pattern: '"kind": dyn\("Role"\)'
+      - matchRegex:
+          path: spec.variables[2].expression
+          pattern: '"name": "t-cmp-usage-collector-child-reader", "namespace": "ns-release"'
+      - equal:
+          path: spec.variables[1].expression
+          value: '"t-cmp-usage-collector-child-reader-" + string(object.metadata.name)'
+      - equal:
+          path: spec.generate[0].expression
+          value: generator.Apply(variables.ns, variables.downstream)
+  - it: renders no legacy kyverno.io object
+    set:
+      childReader.enabled: true
+    template: templates/child-reader-secret-grant.yaml
+    asserts:
+      - notMatchRegex:
+          path: apiVersion
+          pattern: '^kyverno\.io/'
   - it: renders no grant policy with secretAccess none
     set:
       childReader.enabled: true

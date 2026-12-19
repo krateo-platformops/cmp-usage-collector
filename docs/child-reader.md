@@ -128,7 +128,7 @@ helm install cmp-usage-collector ... --set childReader.enabled=true --set showba
 showback must list the reader's ServiceAccount (`<fullname>-child-reader`) as a writer for the sources
 `host-meter` (compute rows) and `ledger-reader` (resources, observed, heartbeat). Grants: see
 `helm/cmp-usage-collector/templates/child-reader.yaml` (cluster-wide list/watch of the composition kind and
-of MeterDefinitions, patch on `meterdefinitions/status`, no Secret) and `child-reader-secret-grant.yaml` (a Kyverno policy that generates, per
+of MeterDefinitions, patch on `meterdefinitions/status`, no Secret) and `child-reader-secret-grant.yaml` (a Kyverno GeneratingPolicy that generates, per
 tenant namespace, a Role with `get` on exactly the Secret that composition names, and its RoleBinding).
 With `childReader.networkPolicy.enabled`, egress is limited to DNS, the parent API server
 (`kubeAPI.to`), showback (`showback.to`) and the child API servers (`childAPI.to`, required).

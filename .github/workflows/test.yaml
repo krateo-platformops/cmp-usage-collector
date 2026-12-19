@@ -95,10 +95,13 @@ jobs:
           absent "$(echo "$out" | grep -A3 'resources: \[secrets\]')" 'list'
           absent "$(echo "$out" | grep -A3 'resources: \[secrets\]')" 'watch'
           echo "$out" | grep -B10 'verbs: \[get, create, update\]' | grep -q 'namespace: cmp-usage-readers'
-          echo "$out" | grep -q 'kind: ClusterPolicy'
-          echo "$out" | grep -A2 'resources: \[secrets\]' | grep -q 'resourceNames: \["vc-{{request.object.metadata.name}}"\]'
+          echo "$out" | grep -q '^kind: GeneratingPolicy'
+          echo "$out" | grep -q 'resourceNames": \["vc-" + string(object.metadata.name)\]'
           [ "$(echo "$out" | grep -c '^kind: ClusterRoleBinding')" = 1 ]   # discovery only, read-only, no Secret
-          absent "$(helm template t $c --set showback.url=http://x $H --set rbac.secretAccess=none)" 'kind: ClusterPolicy'
+          absent "$(helm template t $c --set showback.url=http://x $H --set rbac.secretAccess=none)" 'kind: GeneratingPolicy'
+          # Kyverno 1.20 stops enforcing legacy kyverno.io policies: the chart renders none, in any mode.
+          absent "$out" 'apiVersion: kyverno.io/'
+          absent "$(helm template t $c --set showback.url=http://x $H --set childReader.enabled=true --set hostMeter.enabled=true)" 'apiVersion: kyverno.io/'
           refuse --set showback.url=http://x $H --set rbac.secretAccess=cluster      # no cluster-wide Secret access
           # helm's reserved `global`, injected at install time (the installer's chart-inspector does):
           # the closed schema must accept it, while still refusing any other unknown top-level key.
@@ -154,7 +157,7 @@ jobs:
           [ "$(echo "$out4" | grep -c '^kind: ServiceAccount')" = 1 ]
           [ "$(echo "$out4" | grep -c '^kind: ClusterRoleBinding')" = 1 ]
           [ "$(echo "$out4" | grep -c '^kind: Deployment')" = 1 ]
-          for k in Service Alert ClusterPolicy Namespace; do absent "$out4" "^kind: $k\$"; done
+          for k in Service Alert ClusterPolicy GeneratingPolicy Namespace; do absent "$out4" "^kind: $k\$"; done
           for n in collector-discovery reader-store leader-election child-kubeconfig-grant cmp-usage-readers 'component: collector' CMP_USAGE_COLLECTOR_HEALTH_ CMP_USAGE_COLLECTOR_READER 'cmp.integrity' 'cmp.health' child-reader; do absent "$out4" "$n"; done
           # the collector's own values are not required when it is off; the meter's still are
           helm template cmp-usage-collector $c $ho --set health.clickhouse.existingSecret= --set child=null --set integrity=null >/dev/null
@@ -165,7 +168,7 @@ jobs:
           refuse --set showback.url=http://x $H --set collector.enabled=true --set child=null   # still required when on
           # both on: the collector's resources are all there, the same as with the meter off
           grep -q 'collector-discovery' <<<"$(helm template t $c $hm)"
-          grep -q '^kind: ClusterPolicy' <<<"$(helm template t $c $hm)"
+          grep -q '^kind: GeneratingPolicy' <<<"$(helm template t $c $hm)"
           # Child reader: off by default, byte-identical default render (nothing of it appears).
           cr="--set showback.url=http://x $H --set childReader.enabled=true"
           absent "$out" 'child-reader'
@@ -177,7 +180,8 @@ jobs:
           # the reader's ClusterRole; the Secret is granted per tenant namespace, by name, by Kyverno.
           echo "$out7" | grep -q 'resources: \["selfservicekrateoes"\]'
           echo "$out7" | grep -q 'resources: \[meterdefinitions\]'
-          echo "$out7" | grep -A60 'name: t-cmp-usage-collector-child-reader-secret-grant' | grep -q 'resourceNames: \["{{request.object.status.childAccess.secretRef.name}}"\]'
+          echo "$out7" | grep -A60 'name: t-cmp-usage-collector-child-reader-secret-grant' | grep -q 'resourceNames": \[string(object.status.childAccess.secretRef.name)\]'
+          absent "$out7" 'apiVersion: kyverno.io/'
           absent "$(helm template t $c $cr --set childReader.secretAccess=none)" 'child-reader-secret-grant'
           refuse $cr --set childReader.secretAccess=cluster                 # no cluster-wide Secret access
           refuse $cr --set childReader.bogus=1
