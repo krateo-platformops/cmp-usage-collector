@@ -196,7 +196,7 @@ health:
 rbac:
   # Reading a child's kubeconfig (Secret vc-<vcluster> in its host namespace, at bootstrap and
   # rotation only) is granted per tenant, never cluster-wide (decided 2026-11-16):
-  #   kyverno: a Kyverno ClusterPolicy generates, for every child (its trigger object below, in a
+  #   kyverno: a Kyverno GeneratingPolicy generates, for every child (its trigger object below, in a
   #            namespace labelled krateo.io/tenant=true), a Role allowing `get` on exactly that
   #            child's kubeconfig Secret (resourceNames) and a RoleBinding to this ServiceAccount.
   #   none:    nothing is granted; bind it yourself, or no child can be bootstrapped.
@@ -328,7 +328,7 @@ childReader:
   dryRun: false
   # Reading the credential Secret named by status.childAccess is granted per tenant, never
   # cluster-wide:
-  #   kyverno: a Kyverno ClusterPolicy generates, in each tenant namespace, a Role allowing `get`
+  #   kyverno: a Kyverno GeneratingPolicy generates, in each tenant namespace, a Role allowing `get`
   #            on exactly the Secret that composition's status.childAccess.secretRef names
   #            (resourceNames) and a RoleBinding to this Deployment's ServiceAccount.
   #   none:    nothing is granted; bind it yourself.
