@@ -9,6 +9,7 @@
 #          TO=local | <ver>    the chart upgraded to: the checkout's chart (default) or an OCI version
 #          KYVERNO_CHART=3.9.2 the Kyverno Helm chart (3.9.2 = Kyverno 1.19.2, 3.10.0 = 1.20.0)
 #          WINDOW=180          seconds sampled after the upgrade starts (every 2 s)
+#          LEGACY_REFUSED=1    Kyverno 1.20+: assert the legacy chart is refused, then a fresh install of TO grants
 #          STRICT=1            fail on any gap or UID change (default: report them)
 #
 # Two triggers in one tenant namespace (a composition with status.childAccess.secretRef and a child
@@ -98,6 +99,27 @@ YAML
 k -n t-a patch selfservicekrateoes.composition.krateo.io one --subresource=status --type=merge -p '{"status":{"childAccess":{"secretRef":{"name":"sec-one"}}}}' >/dev/null
 h upgrade --install kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version "$KYVERNO_CHART" -n kyverno --create-namespace --wait --timeout 8m >/dev/null 2>&1 \
   && pass "Kyverno $KYVERNO_CHART installed" || { fail "Kyverno install"; exit 1; }
+
+if [ "${LEGACY_REFUSED:-0}" = 1 ]; then
+  # Kyverno 1.20 removed execution of the legacy kyverno.io policy types and its webhook refuses them: an upgrade
+  # from $FROM cannot exist there. Upgrade the collector BEFORE moving Kyverno to 1.20. Planted expectation: if the
+  # refusal ever stops, this step fails and the ordering note must be revisited.
+  step "1. Kyverno $KYVERNO_CHART refuses chart $FROM; a fresh $TO install grants"
+  if h install t "$FROM_CHART" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err"; then fail "chart $FROM was accepted"
+  elif grep -q "removed execution of legacy kyverno.io policy" "$WORK/install.err"; then pass "chart $FROM refused: $(grep -o 'v1[.0-9]* removed execution of legacy kyverno.io policy[a-z ]*' "$WORK/install.err" | head -1)"
+  else fail "chart $FROM failed for another reason: $(tail -3 "$WORK/install.err")"; fi
+  h uninstall t -n krateo-system >/dev/null 2>&1
+  # The refused install may have created the readers namespace, which the uninstall now terminates.
+  k wait --for=delete ns/cmp-usage-readers --timeout=120s >/dev/null 2>&1
+  h install t "$TO_CHART" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err" && pass "chart $TO installed" || { fail "install $TO: $(tail -3 "$WORK/install.err")"; exit 1; }
+  OBJ=(role/t-cmp-usage-collector-child-reader-one rolebinding/t-cmp-usage-collector-child-reader-one role/t-cmp-usage-collector-kubeconfig-two-vc rolebinding/t-cmp-usage-collector-kubeconfig-two-vc)
+  all_there() { for o in "${OBJ[@]}"; do k -n t-a get "$o" -o name >/dev/null 2>&1 || return 1; done; }
+  wait_for 90 all_there && pass "all four grants generated" || fail "grants not generated"
+  role_ok() { k -n t-a get role "$1" -o json | jq -e --arg s "$2" '.rules == [{"apiGroups":[""],"resources":["secrets"],"resourceNames":[$s],"verbs":["get"]}]' >/dev/null; }
+  role_ok t-cmp-usage-collector-child-reader-one sec-one && role_ok t-cmp-usage-collector-kubeconfig-two-vc vc-two-vc && pass "exact rules" || fail "rules differ"
+  wait_for 60 bash -c "kubectl --kubeconfig '$KCFG' get generatingpolicies -o json | jq -e '[.items[] | select(.status.conditionStatus.ready==true)] | length==2'" && pass "both GeneratingPolicies Ready" || fail "GeneratingPolicies not Ready"
+  echo; echo "passed $PASS, failed $FAIL"; [ "$FAIL" = 0 ]; exit $?
+fi
 
 step "1. install chart $FROM (legacy ClusterPolicies) and wait for the grants"
 h install t "$FROM_CHART" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err" && pass "chart $FROM installed" || { fail "install $FROM: $(tail -3 "$WORK/install.err")"; exit 1; }
