@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Upgrade to 0.9.0 before moving Kyverno to 1.20.** Kyverno 1.20 refuses to install the legacy `kyverno.io` policies that 0.8.3 and earlier ship ("removed execution of legacy kyverno.io policy types"), so an upgrade from them cannot happen on 1.20; `e2e-upgrade-grants` asserts that refusal and that a fresh 0.9.0 install grants.
+
+- New proof of the upgrade path of the Kyverno grants: `hack/kind/e2e-upgrade-grants.sh` (workflow `e2e-upgrade-grants`) installs chart 0.8.3 (legacy ClusterPolicies) on a real Kyverno, upgrades to this chart (GeneratingPolicies) and watches the generated Roles and RoleBindings: they are replaced (new UIDs) within a fraction of a second and exist with the exact rules afterwards.
+
 - **The chart's two Kyverno grants are `policies.kyverno.io/v1` GeneratingPolicies, no longer legacy `kyverno.io/v1`
   ClusterPolicies** (Kyverno 1.20 stops enforcing the legacy kinds, so the grants would silently stop being generated).
   `<release>-child-reader-secret-grant` (child reader) and `<release>-child-kubeconfig-grant` (collector) keep their names,

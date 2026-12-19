@@ -1,0 +1,38 @@
+name: e2e-upgrade-grants
+
+# The upgrade path (hack/kind/e2e-upgrade-grants.sh): chart 0.8.3 (legacy ClusterPolicy grants) is
+# installed on a real Kyverno, then this checkout's chart (GeneratingPolicy grants) is upgraded over it.
+# The generated Roles and RoleBindings are watched through the swap and must exist, with the exact
+# rules, afterwards; the replacement gaps are printed. Kyverno 1.20 refuses the legacy policy types, so
+# there the test asserts that 0.8.3 is refused and that a fresh install grants: upgrade the collector to
+# 0.9.0 before moving Kyverno to 1.20.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kyverno_chart: "3.9.2", legacy_refused: "0"}    # Kyverno 1.19.2: the upgrade from 0.8.3
+          - {kyverno_chart: "3.10.0", legacy_refused: "1"}   # Kyverno 1.20.0: 0.8.3 is refused; fresh install
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.19.0
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - name: kind upgrade e2e
+        run: FROM=0.8.3 TO=local KYVERNO_CHART=${{ matrix.kyverno_chart }} LEGACY_REFUSED=${{ matrix.legacy_refused }} bash hack/kind/e2e-upgrade-grants.sh
