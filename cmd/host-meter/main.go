@@ -35,6 +35,7 @@ import (
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/childreader"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/lease"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/sandbox"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
@@ -83,6 +84,13 @@ func main() {
 	// sandbox
 	metricSet := fs.String("metrics", env.String(e("HOST_METER_METRICS"), strings.Join(sandboxMetrics, ",")), "Emitted metrics of the sandbox meter, comma-separated; emit only metrics that have a price row.")
 	tick := fs.Duration("tick", env.Duration(e("HOST_METER_TICK"), 30*time.Second), "Sampling period of the sandbox meter.")
+	// sampler election
+	leaseName := fs.String("lease-name", env.String(e("LEASE_NAME"), ""), "Name of the coordination.k8s.io Lease that elects the one process that samples. Empty: no election, this process samples.")
+	leaseNS := fs.String("lease-namespace", env.String(e("LEASE_NAMESPACE"), ""), "Namespace of the Lease (the release namespace).")
+	leaseID := fs.String("lease-identity", env.String(e("LEASE_IDENTITY"), ""), "Identity of this process in the election (the pod name).")
+	leaseDur := fs.Duration("lease-duration", env.Duration(e("LEASE_DURATION"), lease.DefaultLeaseDuration), "How long a holder that stops renewing keeps the Lease.")
+	leaseRenew := fs.Duration("lease-renew-deadline", env.Duration(e("LEASE_RENEW_DEADLINE"), lease.DefaultRenewDeadline), "How long a holder keeps trying to renew before it gives the Lease up.")
+	leaseRetry := fs.Duration("lease-retry-period", env.Duration(e("LEASE_RETRY_PERIOD"), lease.DefaultRetryPeriod), "How often a standby tries to take the Lease.")
 	_ = fs.Parse(os.Args[2:])
 
 	level := slog.LevelInfo
@@ -115,41 +123,69 @@ func main() {
 	defer stop()
 	sink := &showback.Client{BaseURL: *showbackURL, TokenFile: *tokenFile, HTTP: &http.Client{Timeout: *httpTimeout}}
 
-	switch mode {
-	case "child-reader":
-		cs, err := kubernetes.NewForConfig(cfg)
-		if err != nil {
-			fail(err, "cannot create the client")
+	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
+	run := func(ctx context.Context, since time.Time) {
+		switch mode {
+		case "child-reader":
+			cs, err := kubernetes.NewForConfig(cfg)
+			if err != nil {
+				fail(err, "cannot create the client")
+			}
+			dyn, err := dynamic.NewForConfig(cfg)
+			if err != nil {
+				fail(err, "cannot create the dynamic client")
+			}
+			r := &childreader.Reader{
+				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
+					Window: *interval, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since},
+				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
+				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
+				Sink:    sink,
+				Log:     log.WithName("child-reader"),
+				Metrics: childreader.NewMetrics(reg),
+			}
+			log.Info("starting", "mode", mode, "version", build, "showback", *showbackURL, "org", *org, "poll", poll.String(), "window", interval.String(), "concurrency", *concurrency, "dryRun", *dryRun)
+			r.Run(ctx)
+		case "sandbox":
+			kc, err := client.New(cfg, client.Options{})
+			if err != nil {
+				fail(err, "cannot create client")
+			}
+			r := &sandbox.Runner{
+				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since},
+				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS},
+				Sink:    sink,
+				Log:     log.WithName("sandbox"),
+				Metrics: sandbox.NewMetrics(reg),
+			}
+			log.Info("starting", "mode", mode, "version", build, "showback", *showbackURL, "org", *org, "interval", interval.String(), "metrics", *metricSet, "dryRun", *dryRun)
+			r.Start(ctx)
 		}
-		dyn, err := dynamic.NewForConfig(cfg)
-		if err != nil {
-			fail(err, "cannot create the dynamic client")
+	}
+	if *leaseName == "" {
+		run(ctx, time.Time{})
+		return
+	}
+	if *leaseNS == "" || *leaseID == "" {
+		fail(errors.New("lease-namespace and lease-identity are required with lease-name"), "invalid configuration")
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		fail(err, "cannot create the client")
+	}
+	// The metrics are registered once per process, so a process is the sampler for one tenure: if it loses the lease while it was
+	// not asked to stop, it exits and the pod restarts as a standby.
+	el := &lease.Elector{Client: cs.CoordinationV1(), Namespace: *leaseNS, Name: *leaseName, Identity: *leaseID, Log: log.WithName("lease"),
+		LeaseDuration: *leaseDur, RenewDeadline: *leaseRenew, RetryPeriod: *leaseRetry}
+	log.Info("standing by for the sampling lease", "lease", *leaseName, "namespace", *leaseNS, "identity", *leaseID)
+	if err := el.Run(ctx, func(hctx context.Context, since time.Time, _ time.Duration) {
+		run(hctx, since)
+		if ctx.Err() == nil {
+			log.Info("sampling lease lost; exiting so the pod restarts as a standby")
+			stop()
 		}
-		r := &childreader.Reader{
-			Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-				Window: *interval, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun},
-			Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
-			Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
-			Sink:    sink,
-			Log:     log.WithName("child-reader"),
-			Metrics: childreader.NewMetrics(reg),
-		}
-		log.Info("starting", "mode", mode, "version", build, "showback", *showbackURL, "org", *org, "poll", poll.String(), "window", interval.String(), "concurrency", *concurrency, "dryRun", *dryRun)
-		r.Run(ctx)
-	case "sandbox":
-		kc, err := client.New(cfg, client.Options{})
-		if err != nil {
-			fail(err, "cannot create client")
-		}
-		r := &sandbox.Runner{
-			Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun},
-			Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS},
-			Sink:    sink,
-			Log:     log.WithName("sandbox"),
-			Metrics: sandbox.NewMetrics(reg),
-		}
-		log.Info("starting", "mode", mode, "version", build, "showback", *showbackURL, "org", *org, "interval", interval.String(), "metrics", *metricSet, "dryRun", *dryRun)
-		r.Start(ctx)
+	}); err != nil {
+		fail(err, "sampling lease")
 	}
 }
 

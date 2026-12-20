@@ -63,12 +63,24 @@ func RecordID(source, org, tenant, blueprint, resourceID, metric string, windowS
 // appended to the hashed parts only when either is non-empty, so every id computed without them
 // is unchanged.
 func RecordIDFor(source, org, tenant, blueprint, resourceID, metric string, windowStart time.Time, compositionID, class string) string {
+	return RecordIDForPiece(source, org, tenant, blueprint, resourceID, metric, windowStart, windowStart, compositionID, class)
+}
+
+// RecordIDForPiece is RecordIDFor for the piece of a window that starts at pieceStart. A piece that starts with its window (the
+// whole window, or its first piece) has exactly the id RecordIDFor gives, so data a single process wrote is unchanged. Any other
+// piece appends its start (UTC RFC3339Nano) after composition id and class (both always, in that order), so two processes' pieces
+// of one window never collide and re-posting a piece is idempotent.
+func RecordIDForPiece(source, org, tenant, blueprint, resourceID, metric string, windowStart, pieceStart time.Time, compositionID, class string) string {
 	if source == "" {
 		source = DefaultSource
 	}
 	parts := []string{source, org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)}
-	if compositionID != "" || class != "" {
+	later := pieceStart.After(windowStart)
+	if compositionID != "" || class != "" || later {
 		parts = append(parts, compositionID, class)
+	}
+	if later {
+		parts = append(parts, "piece", pieceStart.UTC().Format(time.RFC3339Nano))
 	}
 	h := sha256.New()
 	for _, p := range parts {

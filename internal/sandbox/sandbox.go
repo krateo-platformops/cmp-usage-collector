@@ -106,6 +106,9 @@ type Config struct {
 	// Metrics is the emitted set (compute.cpu, compute.memory, storage.pvc).
 	Metrics map[string]bool
 	DryRun  bool
+	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
+	// for, so its pieces and the previous holder's are disjoint. Zero: no bound.
+	Since time.Time
 }
 
 // Runner meters the sandbox runs.
@@ -259,6 +262,7 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		a := r.accs[tenant]
 		if a == nil {
 			a = childreader.NewAccumulator(r.Cfg.Interval, r.Cfg.Poll)
+			a.NotBefore = r.Cfg.Since
 			r.accs[tenant] = a
 		}
 		a.Add(now, s.pods, s.pvcs, childreader.Totals{})

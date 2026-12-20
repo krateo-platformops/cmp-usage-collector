@@ -1,0 +1,47 @@
+{{- /*
+The Lease each sampler takes before it samples (docs/design.md, "Restarts and upgrades"). With a rolling update the new pod runs
+beside the old one; only the lease holder samples, so the window in progress has one sampler at a time and the old holder hands over
+what it sampled before it releases the lease. client-go's election needs get, create and update on the Lease in the release
+namespace: get and update by name, create without (a name cannot be restricted on create). Nothing else, nothing cluster-wide.
+*/ -}}
+{{- if .Values.lease.enabled }}
+{{- $fn := include "cmp-usage-collector.fullname" . }}
+{{- range $c := list (dict "on" .Values.hostMeter.enabled "component" "host-meter" "sa" (printf "%s-host-meter" $fn)) (dict "on" .Values.childReader.enabled "component" "child-reader" "sa" (printf "%s-child-reader" $fn)) }}
+{{- if $c.on }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $c.sa }}-lease
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.component }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ include "cmp-usage-collector.leaseName" (dict "root" $ "component" $c.component) | quote }}]
+    verbs: [get, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $c.sa }}-lease
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.component }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $c.sa }}-lease
+subjects:
+  - kind: ServiceAccount
+    name: {{ $c.sa }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}

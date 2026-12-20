@@ -190,6 +190,7 @@ spec:
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_DEBUG
               value: {{ .Values.controller.debug | quote }}
+            {{- include "cmp-usage-collector.leaseEnv" (dict "root" . "component" "child-reader") | nindent 12 }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

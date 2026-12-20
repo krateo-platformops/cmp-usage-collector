@@ -226,3 +226,23 @@ func TestPost401And403ArePermanentAndNeverEchoTheToken(t *testing.T) {
 		}
 	}
 }
+
+// The id of a piece that starts with its window is the id of the window, with or without composition and class: data written by one
+// process end to end is unchanged. Any later piece has its own id, and the same piece always has the same one.
+func TestRecordIDForPieceKeepsTodaysIDForTheWholeWindow(t *testing.T) {
+	ws := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ comp, class string }{{"", ""}, {"c1", ""}, {"c1", "large"}, {"", "large"}} {
+		if a, b := RecordIDFor("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, c.comp, c.class), RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws, c.comp, c.class); a != b {
+			t.Errorf("%+v: the whole window changed id: %s != %s", c, a, b)
+		}
+		p1 := RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws.Add(2*time.Minute), c.comp, c.class)
+		p2 := RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws.Add(2*time.Minute+8*time.Second), c.comp, c.class)
+		whole := RecordIDFor("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, c.comp, c.class)
+		if p1 == whole || p2 == whole || p1 == p2 {
+			t.Errorf("%+v: pieces collide: %s %s %s", c, whole, p1, p2)
+		}
+		if again := RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws.Add(2*time.Minute), c.comp, c.class); again != p1 {
+			t.Errorf("%+v: a piece does not have a stable id", c)
+		}
+	}
+}

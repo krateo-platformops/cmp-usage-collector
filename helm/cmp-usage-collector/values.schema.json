@@ -487,6 +487,27 @@
         }
       }
     },
+    "lease": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 2
+        },
+        "renewDeadline": {
+          "type": "string",
+          "minLength": 2
+        },
+        "retryPeriod": {
+          "type": "string",
+          "minLength": 2
+        }
+      }
+    },
     "hostMeter": {
       "type": "object",
       "additionalProperties": false,

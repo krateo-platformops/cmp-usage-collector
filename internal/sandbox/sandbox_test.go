@@ -132,12 +132,29 @@ func TestSandboxRunIsMeteredUnderItsStampedTenantAndBlueprint(t *testing.T) {
 }
 
 func TestSandboxRecordIDIsTheOneThePreviousMeterWrote(t *testing.T) {
-	recs := drive(Run{Tenant: "sandbox-test", Blueprint: "bpx", Digest: approved})
-	for _, r := range recs {
-		want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", r.Metric, r.WindowStart)
-		if r.RecordID != want {
-			t.Fatalf("a re-collected window would no longer replace the first: %s != %s", r.RecordID, want)
+	var whole, partial int
+	for _, r := range drive(Run{Tenant: "sandbox-test", Blueprint: "bpx", Digest: approved}) {
+		if r.Tags["piece_start"] == "" {
+			// A window one process covered end to end: exactly the id the meter always wrote, so a re-collected window replaces it.
+			whole++
+			want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", r.Metric, r.WindowStart)
+			if r.RecordID != want {
+				t.Fatalf("a re-collected window would no longer replace the first: %s != %s", r.RecordID, want)
+			}
+			continue
 		}
+		// The window the first sample fell into is a piece: its id carries where the piece starts.
+		partial++
+		ps, err := time.Parse(time.RFC3339, r.Tags["piece_start"])
+		if err != nil || !ps.After(r.WindowStart) {
+			t.Fatalf("piece_start %q of window %v", r.Tags["piece_start"], r.WindowStart)
+		}
+		if want := showback.RecordIDForPiece("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", r.Metric, r.WindowStart, ps, "", ""); r.RecordID != want {
+			t.Fatalf("piece id %s != %s", r.RecordID, want)
+		}
+	}
+	if whole == 0 || partial == 0 {
+		t.Fatalf("whole %d partial %d: the run holds both kinds", whole, partial)
 	}
 }
 
@@ -217,11 +234,80 @@ func TestFlushedWindowKeepsItsRecordIDs(t *testing.T) {
 	if len(sink.recs) != 1 {
 		t.Fatalf("%d records", len(sink.recs))
 	}
-	if want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", "compute.cpu", t0); sink.recs[0].RecordID != want {
+	// The sample at 10:02 covers one poll back: this process's piece of the 10:00 window starts at 10:01:30, so its id says so.
+	want := showback.RecordIDForPiece("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", "compute.cpu", t0, t0.Add(90*time.Second), "", "")
+	if sink.recs[0].RecordID != want {
 		t.Fatalf("%s != %s", sink.recs[0].RecordID, want)
 	}
 	r.Flush(context.Background()) // drained: a second flush posts nothing
 	if len(sink.recs) != 1 {
 		t.Fatalf("a second flush posted again: %d", len(sink.recs))
+	}
+}
+
+// A rollout hands the sampling from one holder to the next. The two holders' pieces of the window are disjoint, carry distinct ids,
+// and add up to the full-window value except for the seconds nobody held the lease.
+func TestPiecesAcrossAHandoverSumToTheWindowWithinTheHandoverSeconds(t *testing.T) {
+	fc := &fakeCluster{runs: map[string]Run{"bp-sbx-r1": {Tenant: "sandbox-test", Blueprint: "bpx", Digest: approved}}, pods: []corev1.Pod{pod("bp-sbx-r1")}}
+	sink := &fakeSink{}
+	cfg := Config{Org: "o", Source: "host-meter", Interval: 5 * time.Minute, Poll: 30 * time.Second, Grace: 30 * time.Second, MaxLate: 10 * time.Minute,
+		Metrics: map[string]bool{"compute.cpu": true}}
+	holder := func(since time.Time, now *time.Time) *Runner {
+		c := cfg
+		c.Since = since
+		return &Runner{Cfg: c, Cluster: fc, Sink: sink, Log: logr.Discard(), Metrics: NewMetrics(nil), Now: func() time.Time { return *now }}
+	}
+
+	// Holder A has sampled since before the window began; it is stopped at 10:02:00 (SIGTERM: flush, then the lease is released).
+	var nowA time.Time
+	a := holder(time.Time{}, &nowA)
+	for nowA = t0.Add(-time.Minute); !nowA.After(t0.Add(2 * time.Minute)); nowA = nowA.Add(30 * time.Second) {
+		a.Tick(context.Background())
+	}
+	a.Flush(context.Background())
+
+	// Holder B acquires the lease 8 seconds after A's last sample, and samples to the end of the window and past its grace.
+	const handover = 8 * time.Second
+	since := t0.Add(2*time.Minute + handover)
+	var nowB time.Time
+	b := holder(since, &nowB)
+	for nowB = since.Add(2 * time.Second); nowB.Before(t0.Add(7 * time.Minute)); nowB = nowB.Add(30 * time.Second) {
+		b.Tick(context.Background())
+	}
+
+	var qty float64
+	ids := map[string]bool{}
+	pieces := 0
+	for _, r := range sink.recs {
+		if !r.WindowStart.Equal(t0) {
+			continue
+		}
+		pieces++
+		qty += r.Quantity
+		if ids[r.RecordID] {
+			t.Errorf("two pieces share the id %s", r.RecordID)
+		}
+		ids[r.RecordID] = true
+		got, err := time.Parse(time.RFC3339, r.Tags["piece_start"])
+		if err != nil {
+			t.Fatalf("piece_start %q: %v", r.Tags["piece_start"], err)
+		}
+		if got.Equal(t0) {
+			if want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", "compute.cpu", t0); r.RecordID != want {
+				t.Errorf("the holder that had the window from its start keeps today's id: %s != %s", r.RecordID, want)
+			}
+		} else if got.Before(since) {
+			t.Errorf("B's piece starts at %v, before it held the lease (%v)", got, since)
+		}
+	}
+	if pieces != 2 {
+		t.Fatalf("%d pieces of the window, want 2 (one per holder)", pieces)
+	}
+	full := 0.5 // one pod requesting 500m for the whole window
+	lost := full * handover.Seconds() / 300
+	// A's quantity is its span (10:00:00 to 10:02:00) over the window, B's from the acquisition to 10:05:00. Nothing is counted twice and
+	// the only shortfall is the handover.
+	if qty > full+1e-9 || qty < full-lost-1e-9 {
+		t.Errorf("pieces sum to %v, want %v minus at most %v (the handover seconds)", qty, full, lost)
 	}
 }

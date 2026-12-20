@@ -208,6 +208,11 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			res = ResourceUnattributed
 		}
 		tags := map[string]string{"basis": r.Basis}
+		if !c.Whole() && !c.PieceStart.IsZero() {
+			// The span this row covers: the piece of a window sampled by more than one process (a rollout) or only in part.
+			tags["piece_start"] = c.PieceStart.UTC().Format(time.RFC3339)
+			tags["piece_end"] = c.PieceEnd.UTC().Format(time.RFC3339)
+		}
 		if r.Bucket.CompositionID != "" {
 			tags["composition_id"] = r.Bucket.CompositionID
 		}
@@ -222,7 +227,7 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			tags["storage_class"] = r.Class
 		}
 		out = append(out, showback.UsageRecord{
-			RecordID: showback.RecordIDFor(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, r.Bucket.CompositionID, ""),
+			RecordID: showback.RecordIDForPiece(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, pieceStart(c), r.Bucket.CompositionID, ""),
 			Org:      org, Tenant: tenant, Blueprint: r.Bucket.Blueprint, ResourceID: res,
 			Metric: r.Metric, Quantity: r.Quantity, Unit: r.Unit, WindowStart: c.Start, WindowEnd: c.End,
 			Tags: tags, Source: source,
@@ -232,13 +237,25 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 	return out
 }
 
+// pieceStart is where the piece of the closed window starts (its window's start when unknown).
+func pieceStart(c Closed) time.Time {
+	if c.PieceStart.IsZero() || c.PieceStart.Before(c.Start) {
+		return c.Start
+	}
+	return c.PieceStart
+}
+
 // ObservedRows are the unclassified compute totals of a closed window.
 func ObservedRows(c Closed, tenant string) []showback.ObservedRow {
 	units := map[string]string{MetricCPU: UnitCore, MetricMemory: UnitGiB, MetricPVC: UnitGiB}
 	var out []showback.ObservedRow
+	var piece *time.Time
+	if p := pieceStart(c); p.After(c.Start) {
+		piece = &p
+	}
 	for _, m := range []string{MetricCPU, MetricMemory, MetricPVC} {
 		out = append(out, showback.ObservedRow{Feed: showback.FeedCompute, Tenant: tenant, Metric: m,
-			WindowStart: c.Start, WindowEnd: c.End, Quantity: c.Observed[m], Unit: units[m]})
+			WindowStart: c.Start, WindowEnd: c.End, Quantity: c.Observed[m], Unit: units[m], PieceStart: piece})
 	}
 	return out
 }

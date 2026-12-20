@@ -258,6 +258,19 @@ securityContext:
 # meters the sandbox run namespaces the platform creates and stamps on the host cluster, under the
 # tenant the platform stamped on them. It reads nothing else of the host: tenant children are read
 # by the child reader below. Off by default.
+# The sampler election of the sandbox meter and the child reader. With a rolling update the new pod runs beside the old one; a
+# coordination.k8s.io Lease in the release namespace decides which of them samples (one at a time), so a rollout loses no window: the
+# old holder stops sampling, posts what it sampled of each open window (its piece), then releases the lease, and the new pod takes
+# over within retryPeriod. Off: every pod samples (two would then post the same windows twice).
+lease:
+  enabled: true
+  # How long a holder that stops renewing keeps the lease (a crashed holder is replaced after it).
+  duration: 15s
+  # How long a holder keeps trying to renew before it gives the lease up.
+  renewDeadline: 10s
+  # How often a standby tries to take the lease.
+  retryPeriod: 2s
+
 hostMeter:
   enabled: false
   # UsageRecord.source of the rows (also the child reader's compute rows). UsageRecord.org is

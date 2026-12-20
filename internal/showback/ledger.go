@@ -92,6 +92,9 @@ type ObservedRow struct {
 	WindowEnd   time.Time `json:"window_end"`
 	Quantity    float64   `json:"quantity"`
 	Unit        string    `json:"unit"`
+	// PieceStart is where inside the window the span this row covers starts; absent when the row covers the window from its start.
+	// showback sums the pieces of a window and replaces a re-posted piece.
+	PieceStart *time.Time `json:"piece_start,omitempty"`
 }
 
 // Heartbeat reports the outcome of one snapshot of one feed of one tenant.

@@ -35,7 +35,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.containers[0].env
-          count: 13
+          count: 19
   - it: rolls with a surge, never takes the running meter down first, and gives SIGTERM time to flush
     documentSelector:
       path: kind

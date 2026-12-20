@@ -56,6 +56,9 @@ type Config struct {
 	PlatformBlueprint  string
 	// DryRun computes and logs, posts nothing.
 	DryRun bool
+	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
+	// for. Zero: no bound (one process, no lease).
+	Since time.Time
 }
 
 // Defaults fills the zero values.
@@ -355,7 +358,9 @@ func (r *Reader) applyChildren(ctx context.Context, children []Child, now time.T
 		seen[uid] = true
 		st := r.states[uid]
 		if st == nil {
-			st = &childState{acc: NewAccumulator(r.Cfg.Window, r.Cfg.Poll), nextPoll: now.Add(r.jitter())}
+			acc := NewAccumulator(r.Cfg.Window, r.Cfg.Poll)
+			acc.NotBefore = r.Cfg.Since
+			st = &childState{acc: acc, nextPoll: now.Add(r.jitter())}
 			// A poll is due on the first tick after poll+jitter, so the real spacing can reach
 			// poll+jitter+tick: that is still continuous.
 			st.acc.MaxGap = 2 * (r.Cfg.Poll + r.Cfg.Jitter + r.Cfg.Tick)
