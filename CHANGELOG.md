@@ -17,7 +17,7 @@
   nothing and logged (`lease acquired ... handover`). **Needs showback with `GET /v1/capabilities` announcing `usagePieces` (migration 019: pieces are summed, not
   replaced): roll showback first.** The sampler asks showback at start and refuses to run against one that answers 404, so the pod never
   becomes Ready and the rollout keeps the old pods running (a showback that cannot be asked, down or migrating, does not stop the start).
-  The floor is noted at `showback:` in `values.yaml`; the installer pins showback before this chart. New proofs: unit tests for the lease gating, the stop order (flush, then release), disjoint
+  **Floor: showback 0.13.0** (collector 0.10.0 and later); it is noted at `showback:` in `values.yaml`, and the installer pins showback before this chart. New proofs: unit tests for the lease gating, the stop order (flush, then release), disjoint
   pieces across a simulated handover, id stability; `hack/kind/e2e-handover.sh` (workflow `e2e-handover`).
 
 - **Upgrade to 0.9.0 before moving Kyverno to 1.20.** Kyverno 1.20 refuses to install the legacy `kyverno.io` policies that 0.8.3 and earlier ship ("removed execution of legacy kyverno.io policy types"), so an upgrade from them cannot happen on 1.20; `e2e-upgrade-grants` asserts that refusal and that a fresh 0.9.0 install grants.
