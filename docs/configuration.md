@@ -179,3 +179,10 @@ must still equal the price list's window.
   `cmp_usage_collector_samples_skipped_total{reason}`.
 - The process refuses to start against a showback that does not announce `usageSamples` in `GET /v1/capabilities`; showback must also
   have `SAMPLES_RETENTION_DAYS` set (it answers 503 otherwise).
+
+## Lease epoch
+
+With `lease.enabled` (the default), the child reader and the sandbox meter send the Lease's `leaseTransitions` at the instant they acquired it as `piece_epoch` on every usage
+record, so showback can fence billing: where two pieces of one window overlap (a holder frozen past `lease.duration` finishing a poll after its successor took over), the
+older epoch is rated only for what the newer epoch does not cover. The process checks `GET /v1/capabilities` for `usagePieceEpoch` at start and exits on a definite no (showback
+older than 0.13.3), so the rollout keeps the old pods. The epoch is in the `lease acquired` log line. Without a Lease nothing is sent.

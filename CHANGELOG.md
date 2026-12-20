@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Billing is fenced by the lease epoch.** The sampling Lease keeps two holders' tenures disjoint under its own timing, but it is not a fence: a holder
+  frozen past the lease duration can finish one more poll after its successor took over, and the two pieces of that window would both be
+  summed. Every holder now reads the Lease's `leaseTransitions` when it acquires the Lease (the `epoch` in the `lease acquired` log line) and puts it on
+  every usage record it posts as `piece_epoch`; showback 0.13.3 rates a piece only for the part of its span that no piece of a higher epoch covers, the
+  newer epoch's piece whole. The epoch is not part of the record id, so a window one holder covered keeps its id. Without a Lease nothing is sent
+  (the records are byte-identical to before). **A sampler that holds a Lease refuses to start against a showback that does not announce `usagePieceEpoch`
+  (404 or absent), so the rollout keeps the old pods; the chart's `krateo.io/requires-showback` floor is now `>= 0.13.3` (`showback.PieceEpochFloor`; a
+  test keeps them equal). Roll showback first.** The OpenStack collector is not affected (it posts whole windows with fixed ids).
 - **The showback floor is now machine-readable.** The chart declares `krateo.io/requires-showback: ">= 0.13.2"` (with a `-reason`), the annotation the
   installer's chart-floor check parses, so a pin of showback below 0.13.2 is refused before the roll instead of the collector refusing to start
   (0.13.2 is the first showback that announces `usageSamples`). `showback.SamplesFloor` is the same number the process enforces at start, named in its

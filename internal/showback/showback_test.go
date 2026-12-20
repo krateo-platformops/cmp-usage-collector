@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -347,10 +348,67 @@ func TestChartFloorMatchesTheStartupCheck(t *testing.T) {
 	if m == nil {
 		t.Fatal("Chart.yaml has no krateo.io/requires-showback annotation")
 	}
-	if want := ">= " + SamplesFloor; m[1] != want {
+	if want := ">= " + PieceEpochFloor; m[1] != want {
 		t.Fatalf("krateo.io/requires-showback is %q, the startup check's floor is %q", m[1], want)
+	}
+	// The chart's floor is the highest of the floors its startup checks enforce.
+	for name, f := range map[string]string{"SamplesFloor": SamplesFloor} {
+		if semverLess(PieceEpochFloor, f) {
+			t.Fatalf("PieceEpochFloor %s is below %s %s", PieceEpochFloor, name, f)
+		}
 	}
 	if !regexp.MustCompile(`(?m)^\s+krateo\.io/requires-showback-reason:\s*\S`).Match(b) {
 		t.Fatal("the floor has no krateo.io/requires-showback-reason")
+	}
+}
+
+func semverLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < 3; i++ {
+		x, _ := strconv.Atoi(pa[i])
+		y, _ := strconv.Atoi(pb[i])
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+func TestCheckUsagePieceEpochTellsBelowFloorFromUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		below  bool
+		err    bool
+	}{
+		{"announced", 200, `{"usagePieces":true,"usagePieceEpoch":true}`, false, false},
+		{"older showback", 404, `404 page not found`, true, true},
+		{"epoch not announced", 200, `{"usagePieces":true,"usageSamples":true}`, true, true},
+		{"showback down", 503, `starting`, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckUsagePieceEpoch(context.Background())
+		srv.Close()
+		var below *PieceEpochBelowFloorError
+		if got := errors.As(err, &below); got != c.below || (err != nil) != c.err {
+			t.Errorf("%s: below=%v err=%v, want below=%v err=%v", c.name, got, err, c.below, c.err)
+		}
+	}
+}
+
+// A record without an epoch is byte-identical to what this client always sent; epoch 0 (the first holder of a new Lease) is sent.
+func TestPieceEpochOnTheWire(t *testing.T) {
+	none, _ := json.Marshal(UsageRecord{})
+	if strings.Contains(string(none), "piece_epoch") {
+		t.Errorf("an absent epoch is sent: %s", none)
+	}
+	zero := uint32(0)
+	b, _ := json.Marshal(UsageRecord{PieceEpoch: &zero})
+	if !strings.Contains(string(b), `"piece_epoch":0`) {
+		t.Errorf("epoch 0 is not sent: %s", b)
 	}
 }

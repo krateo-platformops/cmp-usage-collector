@@ -50,6 +50,10 @@ type UsageRecord struct {
 	// one process covered end to end is byte-identical to what this client always sent.
 	PieceStart *time.Time `json:"piece_start,omitempty"`
 	PieceEnd   *time.Time `json:"piece_end,omitempty"`
+	// PieceEpoch is the lease epoch of the process that sampled the record: the Lease's leaseTransitions when it acquired the Lease. Where
+	// two pieces of one window overlap (a frozen holder's late piece), showback rates the lower epoch only for what no higher epoch
+	// covers. Omitted when there is no Lease (a record is then byte-identical to what this client always sent). It is not part of the id.
+	PieceEpoch *uint32 `json:"piece_epoch,omitempty"`
 }
 
 // DefaultSource is the source showback stores a record with when it names none; the id is
@@ -244,6 +248,37 @@ func (c *Client) CheckUsagePieces(ctx context.Context) error {
 		return &BelowFloorError{Detail: "usagePieces is not announced"}
 	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
 		return &BelowFloorError{Detail: "HTTP 404"}
+	}
+	return err
+}
+
+// PieceEpochFloor is the first showback release that fences billing by lease epoch and announces usagePieceEpoch in GET /v1/capabilities.
+// A sampler that holds a Lease sends the epoch, so it refuses to start against an older showback (which would refuse the field), and
+// the chart's `krateo.io/requires-showback` is this number (a test keeps them equal), the highest floor any feature of the chart needs.
+const PieceEpochFloor = "0.13.3"
+
+// PieceEpochBelowFloorError says showback does not take the lease epoch of a piece.
+type PieceEpochBelowFloorError struct{ Detail string }
+
+func (e *PieceEpochBelowFloorError) Error() string {
+	return "showback does not accept the lease epoch of a piece (GET /v1/capabilities does not announce usagePieceEpoch): " + e.Detail + "; upgrade showback to " + PieceEpochFloor + " or later first"
+}
+
+// CheckUsagePieceEpoch asks showback whether it takes piece_epoch. nil: it does. *PieceEpochBelowFloorError: it definitely does not
+// (404, or no usagePieceEpoch). Any other error: showback could not be asked, which proves nothing.
+func (c *Client) CheckUsagePieceEpoch(ctx context.Context) error {
+	var caps struct {
+		UsagePieceEpoch bool `json:"usagePieceEpoch"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &caps)
+	var perm *PermanentError
+	switch {
+	case err == nil && caps.UsagePieceEpoch:
+		return nil
+	case err == nil:
+		return &PieceEpochBelowFloorError{Detail: "usagePieceEpoch is not announced"}
+	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
+		return &PieceEpochBelowFloorError{Detail: "HTTP 404"}
 	}
 	return err
 }

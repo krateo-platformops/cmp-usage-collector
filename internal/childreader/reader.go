@@ -62,6 +62,9 @@ type Config struct {
 	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
 	// for. Zero: no bound (one process, no lease).
 	Since time.Time
+	// Epoch is the Lease's leaseTransitions when this process acquired it: every usage record it posts carries it (piece_epoch), so
+	// showback rates a piece only for the part no newer holder's piece covers. nil: no Lease, no epoch.
+	Epoch *uint32
 }
 
 // Defaults fills the zero values.
@@ -704,6 +707,7 @@ func (r *Reader) flush(ctx context.Context, st *childState, tenant string, now t
 			continue
 		}
 		recs := UsageRecords(c, r.Cfg.Org, r.Cfg.Source, tenant)
+		StampEpoch(recs, r.Cfg.Epoch)
 		err := r.postBatches(ctx, recs)
 		if err == nil {
 			err = r.Sink.PostObserved(ctx, ObservedRows(c, tenant))

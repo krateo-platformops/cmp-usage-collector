@@ -242,6 +242,17 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 	return out
 }
 
+// StampEpoch sets the lease epoch of the holder on every record (nil: no Lease, records stay as they were).
+func StampEpoch(recs []showback.UsageRecord, epoch *uint32) {
+	if epoch == nil {
+		return
+	}
+	for i := range recs {
+		e := *epoch
+		recs[i].PieceEpoch = &e
+	}
+}
+
 // pieceStart is where the piece of the closed window starts (its window's start when unknown).
 func pieceStart(c Closed) time.Time {
 	if c.PieceStart.IsZero() || c.PieceStart.Before(c.Start) {

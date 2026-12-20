@@ -3,7 +3,7 @@
 # kube-apiserver and take one Lease; the holder is stopped with SIGTERM in the middle of a one-minute window, the standby takes
 # over, and a fake showback records what is posted. The window the handover fell in must have exactly two pieces (one per holder,
 # distinct record ids), they must not overlap, and they must add up to the value of the whole window except for the seconds nobody
-# held the lease. Nothing is written to disk but the logs of the run.
+# held the lease, and each piece carries the lease epoch of its holder (the successor's higher: showback fences billing by it). Nothing is written to disk but the logs of the run.
 #
 #   usage: ~/krateo/heavy.sh bash hack/kind/e2e-handover.sh        (KEEP=1 keeps the cluster)
 set -uo pipefail
@@ -106,6 +106,19 @@ WE=$(date -u -d "@$((M + 60))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(
 # A piece that starts with its window has no piece_start, one that ends with it has no piece_end.
 overlap=$(printf '%s\n' "$rows" | jq -s --arg ws "$WS" --arg we "$WE" '[.[] | {s: ((.piece_start // $ws) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), e: ((.piece_end // $we) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)}] | sort_by(.s) | if length == 2 then (.[0].e > .[1].s) else true end')
 [ "$overlap" = false ] && pass "the pieces do not overlap" || fail "the pieces overlap or lack their span: $overlap"
+
+step "4b. the lease epoch: every piece carries it, the successor's is higher, and it is the Lease's leaseTransitions"
+eps=$(printf '%s\n' "$rows" | jq -s 'map(.piece_epoch) | sort')
+printf '%s\n' "$rows" | jq -e 'has("piece_epoch")' >/dev/null && pass "every piece carries piece_epoch ($eps)" || fail "a piece without piece_epoch: $eps"
+printf '%s\n' "$rows" | jq -s -e 'map(.piece_epoch) | (.[0] != .[1])' >/dev/null && pass "the two holders have different epochs" || fail "the two pieces have the same epoch: $eps"
+newest=$(printf '%s\n' "$rows" | jq -s 'map(.piece_epoch) | max')
+lt=$(k get lease -n hv-lease hv -o jsonpath='{.spec.leaseTransitions}')
+[ "$newest" = "$lt" ] && pass "the newest epoch ($newest) is the Lease's leaseTransitions" || fail "newest epoch $newest, leaseTransitions $lt"
+older=$(printf '%s\n' "$rows" | jq -s 'sort_by(.piece_start // "") | .[0].piece_epoch')
+[ "$older" -lt "$newest" ] 2>/dev/null && pass "the piece of the earlier holder (a) has the lower epoch" || fail "epoch order: a=$older newest=$newest"
+# The other series of the same window carry the epoch of their holder too.
+all=$(jq -c --arg ws "$WS" 'select(.status==202) | .records[] | select(.windowStart==$ws and (has("piece_epoch")|not))' "$LOG" | wc -l | tr -d ' ')
+[ "$all" -eq 0 ] && pass "no record of the window lacks its epoch" || fail "$all records of the window lack piece_epoch"
 
 step "5. stop b: the lease is released"
 kill -TERM "$B"; for _ in $(seq 1 60); do kill -0 "$B" 2>/dev/null || break; sleep 1; done

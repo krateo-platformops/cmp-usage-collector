@@ -65,7 +65,7 @@ func TestOnlyTheHolderSamplesAndHandsOverBeforeReleasing(t *testing.T) {
 		done = make(chan struct{})
 		go func() {
 			defer close(done)
-			_ = elector(cs, id).Run(ctx, func(hctx context.Context, since time.Time, handover time.Duration) {
+			_ = elector(cs, id).Run(ctx, func(hctx context.Context, since time.Time, handover time.Duration, _ uint32) {
 				ev.add(id + ":sampling")
 				<-hctx.Done() // SIGTERM
 				// The hand-over (the flush) happens here, while the lease is still this process's.
@@ -111,14 +111,14 @@ func TestStandbyStopsWithoutSampling(t *testing.T) {
 	doneA := make(chan struct{})
 	go func() {
 		defer close(doneA)
-		_ = elector(cs, "a").Run(ctxA, func(h context.Context, _ time.Time, _ time.Duration) { ev.add("a"); <-h.Done() })
+		_ = elector(cs, "a").Run(ctxA, func(h context.Context, _ time.Time, _ time.Duration, _ uint32) { ev.add("a"); <-h.Done() })
 	}()
 	waitFor(t, "a", func() bool { return ev.has("a") })
 	ctxB, stopB := context.WithCancel(context.Background())
 	doneB := make(chan struct{})
 	go func() {
 		defer close(doneB)
-		_ = elector(cs, "b").Run(ctxB, func(context.Context, time.Time, time.Duration) { ev.add("b") })
+		_ = elector(cs, "b").Run(ctxB, func(context.Context, time.Time, time.Duration, uint32) { ev.add("b") })
 	}()
 	time.Sleep(200 * time.Millisecond)
 	stopB()
@@ -140,7 +140,7 @@ func TestHandoverSpanIsReported(t *testing.T) {
 	first := make(chan struct{})
 	ctxA, stopA := context.WithCancel(context.Background())
 	go func() {
-		_ = elector(cs, "a").Run(ctxA, func(h context.Context, _ time.Time, _ time.Duration) { close(first); <-h.Done() })
+		_ = elector(cs, "a").Run(ctxA, func(h context.Context, _ time.Time, _ time.Duration, _ uint32) { close(first); <-h.Done() })
 	}()
 	<-first
 	type got struct {
@@ -151,7 +151,7 @@ func TestHandoverSpanIsReported(t *testing.T) {
 	ctxB, stopB := context.WithCancel(context.Background())
 	defer stopB()
 	go func() {
-		_ = elector(cs, "b").Run(ctxB, func(h context.Context, since time.Time, handover time.Duration) {
+		_ = elector(cs, "b").Run(ctxB, func(h context.Context, since time.Time, handover time.Duration, _ uint32) {
 			res <- got{since, handover}
 			<-h.Done()
 		})
@@ -168,5 +168,50 @@ func TestHandoverSpanIsReported(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("b never took over")
+	}
+}
+
+// The epoch is the Lease's leaseTransitions as client-go wrote it when this process became the holder: 0 for the first holder of a new Lease,
+// one more at every change of holder, the same for every renewal within a tenure and strictly increasing across holders.
+func TestEpochIsLeaseTransitionsAtAcquisition(t *testing.T) {
+	cs := kubefake.NewSimpleClientset()
+	var epochs []uint32
+	var mu sync.Mutex
+	acquire := func(id string) (stop func()) {
+		got := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = elector(cs, id).Run(ctx, func(h context.Context, _ time.Time, _ time.Duration, epoch uint32) {
+				mu.Lock()
+				epochs = append(epochs, epoch)
+				mu.Unlock()
+				close(got)
+				<-h.Done()
+			})
+		}()
+		<-got
+		return func() { cancel(); <-done }
+	}
+	stopA := acquire("a")
+	time.Sleep(300 * time.Millisecond) // renewals: the count must not move within a tenure
+	l, _ := cs.CoordinationV1().Leases("ns").Get(context.Background(), "meter", metav1.GetOptions{})
+	if l.Spec.LeaseTransitions == nil || *l.Spec.LeaseTransitions != 0 {
+		t.Fatalf("leaseTransitions after the first acquisition and renewals: %v", l.Spec.LeaseTransitions)
+	}
+	stopA()
+	stopB := acquire("b")
+	stopB()
+	stopA2 := acquire("a") // the same identity again (a restarted pod keeps no memory): still a new tenure
+	stopA2()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(epochs) != 3 || epochs[0] != 0 || epochs[1] <= epochs[0] || epochs[2] <= epochs[1] {
+		t.Fatalf("epochs %v: want strictly increasing from 0", epochs)
+	}
+	l, _ = cs.CoordinationV1().Leases("ns").Get(context.Background(), "meter", metav1.GetOptions{})
+	if l.Spec.LeaseTransitions == nil || uint32(*l.Spec.LeaseTransitions) != epochs[2] {
+		t.Errorf("the last epoch %d is not the Lease's leaseTransitions %v", epochs[2], l.Spec.LeaseTransitions)
 	}
 }

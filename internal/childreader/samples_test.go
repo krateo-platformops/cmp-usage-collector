@@ -165,3 +165,34 @@ func contains(l []string, s string) bool {
 	}
 	return false
 }
+
+// Every usage record a holder posts carries the lease epoch of its tenure (and nothing else about the records changes); without a Lease
+// there is no epoch and the records are what they always were.
+func TestUsageRecordsCarryTheLeaseEpoch(t *testing.T) {
+	post := func(epoch *uint32) []showback.UsageRecord {
+		e := sampleEnv(t, false)
+		e.r.Cfg.Epoch = epoch
+		runWindow(e)
+		e.sink.mu.Lock()
+		defer e.sink.mu.Unlock()
+		return append([]showback.UsageRecord(nil), e.sink.usage...)
+	}
+	zero := uint32(0)
+	with, without := post(&zero), post(nil)
+	if len(with) == 0 || len(with) != len(without) {
+		t.Fatalf("records: %d with an epoch, %d without", len(with), len(without))
+	}
+	for i := range with {
+		if with[i].PieceEpoch == nil || *with[i].PieceEpoch != 0 {
+			t.Errorf("record %d has no epoch 0: %+v", i, with[i].PieceEpoch)
+		}
+		if without[i].PieceEpoch != nil {
+			t.Errorf("record %d carries an epoch without a Lease", i)
+		}
+		a, b := with[i], without[i]
+		a.PieceEpoch = nil
+		if a.RecordID != b.RecordID || a.Quantity != b.Quantity {
+			t.Errorf("the epoch changed the record: %+v vs %+v", a, b)
+		}
+	}
+}
