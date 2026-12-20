@@ -9,6 +9,7 @@ package lease
 
 import (
 	"context"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -180,6 +181,10 @@ func (l *spyLock) epochOf(identity string) uint32 {
 	defer l.mu.Unlock()
 	if l.holder != identity || l.transitions < 0 {
 		return 0
+	}
+	if l.transitions > math.MaxUint32 {
+		// 4 billion handovers of one Lease: unreachable, but never wrap around to a LOWER epoch (it would be fenced out as older).
+		return math.MaxUint32
 	}
 	return uint32(l.transitions)
 }

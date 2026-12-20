@@ -7,6 +7,8 @@
 #
 #   usage: ~/krateo/heavy.sh bash hack/kind/e2e-handover.sh        (KEEP=1 keeps the cluster)
 set -uo pipefail
+# The samplers run in UTC, as their pods do: the window checks below parse the piece times as "...Z" (a workstation zone prints +01:00).
+export TZ=UTC
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
