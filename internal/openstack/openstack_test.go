@@ -335,3 +335,25 @@ func TestNewPassword(t *testing.T) {
 		t.Fatalf("weak password generator: %q %q", a, b)
 	}
 }
+
+// SkipCapacity leaves the capacity calls out altogether: nothing is read, nothing is reported forbidden, and the usage samples are the same.
+func TestSkipCapacityReadsUsageOnly(t *testing.T) {
+	f := healthy()
+	defer f.Close()
+	c := &openstack.Client{Map: identityMapper(f.Base())}
+	creds := bootstrapped(t, f, c)
+	c.SkipCapacity = true
+	before := len(f.Audit)
+	res, err := c.Collect(context.Background(), creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Samples) != 10 || len(res.Forbidden) != 0 || len(res.Failures) != 0 {
+		t.Fatalf("samples=%d forbidden=%v failures=%v", len(res.Samples), res.Forbidden, res.Failures)
+	}
+	for _, l := range f.Audit[before:] {
+		if strings.Contains(l, "hypervisor") || strings.Contains(l, "/pools") {
+			t.Errorf("a capacity call was made: %s", l)
+		}
+	}
+}

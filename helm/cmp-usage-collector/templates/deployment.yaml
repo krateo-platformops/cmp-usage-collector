@@ -108,6 +108,12 @@ spec:
               value: {{ .Values.integrity.storageTolerance | quote }}
             - name: CMP_USAGE_COLLECTOR_INTEGRITY_CONSECUTIVE_WINDOWS
               value: {{ .Values.integrity.consecutiveWindows | quote }}
+            {{- if .Values.samples.enabled }}
+            - name: CMP_USAGE_COLLECTOR_SAMPLES
+              value: "true"
+            - name: CMP_USAGE_COLLECTOR_SAMPLES_CONCURRENCY
+              value: {{ .Values.samples.concurrency | quote }}
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_HEALTH
               value: {{ .Values.health.enabled | quote }}
             {{- if .Values.health.enabled }}

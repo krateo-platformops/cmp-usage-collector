@@ -68,6 +68,7 @@ func main() {
 	interval := fs.Duration("interval", env.Duration(e("HOST_METER_INTERVAL"), 5*time.Minute), "Usage window.")
 	grace := fs.Duration("grace", env.Duration(e("HOST_METER_GRACE"), 90*time.Second), "How long after a window ends it is closed.")
 	maxLate := fs.Duration("max-late", env.Duration(e("HOST_METER_MAX_LATE"), 10*time.Minute), "How long an unclosable window is retried before it is a counted gap.")
+	samples := fs.Bool("samples", env.Bool(e("HOST_METER_SAMPLES"), false), "Child reader: also post one-minute utilization samples (POST /v1/samples), a monitoring series showback never rates; the billing window is unchanged. Needs a showback that announces usageSamples.")
 	dryRun := fs.Bool("dry-run", env.Bool(e("HOST_METER_DRY_RUN"), false), "Compute and log, post nothing.")
 	httpTimeout := fs.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each showback request.")
 	indexNS := fs.String("index-namespace", env.String(e("HOST_METER_INDEX_NAMESPACE"), blueprintindex.Namespace), "Namespace of the blueprint records.")
@@ -130,6 +131,17 @@ func main() {
 		checkShowback(ctx, sink, log, 30*time.Second)
 	}
 
+	var sampleWindow time.Duration
+	if *samples {
+		if mode != "child-reader" {
+			fail(errors.New("--samples applies to child-reader only"), "invalid configuration")
+		}
+		sampleWindow = time.Minute
+		if !*dryRun {
+			checkSamples(ctx, sink, log, 30*time.Second)
+		}
+	}
+
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
 	run := func(ctx context.Context, since time.Time) {
 		switch mode {
@@ -144,7 +156,7 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
@@ -211,6 +223,27 @@ func checkShowback(ctx context.Context, c *showback.Client, log logr.Logger, wai
 			os.Exit(1)
 		case ctx.Err() != nil || time.Now().After(end):
 			log.Error(err, "cannot verify the showback version; starting anyway (a showback that predates usage pieces would refuse the pieces of a rollout)")
+			return
+		}
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// checkSamples exits when showback definitely does not take one-minute samples; an answer that is not definite is retried for up to
+// wait, then logged and ignored (the first post would be refused and counted, never lost silently).
+func checkSamples(ctx context.Context, c *showback.Client, log logr.Logger, wait time.Duration) {
+	end := time.Now().Add(wait)
+	for {
+		err := c.CheckUsageSamples(ctx)
+		var below *showback.SamplesBelowFloorError
+		switch {
+		case err == nil:
+			return
+		case errors.As(err, &below):
+			log.Error(err, "refusing to start")
+			os.Exit(1)
+		case ctx.Err() != nil || time.Now().After(end):
+			log.Error(err, "cannot verify that showback takes samples; starting anyway")
 			return
 		}
 		time.Sleep(3 * time.Second)

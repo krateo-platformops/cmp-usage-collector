@@ -190,6 +190,7 @@ type sb struct {
 	byID     map[string]showback.UsageRecord
 	received int
 	down     bool
+	samples  []showback.SampleRow
 }
 
 func newShowback() *sb {
@@ -202,6 +203,18 @@ func newShowback() *sb {
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/v1/samples" {
+			var body struct {
+				Rows []showback.SampleRow `json:"rows"`
+			}
+			if err := json.Unmarshal(b, &body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.samples = append(s.samples, body.Rows...)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		var recs []showback.UsageRecord
 		if err := json.Unmarshal(b, &recs); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

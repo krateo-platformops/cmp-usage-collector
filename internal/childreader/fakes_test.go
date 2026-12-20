@@ -179,15 +179,17 @@ func (o *fakeOpener) Open(kc []byte) (ChildAPI, error) {
 }
 
 type fakeSink struct {
-	mu        sync.Mutex
-	usage     []showback.UsageRecord
-	revs      []showback.ResourceRevision
-	observed  []showback.ObservedRow
-	hbs       []showback.Heartbeat
-	rosters   []showback.Roster
-	open      map[string][]showback.ResourceRevision // by tenant
-	failUsage error
-	failOpen  error
+	mu          sync.Mutex
+	usage       []showback.UsageRecord
+	revs        []showback.ResourceRevision
+	observed    []showback.ObservedRow
+	hbs         []showback.Heartbeat
+	rosters     []showback.Roster
+	open        map[string][]showback.ResourceRevision // by tenant
+	failUsage   error
+	failOpen    error
+	samples     []showback.SampleRow
+	failSamples error
 }
 
 func (s *fakeSink) Post(_ context.Context, r []showback.UsageRecord) error {
@@ -209,6 +211,15 @@ func (s *fakeSink) PostObserved(_ context.Context, r []showback.ObservedRow) err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.observed = append(s.observed, r...)
+	return nil
+}
+func (s *fakeSink) PostSamples(_ context.Context, r []showback.SampleRow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failSamples != nil {
+		return s.failSamples
+	}
+	s.samples = append(s.samples, r...)
 	return nil
 }
 func (s *fakeSink) PostHeartbeat(_ context.Context, h showback.Heartbeat) error {

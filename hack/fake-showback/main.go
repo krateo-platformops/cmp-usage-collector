@@ -34,7 +34,7 @@ func main() {
 	enc := json.NewEncoder(f)
 	// What showback announces to a writer that sends pieces (GET /v1/capabilities).
 	http.HandleFunc("/v1/capabilities", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]bool{"usagePieces": true})
+		_ = json.NewEncoder(w).Encode(map[string]bool{"usagePieces": true, "usageSamples": true})
 	})
 	http.HandleFunc("/v1/usage", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -109,6 +109,21 @@ func main() {
 			return
 		}
 		_ = enc.Encode(map[string]any{"endpoint": "observed", "status": http.StatusAccepted, "rows": body.Rows})
+		w.WriteHeader(http.StatusAccepted)
+	})
+	http.HandleFunc("/v1/samples", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		var body struct {
+			Rows []showback.SampleRow `json:"rows"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = enc.Encode(map[string]any{"endpoint": "samples", "status": http.StatusAccepted, "rows": body.Rows})
 		w.WriteHeader(http.StatusAccepted)
 	})
 	http.HandleFunc("/v1/heartbeat", func(w http.ResponseWriter, r *http.Request) {

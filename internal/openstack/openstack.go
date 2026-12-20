@@ -126,6 +126,9 @@ type Client struct {
 	Interface string
 	// MaxBody caps every response body read (the server is untrusted).
 	MaxBody int64
+	// SkipCapacity leaves out the installation-level capacity calls (the hypervisor and pool statistics): a caller that reads only what a
+	// project uses, often, does not need them and must not add their load.
+	SkipCapacity bool
 }
 
 // Errors of authentication.
@@ -292,7 +295,7 @@ func (c *Client) Collect(ctx context.Context, cr Credentials) (Result, error) {
 
 	// Installation-level capacity: admin-only under the default policies. A 403 is expected for
 	// a reader and is reported as Forbidden, never escalated.
-	if capTok != "" {
+	if capTok != "" && !c.SkipCapacity {
 		nova, cinder, _ := c.endpoints(capCat, cr.Region, &Result{}, map[string]bool{})
 		if nova != "" {
 			var out struct {
