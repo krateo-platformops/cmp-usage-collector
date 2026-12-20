@@ -24,3 +24,8 @@ sources:
 # (it reads `helm show chart`), and checks the publisher's retracted-versions.yaml accordingly.
 annotations:
   org.opencontainers.image.source: https://github.com/krateo-platformops/cmp-usage-collector
+  # The showback this chart needs, read by the installer's check-chart-requires-floors (`krateo.io/requires-<component>`, the pinned
+  # component's name). 0.13.2 is the first showback that announces usageSamples, which the process checks at start when samples.enabled;
+  # internal/showback.SamplesFloor is the same number and a test keeps them equal.
+  krateo.io/requires-showback: ">= 0.13.2"
+  krateo.io/requires-showback-reason: "showback 0.13.2 is the first release that announces usageSamples (POST /v1/samples, one-minute utilization); with samples.enabled the collector refuses to start against an older one, so the rollout would never become Ready; usagePieces (0.13.0) is needed regardless"

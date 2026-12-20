@@ -248,11 +248,16 @@ func (c *Client) CheckUsagePieces(ctx context.Context) error {
 	return err
 }
 
+// SamplesFloor is the first showback release that announces usageSamples in GET /v1/capabilities. It is the floor CheckUsageSamples
+// enforces at start, and the chart declares the same one as `krateo.io/requires-showback` so the installer can refuse a pin below it
+// (a test keeps the two equal).
+const SamplesFloor = "0.13.2"
+
 // SamplesBelowFloorError says showback does not take one-minute samples (older, or samples are off there).
 type SamplesBelowFloorError struct{ Detail string }
 
 func (e *SamplesBelowFloorError) Error() string {
-	return "showback does not accept one-minute samples (GET /v1/capabilities does not announce usageSamples): " + e.Detail + "; upgrade showback and turn its samples on first"
+	return "showback does not accept one-minute samples (GET /v1/capabilities does not announce usageSamples): " + e.Detail + "; upgrade showback to " + SamplesFloor + " or later and turn its samples on first"
 }
 
 // CheckUsageSamples asks showback (GET /v1/capabilities) whether it takes one-minute samples. nil: it does.

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -331,5 +332,25 @@ func TestPostSamplesShape(t *testing.T) {
 	}
 	if _, ok := row["composition_id"]; ok {
 		t.Error("an empty composition_id is sent (it means the tenant total and is omitted)")
+	}
+}
+
+// The chart's `krateo.io/requires-showback` annotation (read by the installer) and the floor the process enforces at start are one
+// number: raising either without the other would let a pin through that the pod then refuses, or refuse one that would run.
+func TestChartFloorMatchesTheStartupCheck(t *testing.T) {
+	b, err := os.ReadFile("../../helm/cmp-usage-collector/Chart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`(?m)^\s+krateo\.io/requires-showback:\s*["']?([^"'\n]+?)["']?\s*$`)
+	m := re.FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatal("Chart.yaml has no krateo.io/requires-showback annotation")
+	}
+	if want := ">= " + SamplesFloor; m[1] != want {
+		t.Fatalf("krateo.io/requires-showback is %q, the startup check's floor is %q", m[1], want)
+	}
+	if !regexp.MustCompile(`(?m)^\s+krateo\.io/requires-showback-reason:\s*\S`).Match(b) {
+		t.Fatal("the floor has no krateo.io/requires-showback-reason")
 	}
 }
