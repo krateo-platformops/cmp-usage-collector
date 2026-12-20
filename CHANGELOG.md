@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The showback floor is now machine-readable.** The chart declares `krateo.io/requires-showback: ">= 0.13.2"` (with a `-reason`), the annotation the
+  installer's chart-floor check parses, so a pin of showback below 0.13.2 is refused before the roll instead of the collector refusing to start
+  (0.13.2 is the first showback that announces `usageSamples`). `showback.SamplesFloor` is the same number the process enforces at start, named in its
+  error message, and a test keeps the annotation and the constant equal.
 - **One-minute utilization samples, beside the billing window.** The billing window is the price list's unit (one sample per
   window), so it can not be shortened without scaling every cost; a utilization page needs a finer series. A new, separate,
   non-billable feed posts to showback's `POST /v1/samples`: (1) the child reader folds the same polls into one-minute windows
