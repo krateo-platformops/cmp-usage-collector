@@ -35,6 +35,7 @@ serviceAccount:
 # piece_end, observed rows with piece_start), which a showback that predates them refuses. They ask GET /v1/capabilities at start and
 # refuse to run (the pod never becomes Ready, so the rollout keeps the old pods) against a showback that answers 404. Roll showback
 # (the release that serves usagePieces, krateo-platformops/showback#46) BEFORE this chart; pin them in that order.
+# Floor: showback >= 0.13.0 (cmp-usage-collector >= 0.10.0 needs it).
 showback:
   url: ""
   # Audience of the projected token; must equal showback's auth.audience.
