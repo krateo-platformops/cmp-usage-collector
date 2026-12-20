@@ -162,3 +162,66 @@ func TestKubeRunsNeedATenantAnnotation(t *testing.T) {
 		t.Fatalf("%+v %v", runs, err)
 	}
 }
+
+// A pod that stops (SIGTERM) in the middle of a window must not take that window with it: the
+// window is closed grace after it ends, and nobody is left to close it.
+func TestStopFlushesTheWindowInProgress(t *testing.T) {
+	fc := &fakeCluster{runs: map[string]Run{"bp-sbx-r1": {Tenant: "sandbox-test", Blueprint: "bpx", Digest: approved}}, pods: []corev1.Pod{pod("bp-sbx-r1")}}
+	sink := &fakeSink{}
+	var now time.Time
+	r := &Runner{Cfg: Config{Org: "o", Source: "host-meter", Interval: 5 * time.Minute, Poll: 30 * time.Second, Grace: 30 * time.Second, MaxLate: 10 * time.Minute,
+		Metrics: map[string]bool{"compute.cpu": true, "compute.memory": true, "storage.pvc": true}},
+		Cluster: fc, Sink: sink, Log: logr.Discard(), Metrics: NewMetrics(nil), Now: func() time.Time { return now }}
+	for now = t0.Add(10 * time.Second); now.Before(t0.Add(4 * time.Minute)); now = now.Add(30 * time.Second) {
+		r.Tick(context.Background())
+	}
+	for _, rec := range sink.recs {
+		if rec.WindowStart.Equal(t0) {
+			t.Fatalf("the window has not ended, nothing is due yet: %+v", rec)
+		}
+	}
+	before := len(sink.recs) // the 09:55 window the first sample straddled
+	ctx, stop := context.WithCancel(context.Background())
+	stop() // SIGTERM
+	r.Start(ctx)
+	var cpu float64
+	var n int
+	for _, rec := range sink.recs[before:] {
+		if !rec.WindowStart.Equal(t0) {
+			t.Fatalf("unexpected window %v", rec.WindowStart)
+		}
+		n++
+		if rec.Metric == "compute.cpu" {
+			cpu = rec.Quantity
+		}
+	}
+	if n != 2 {
+		t.Fatalf("want cpu and memory of the open window, got %d records", n)
+	}
+	// Sampled for about 4 of the 5 minutes: the span nobody sampled counts for nothing.
+	if cpu <= 0.35 || cpu >= 0.45 {
+		t.Errorf("cpu %v, want about 0.5 x 4/5", cpu)
+	}
+}
+
+// A successor posts the same window again and replaces it: ids are the same, so nothing doubles.
+func TestFlushedWindowKeepsItsRecordIDs(t *testing.T) {
+	fc := &fakeCluster{runs: map[string]Run{"bp-sbx-r1": {Tenant: "sandbox-test", Blueprint: "bpx", Digest: approved}}, pods: []corev1.Pod{pod("bp-sbx-r1")}}
+	sink := &fakeSink{}
+	now := t0.Add(2 * time.Minute)
+	r := &Runner{Cfg: Config{Org: "o", Source: "host-meter", Interval: 5 * time.Minute, Poll: 30 * time.Second, Grace: 30 * time.Second, MaxLate: 10 * time.Minute,
+		Metrics: map[string]bool{"compute.cpu": true}},
+		Cluster: fc, Sink: sink, Log: logr.Discard(), Metrics: NewMetrics(nil), Now: func() time.Time { return now }}
+	r.Tick(context.Background())
+	r.Flush(context.Background())
+	if len(sink.recs) != 1 {
+		t.Fatalf("%d records", len(sink.recs))
+	}
+	if want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", "compute.cpu", t0); sink.recs[0].RecordID != want {
+		t.Fatalf("%s != %s", sink.recs[0].RecordID, want)
+	}
+	r.Flush(context.Background()) // drained: a second flush posts nothing
+	if len(sink.recs) != 1 {
+		t.Fatalf("a second flush posted again: %d", len(sink.recs))
+	}
+}

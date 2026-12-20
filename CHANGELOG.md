@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fix: an upgrade no longer drops the usage window that spans the restart.** The sandbox meter and the child reader were
+  Deployments with `strategy: Recreate`, and a process wrote a window only `grace` after it ended and never on exit, so the
+  old pod stopped with the window in progress unwritten and the new pod started with an empty accumulator: that window was
+  gone for good (gauge windows are never backfilled). Both Deployments now use `RollingUpdate` (`maxSurge: 1`,
+  `maxUnavailable: 0`) with `terminationGracePeriodSeconds: 60`, and on SIGTERM both post every window they hold a
+  sample of, the open one included, bounded to 20s. A partly sampled window carries the time-weighted average over the
+  whole window (the unsampled span counts for nothing). The record ids are unchanged, so a successor that posts the same
+  window replaces it. A killed process (OOM, node loss) still leaves a gap. Tests pin the strategy, the grace period and
+  the workload names and selectors (a rename or a selector change replaces the Deployment, which loses the same window).
+
 - **Upgrade to 0.9.0 before moving Kyverno to 1.20.** Kyverno 1.20 refuses to install the legacy `kyverno.io` policies that 0.8.3 and earlier ship ("removed execution of legacy kyverno.io policy types"), so an upgrade from them cannot happen on 1.20; `e2e-upgrade-grants` asserts that refusal and that a fresh 0.9.0 install grants.
 
 - New proof of the upgrade path of the Kyverno grants: `hack/kind/e2e-upgrade-grants.sh` (workflow `e2e-upgrade-grants`) installs chart 0.8.3 (legacy ClusterPolicies) on a real Kyverno, upgrades to this chart (GeneratingPolicies) and watches the generated Roles and RoleBindings: they are replaced (new UIDs) within a fraction of a second and exist with the exact rules afterwards.

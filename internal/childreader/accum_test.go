@@ -159,3 +159,27 @@ func TestAccumulatorMaxGapKeepsAJitteredScheduleContinuous(t *testing.T) {
 		t.Errorf("with the default MaxGap (2 x poll = 10 s) 10.4 s spacing is not continuous: %v", q)
 	}
 }
+
+func TestDrainReturnsTheOpenWindowOnce(t *testing.T) {
+	a := NewAccumulator(5*time.Minute, 30*time.Second)
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	b := Bucket{Blueprint: "bp", Scope: "s"}
+	for ts := t0.Add(30 * time.Second); !ts.After(t0.Add(3 * time.Minute)); ts = ts.Add(30 * time.Second) {
+		a.Add(ts, []PodObs{{Bucket: b, CPU: 1, MemGiB: 2}}, nil, Totals{})
+	}
+	if got, _ := a.Take(t0.Add(3*time.Minute), 30*time.Second, 10*time.Minute); len(got) != 0 {
+		t.Fatalf("Take closed an open window: %d", len(got))
+	}
+	d := a.Drain()
+	if len(d) != 1 || !d[0].Start.Equal(t0) {
+		t.Fatalf("%+v", d)
+	}
+	for _, r := range d[0].Rows {
+		if r.Metric == MetricCPU && (r.Quantity < 0.59 || r.Quantity > 0.61) {
+			t.Errorf("cpu %v, want 1 core x 3/5 of the window", r.Quantity)
+		}
+	}
+	if again := a.Drain(); len(again) != 0 {
+		t.Fatalf("drained twice: %d", len(again))
+	}
+}

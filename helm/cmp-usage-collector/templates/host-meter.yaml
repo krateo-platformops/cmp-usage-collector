@@ -91,8 +91,14 @@ spec:
   # One replica: the window ids are deterministic, so a replay is harmless, but two meters would
   # sample the same namespaces twice for nothing.
   replicas: 1
+  # Never Recreate: the old pod holds the window in progress (it is written grace after the window
+  # ends), so it must keep running until its successor is Ready and then flush it on SIGTERM.
+  # Two pods overlapping for a moment is harmless: record ids are deterministic.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
@@ -110,6 +116,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      # Covers the flush on SIGTERM (20s at most, see FlushTimeout) with room for the final read.
+      terminationGracePeriodSeconds: 60
       serviceAccountName: {{ $fn }}-host-meter
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:

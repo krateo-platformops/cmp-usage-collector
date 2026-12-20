@@ -318,6 +318,19 @@ it once.
 **Not backfilled**: these metrics are gauges read "now". A window that was not collected while it
 was current cannot be measured afterwards; it stays absent and is counted as a gap.
 
+**Restarts and upgrades**: a window is written `grace` after it ends, so at any moment the running
+process holds the window in progress and, for a moment, the one that just ended. Both the sandbox
+meter and the child reader therefore (1) roll with `RollingUpdate` (`maxSurge: 1`,
+`maxUnavailable: 0`), never `Recreate`, so the old pod keeps sampling until its successor is
+Ready, and (2) on SIGTERM post every window they hold a sample of, the open one included, within a
+bounded time (`FlushTimeout`, 20s; `terminationGracePeriodSeconds: 60`). A flushed window that was
+only partly sampled carries the time-weighted average over the whole window, so the span nobody
+sampled counts for nothing: it is never zero-filled or extrapolated. The successor posts the window
+it started in under the same ids, and the later write replaces the earlier (last write wins), so
+a window that straddles a restart is always present but, when both processes sampled it, holds
+the successor's share only. A process that is killed instead of stopped (OOM, node loss) flushes
+nothing, and the window it held is a gap.
+
 ## (e) Failure modes
 
 Nothing that was not measured is ever written. Each case is explicit and counted

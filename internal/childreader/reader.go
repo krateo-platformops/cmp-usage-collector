@@ -203,9 +203,38 @@ func (r *Reader) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			r.Wait()
+			r.FlushAll(context.WithoutCancel(ctx))
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// FlushTimeout bounds the final post of Run; the chart's terminationGracePeriodSeconds must
+// cover it.
+const FlushTimeout = 20 * time.Second
+
+// FlushAll posts every window of every child that holds a sample, the open one included, so a
+// restart never takes a measured window with it. A window is posted under a deterministic id, so
+// a successor that posts the same window later replaces it. Nothing is retried: this is the end
+// of the process.
+func (r *Reader) FlushAll(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, FlushTimeout)
+	defer cancel()
+	r.mu.Lock()
+	all := make([]*childState, 0, len(r.states))
+	for _, st := range r.states {
+		all = append(all, st)
+	}
+	r.mu.Unlock()
+	for _, st := range all {
+		st.mu.Lock()
+		tenant := st.child.Tenant
+		if st.acc != nil {
+			st.pending = append(st.pending, st.acc.Drain()...)
+		}
+		st.mu.Unlock()
+		r.flush(ctx, st, tenant, r.now())
 	}
 }
 

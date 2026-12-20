@@ -239,6 +239,27 @@ func (a *Accumulator) Take(now time.Time, grace, maxLate time.Duration) (out []C
 	return out, gaps
 }
 
+// Drain returns, oldest first, every window that has a sample, closed or not, and forgets them.
+// It is for the end of the process: the windows it returns are the ones Take would still be
+// holding for their grace, and the open one. A window that is partly covered is closed as it
+// stands: its quantity is the time-weighted average over the whole window, so the span nobody
+// sampled counts for nothing (never a zero row, never an extrapolation).
+func (a *Accumulator) Drain() []Closed {
+	starts := make([]time.Time, 0, len(a.wins))
+	for ws := range a.wins {
+		starts = append(starts, ws)
+	}
+	sort.Slice(starts, func(i, j int) bool { return starts[i].Before(starts[j]) })
+	var out []Closed
+	for _, ws := range starts {
+		if w := a.wins[ws]; w.sampled {
+			out = append(out, a.close(ws, ws.Add(a.Interval), w))
+		}
+		delete(a.wins, ws)
+	}
+	return out
+}
+
 func (a *Accumulator) close(ws, we time.Time, w *window) Closed {
 	win := we.Sub(ws).Seconds()
 	c := Closed{Start: ws, End: we, Observed: map[string]float64{
