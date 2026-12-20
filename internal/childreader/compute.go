@@ -199,6 +199,15 @@ func pickBucket(bs []Bucket) Bucket {
 // host-meter). Rows of the same bucket and metric are already unique.
 func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 	out := make([]showback.UsageRecord, 0, len(c.Rows))
+	// The span of a piece that is not the whole window: a field of the record, never a tag (tags are the customer's).
+	var ps, pe *time.Time
+	if p := pieceStart(c); p.After(c.Start) {
+		ps = &p
+	}
+	if !c.PieceEnd.IsZero() && c.PieceEnd.Before(c.End) {
+		e := c.PieceEnd
+		pe = &e
+	}
 	for _, r := range c.Rows {
 		res := r.Bucket.CompositionID
 		if res == "" {
@@ -222,23 +231,36 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			tags["storage_class"] = r.Class
 		}
 		out = append(out, showback.UsageRecord{
-			RecordID: showback.RecordIDFor(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, r.Bucket.CompositionID, ""),
+			RecordID: showback.RecordIDForPiece(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, pieceStart(c), r.Bucket.CompositionID, ""),
 			Org:      org, Tenant: tenant, Blueprint: r.Bucket.Blueprint, ResourceID: res,
 			Metric: r.Metric, Quantity: r.Quantity, Unit: r.Unit, WindowStart: c.Start, WindowEnd: c.End,
 			Tags: tags, Source: source,
 			CompositionID: r.Bucket.CompositionID, BlueprintVersion: r.Bucket.Version,
+			PieceStart: ps, PieceEnd: pe,
 		})
 	}
 	return out
+}
+
+// pieceStart is where the piece of the closed window starts (its window's start when unknown).
+func pieceStart(c Closed) time.Time {
+	if c.PieceStart.IsZero() || c.PieceStart.Before(c.Start) {
+		return c.Start
+	}
+	return c.PieceStart
 }
 
 // ObservedRows are the unclassified compute totals of a closed window.
 func ObservedRows(c Closed, tenant string) []showback.ObservedRow {
 	units := map[string]string{MetricCPU: UnitCore, MetricMemory: UnitGiB, MetricPVC: UnitGiB}
 	var out []showback.ObservedRow
+	var piece *time.Time
+	if p := pieceStart(c); p.After(c.Start) {
+		piece = &p
+	}
 	for _, m := range []string{MetricCPU, MetricMemory, MetricPVC} {
 		out = append(out, showback.ObservedRow{Feed: showback.FeedCompute, Tenant: tenant, Metric: m,
-			WindowStart: c.Start, WindowEnd: c.End, Quantity: c.Observed[m], Unit: units[m]})
+			WindowStart: c.Start, WindowEnd: c.End, Quantity: c.Observed[m], Unit: units[m], PieceStart: piece})
 	}
 	return out
 }

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Fix: an upgrade no longer drops the usage window that spans the restart.** The sandbox meter and the child reader were
+  Deployments with `strategy: Recreate`, and a process wrote a window only `grace` after it ended and never on exit, so the
+  old pod stopped with the window in progress unwritten and the new pod started with an empty accumulator: that window was
+  gone for good (gauge windows are never backfilled). Now: both Deployments use `RollingUpdate` (`maxSurge: 1`,
+  `maxUnavailable: 0`) with `terminationGracePeriodSeconds: 60`; each takes a `coordination.k8s.io` Lease (chart value `lease`,
+  a Role for that one Lease; client-go leader election with `ReleaseOnCancel`) so one pod samples at a time and the new pod waits
+  as a standby; on SIGTERM the holder stops sampling, posts its **piece** of every window it touched (bounded to 20s), then
+  releases the Lease. A piece is the span of one window one holder covered; its quantity is the integral over the span divided by
+  the whole window, so the pieces add up to the window; the pieces of two holders are disjoint (a holder covers nothing before
+  it acquired the Lease). A window covered by one holder end to end keeps exactly its record id; any other piece's id also hashes
+  its start, and carries `piece_start` and `piece_end` as record fields (not tags). The observed totals are posted per piece (`piece_start`). A
+  killed process (OOM, node loss) still leaves a gap, and the seconds between a release and the next acquisition are counted for
+  nothing and logged (`lease acquired ... handover`). **Needs showback with `GET /v1/capabilities` announcing `usagePieces` (migration 019: pieces are summed, not
+  replaced): roll showback first.** The sampler asks showback at start and refuses to run against one that answers 404, so the pod never
+  becomes Ready and the rollout keeps the old pods running (a showback that cannot be asked, down or migrating, does not stop the start).
+  The floor is noted at `showback:` in `values.yaml`; the installer pins showback before this chart. New proofs: unit tests for the lease gating, the stop order (flush, then release), disjoint
+  pieces across a simulated handover, id stability; `hack/kind/e2e-handover.sh` (workflow `e2e-handover`).
+
 - **Upgrade to 0.9.0 before moving Kyverno to 1.20.** Kyverno 1.20 refuses to install the legacy `kyverno.io` policies that 0.8.3 and earlier ship ("removed execution of legacy kyverno.io policy types"), so an upgrade from them cannot happen on 1.20; `e2e-upgrade-grants` asserts that refusal and that a fresh 0.9.0 install grants.
 
 - New proof of the upgrade path of the Kyverno grants: `hack/kind/e2e-upgrade-grants.sh` (workflow `e2e-upgrade-grants`) installs chart 0.8.3 (legacy ClusterPolicies) on a real Kyverno, upgrades to this chart (GeneratingPolicies) and watches the generated Roles and RoleBindings: they are replaced (new UIDs) within a fraction of a second and exist with the exact rules afterwards.

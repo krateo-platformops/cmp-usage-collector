@@ -35,4 +35,33 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.containers[0].env
-          count: 13
+          count: 19
+  - it: rolls with a surge, never takes the running meter down first, and gives SIGTERM time to flush
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+  - it: keeps the workload name and selector an upgrade must find (a change replaces the Deployment and drops the window in progress)
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: metadata.name
+          value: t-cmp-usage-collector-host-meter
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: cmp-usage-collector
+            app.kubernetes.io/instance: t
+            app.kubernetes.io/component: host-meter

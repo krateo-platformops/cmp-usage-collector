@@ -106,8 +106,14 @@ spec:
   # One replica: every window id is deterministic and the ledger is a poll-and-diff, so a replay is
   # harmless, but two readers would read every child twice for nothing.
   replicas: 1
+  # Never Recreate: the old pod holds the window in progress (it is written grace after the window
+  # ends), so it must keep running until its successor is Ready and then flush it on SIGTERM.
+  # Two pods overlapping for a moment is harmless: record ids are deterministic.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       {{- include "cmp-usage-collector.selectorLabels" . | nindent 6 }}
@@ -125,6 +131,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      # Covers the flush on SIGTERM (20s at most, see FlushTimeout) with room for the final read.
+      terminationGracePeriodSeconds: 60
       serviceAccountName: {{ $sa }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -182,6 +190,7 @@ spec:
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_DEBUG
               value: {{ .Values.controller.debug | quote }}
+            {{- include "cmp-usage-collector.leaseEnv" (dict "root" . "component" "child-reader") | nindent 12 }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

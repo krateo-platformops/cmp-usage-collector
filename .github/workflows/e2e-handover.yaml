@@ -1,0 +1,34 @@
+name: e2e-handover
+
+# The kind proof of a rollout across a window boundary (hack/kind/e2e-handover.sh): two sandbox meters
+# (the real host-meter binary) take one Lease on a disposable kind cluster, the holder is stopped in the
+# middle of a window, and the window the hand-over fell in must have two disjoint pieces that add up to the
+# whole window less the handover seconds. Takes about 4 minutes.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - name: kind e2e
+        run: bash hack/kind/e2e-handover.sh
+      - name: logs on failure
+        if: failure()
+        run: |
+          for f in hack/.work/handover/a.log hack/.work/handover/b.log hack/.work/handover/fake-showback.err; do echo "=== $f"; tail -n 80 "$f" 2>/dev/null | cut -c1-400; done

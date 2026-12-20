@@ -313,10 +313,49 @@ So re-collecting a window (a retry, a restart, another replica) re-sends the sam
 nothing; a later sample of the same window replaces the earlier one (last write wins, right for a
 gauge). A **complete** window is not collected again by the same process. Kind step 6 restarts the
 collector inside a window: raw rows for the window double, `FINAL` and the rated daily rollup count
-it once.
+it once. (The host meter and the child reader post pieces instead: see "Restarts and upgrades".)
 
 **Not backfilled**: these metrics are gauges read "now". A window that was not collected while it
 was current cannot be measured afterwards; it stays absent and is counted as a gap.
+
+**Restarts and upgrades**: a window is written `grace` after it ends, so at any moment the running
+process holds the window in progress. A rollout must therefore neither stop the sampling nor lose
+what the old pod holds. The sandbox meter and the child reader do both of these:
+
+1. **One sampler at a time.** Each takes a `coordination.k8s.io` Lease (chart value `lease`, a Role
+   for that one Lease in the release namespace) before it samples. The Deployment rolls with
+   `RollingUpdate` (`maxSurge: 1`, `maxUnavailable: 0`), never `Recreate`: the new pod starts
+   beside the old one and waits as a standby; only the holder samples.
+2. **Pieces, not windows.** On SIGTERM the holder stops sampling, closes its piece of every window
+   it touched and posts them (bounded to 20s, `FlushTimeout`), and only then releases the Lease
+   (`ReleaseOnCancel`), so the standby takes over within one retry period
+   (`terminationGracePeriodSeconds: 60`). A piece is the span `[pieceStart, pieceEnd]` of one
+   window that one holder covered; its quantity is the integral over that span divided by the whole
+   window length, as for a whole window, so the pieces of a window add up to its value. A holder
+   covers nothing before the instant it acquired the Lease (`Accumulator.NotBefore`), and the
+   previous holder covered nothing after its last sample: the pieces of two holders are disjoint by
+   construction.
+3. **Record ids.** The id of a piece hashes the window, source, tenant, blueprint, resource, metric,
+   composition and class and, only when the piece starts after its window does, the piece start. A
+   window one holder covered from its start keeps exactly the id it always had (`RecordIDForPiece`
+   equals `RecordIDFor` then), so steady-state data is unchanged; two holders' pieces never
+   collide; re-posting a piece (a retry, a stop that is repeated) is idempotent. A piece that is
+   not the whole window carries its span in the record fields `piece_start` (absent: it starts with its
+   window) and `piece_end` (absent: it ends with it), never in tags, which are the customer's. showback sums
+   the pieces of a window wherever it reads one (usage rows are distinct rows; the observed
+   denominator has a `piece_start` of its own, showback migration 019).
+4. **Showback floor.** Pieces need a showback that takes the piece fields. At start the sampler asks `GET /v1/capabilities`
+   (`usagePieces`) and exits on a definite no (404), so the pod never becomes Ready and the rollout keeps the old pods; showback is
+   rolled first. A showback that cannot be asked does not stop the start.
+5. **Gaps stay explicit.** The seconds between the previous holder's last sample and the new holder's
+   acquisition are unsampled and counted for nothing: never zero-filled, never extrapolated. The
+   new holder logs `lease acquired` with the handover span (from the release to the acquisition),
+   the old one logs the hand-over. A process that is killed instead of stopped (OOM, node loss)
+   flushes nothing, and the Lease expires after `lease.duration`: its windows are a gap, as
+   before.
+
+A single process without a Lease (`lease.enabled: false`, or run by hand) samples as before; a
+restart then posts its pieces and the next process posts its own, with distinct ids.
 
 ## (e) Failure modes
 

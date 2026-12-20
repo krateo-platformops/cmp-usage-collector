@@ -56,6 +56,9 @@ type Config struct {
 	PlatformBlueprint  string
 	// DryRun computes and logs, posts nothing.
 	DryRun bool
+	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
+	// for. Zero: no bound (one process, no lease).
+	Since time.Time
 }
 
 // Defaults fills the zero values.
@@ -203,9 +206,38 @@ func (r *Reader) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			r.Wait()
+			r.FlushAll(context.WithoutCancel(ctx))
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// FlushTimeout bounds the final post of Run; the chart's terminationGracePeriodSeconds must
+// cover it.
+const FlushTimeout = 20 * time.Second
+
+// FlushAll posts every window of every child that holds a sample, the open one included, so a
+// restart never takes a measured window with it. A window is posted under a deterministic id, so
+// a successor that posts the same window later replaces it. Nothing is retried: this is the end
+// of the process.
+func (r *Reader) FlushAll(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, FlushTimeout)
+	defer cancel()
+	r.mu.Lock()
+	all := make([]*childState, 0, len(r.states))
+	for _, st := range r.states {
+		all = append(all, st)
+	}
+	r.mu.Unlock()
+	for _, st := range all {
+		st.mu.Lock()
+		tenant := st.child.Tenant
+		if st.acc != nil {
+			st.pending = append(st.pending, st.acc.Drain()...)
+		}
+		st.mu.Unlock()
+		r.flush(ctx, st, tenant, r.now())
 	}
 }
 
@@ -326,7 +358,9 @@ func (r *Reader) applyChildren(ctx context.Context, children []Child, now time.T
 		seen[uid] = true
 		st := r.states[uid]
 		if st == nil {
-			st = &childState{acc: NewAccumulator(r.Cfg.Window, r.Cfg.Poll), nextPoll: now.Add(r.jitter())}
+			acc := NewAccumulator(r.Cfg.Window, r.Cfg.Poll)
+			acc.NotBefore = r.Cfg.Since
+			st = &childState{acc: acc, nextPoll: now.Add(r.jitter())}
 			// A poll is due on the first tick after poll+jitter, so the real spacing can reach
 			// poll+jitter+tick: that is still continuous.
 			st.acc.MaxGap = 2 * (r.Cfg.Poll + r.Cfg.Jitter + r.Cfg.Tick)

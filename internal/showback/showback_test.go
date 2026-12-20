@@ -226,3 +226,57 @@ func TestPost401And403ArePermanentAndNeverEchoTheToken(t *testing.T) {
 		}
 	}
 }
+
+// The id of a piece that starts with its window is the id of the window, with or without composition and class: data written by one
+// process end to end is unchanged. Any later piece has its own id, and the same piece always has the same one.
+func TestRecordIDForPieceKeepsTodaysIDForTheWholeWindow(t *testing.T) {
+	ws := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ comp, class string }{{"", ""}, {"c1", ""}, {"c1", "large"}, {"", "large"}} {
+		if a, b := RecordIDFor("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, c.comp, c.class), RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws, c.comp, c.class); a != b {
+			t.Errorf("%+v: the whole window changed id: %s != %s", c, a, b)
+		}
+		p1 := RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws.Add(2*time.Minute), c.comp, c.class)
+		p2 := RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws.Add(2*time.Minute+8*time.Second), c.comp, c.class)
+		whole := RecordIDFor("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, c.comp, c.class)
+		if p1 == whole || p2 == whole || p1 == p2 {
+			t.Errorf("%+v: pieces collide: %s %s %s", c, whole, p1, p2)
+		}
+		if again := RecordIDForPiece("host-meter", "o", "t", "bp", "r", "compute.cpu", ws, ws.Add(2*time.Minute), c.comp, c.class); again != p1 {
+			t.Errorf("%+v: a piece does not have a stable id", c)
+		}
+	}
+}
+
+func TestCheckUsagePiecesTellsBelowFloorFromUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		below  bool
+		err    bool
+	}{
+		{"announced", 200, `{"usagePieces":true}`, false, false},
+		{"older showback", 404, `404 page not found`, true, true},
+		{"announced false", 200, `{"usagePieces":false}`, true, true},
+		{"no field", 200, `{}`, true, true},
+		{"showback down", 503, `starting`, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/capabilities" || r.Method != "GET" {
+				t.Errorf("%s: %s %s", c.name, r.Method, r.URL.Path)
+			}
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckUsagePieces(context.Background())
+		srv.Close()
+		var below *BelowFloorError
+		if got := errors.As(err, &below); got != c.below || (err != nil) != c.err {
+			t.Errorf("%s: below=%v err=%v, want below=%v err=%v", c.name, got, err, c.below, c.err)
+		}
+	}
+	// Unreachable proves nothing either.
+	if err := (&Client{BaseURL: "http://127.0.0.1:1"}).CheckUsagePieces(context.Background()); err == nil || errors.As(err, new(*BelowFloorError)) {
+		t.Errorf("unreachable: %v", err)
+	}
+}

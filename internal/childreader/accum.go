@@ -74,6 +74,8 @@ type window struct {
 	totPVC         float64
 	covered        float64 // seconds of sample cover inside the window
 	sampled        bool
+	// first and last are the first and last instants of the window this process covered: the span of its piece.
+	first, last time.Time
 }
 
 // Row is one closed-window quantity of a bucket.
@@ -86,13 +88,21 @@ type Row struct {
 	Basis    string
 }
 
-// Closed is one closed window.
+// Closed is one closed window, or the piece of it one process sampled.
 type Closed struct {
 	Start, End time.Time
-	Rows       []Row
+	// PieceStart and PieceEnd are the span of the window this process covered, inside [Start, End]. A window one process covered from
+	// its start to its end is the whole window (Whole): the only piece, the row it always was. When a rollout hands the sampling
+	// over, the old and the new holder each close their span of the window and the spans are disjoint. Rows carry the integral over
+	// their span divided by the whole window, so the pieces add up to the window.
+	PieceStart, PieceEnd time.Time
+	Rows                 []Row
 	// Observed are the unclassified totals, metric -> quantity.
 	Observed map[string]float64
 }
+
+// Whole reports whether the closed window is covered from its start to its end by this one piece.
+func (c Closed) Whole() bool { return c.PieceStart.Equal(c.Start) && c.PieceEnd.Equal(c.End) }
 
 // Accumulator folds successive samples of ONE tenant's child into 5-minute windows.
 //
@@ -110,6 +120,10 @@ type Accumulator struct {
 	// twice Poll). The scheduler's jitter and tick make the real spacing longer than Poll, so the
 	// reader sets it from them.
 	MaxGap time.Duration
+	// NotBefore is the first instant this accumulator may cover (zero: no bound). A process that holds the sampling lease sets it to
+	// the instant it acquired it: nothing before was this process's to measure (the previous holder covered up to its release), so
+	// the pieces of two holders are disjoint by construction.
+	NotBefore time.Time
 
 	prev time.Time
 	wins map[time.Time]*window
@@ -156,6 +170,9 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals)
 	}
 	a.prev = t
 	c0 := t.Add(-cover)
+	if !a.NotBefore.IsZero() && c0.Before(a.NotBefore) {
+		c0 = a.NotBefore
+	}
 	if a.next.IsZero() {
 		// No backfill: the first window is the one the first sample falls in.
 		a.next, _ = WindowOf(c0, a.Interval)
@@ -172,6 +189,12 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals)
 			a.wins[ws] = w
 		}
 		w.sampled = true
+		if from := maxTime(c0, ws); w.first.IsZero() || from.Before(w.first) {
+			w.first = from
+		}
+		if to := minTime(t, we); to.After(w.last) {
+			w.last = to
+		}
 		w.covered += ov
 		w.totCPU += tot.CPU * ov
 		w.totMem += tot.MemGiB * ov
@@ -201,6 +224,13 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals)
 			}
 		}
 	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -239,9 +269,30 @@ func (a *Accumulator) Take(now time.Time, grace, maxLate time.Duration) (out []C
 	return out, gaps
 }
 
+// Drain returns, oldest first, every window that has a sample, closed or not, and forgets them.
+// It is for the end of the process: the windows it returns are the ones Take would still be
+// holding for their grace, and the open one. A window that is partly covered is closed as it
+// stands: its quantity is the time-weighted average over the whole window, so the span nobody
+// sampled counts for nothing (never a zero row, never an extrapolation).
+func (a *Accumulator) Drain() []Closed {
+	starts := make([]time.Time, 0, len(a.wins))
+	for ws := range a.wins {
+		starts = append(starts, ws)
+	}
+	sort.Slice(starts, func(i, j int) bool { return starts[i].Before(starts[j]) })
+	var out []Closed
+	for _, ws := range starts {
+		if w := a.wins[ws]; w.sampled {
+			out = append(out, a.close(ws, ws.Add(a.Interval), w))
+		}
+		delete(a.wins, ws)
+	}
+	return out
+}
+
 func (a *Accumulator) close(ws, we time.Time, w *window) Closed {
 	win := we.Sub(ws).Seconds()
-	c := Closed{Start: ws, End: we, Observed: map[string]float64{
+	c := Closed{Start: ws, End: we, PieceStart: w.first, PieceEnd: w.last, Observed: map[string]float64{
 		MetricCPU: w.totCPU / win, MetricMemory: w.totMem / win, MetricPVC: w.totPVC / win,
 	}}
 	for b, v := range w.b {

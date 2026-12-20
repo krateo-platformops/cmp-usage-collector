@@ -201,3 +201,30 @@ tests:
       childReader.platformNamespaces: [Bad_NS]
     asserts:
       - failedTemplate: {}
+  - it: rolls with a surge, never takes the running reader down first, and gives SIGTERM time to flush
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+      - equal:
+          path: metadata.name
+          value: t-cmp-usage-collector-child-reader
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: cmp-usage-collector
+            app.kubernetes.io/instance: t
+            app.kubernetes.io/component: child-reader

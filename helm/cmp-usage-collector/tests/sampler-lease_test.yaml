@@ -1,0 +1,96 @@
+suite: sampler lease
+templates:
+  - templates/sampler-lease.yaml
+  - templates/host-meter.yaml
+  - templates/child-reader.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://x
+  collector.enabled: false
+  hostMeter.enabled: true
+  childReader.enabled: true
+tests:
+  - it: grants the meter the lease named for it in the release namespace, nothing cluster-wide
+    template: templates/sampler-lease.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: Role
+      - equal:
+          path: metadata.namespace
+          value: ns-release
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [coordination.k8s.io]
+              resources: [leases]
+              resourceNames: [t-cmp-usage-collector-host-meter]
+              verbs: [get, update]
+            - apiGroups: [coordination.k8s.io]
+              resources: [leases]
+              verbs: [create]
+  - it: binds it to the meter's own ServiceAccount only
+    template: templates/sampler-lease.yaml
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: RoleBinding
+      - equal:
+          path: subjects[0].name
+          value: t-cmp-usage-collector-host-meter
+  - it: grants the reader its own lease
+    template: templates/sampler-lease.yaml
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: rules[0].resourceNames
+          value: [t-cmp-usage-collector-child-reader]
+  - it: renders no lease role when the election is off
+    set:
+      lease.enabled: false
+    template: templates/sampler-lease.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: points the meter at its own lease, with the pod name as identity
+    template: templates/host-meter.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_LEASE_NAME
+            value: t-cmp-usage-collector-host-meter
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_LEASE_IDENTITY
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+  - it: points the reader at its own lease
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_LEASE_NAME
+            value: t-cmp-usage-collector-child-reader
+  - it: sets no lease env when the election is off
+    set:
+      lease.enabled: false
+    template: templates/host-meter.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers[0].env
+          count: 13

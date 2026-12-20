@@ -41,3 +41,4 @@ helm/cmp-usage-collector/values.yaml: every value with its reason
 helm/cmp-usage-collector/templates/rbac.yaml: the RBAC and why
 hack/kind/e2e-kind.sh: the kind proof of the OpenStack collector
 hack/kind/e2e-child-reader.sh: the kind proof of the child reader
+hack/kind/e2e-handover.sh: the kind proof of a rollout across a window boundary (two meters, one lease, disjoint pieces)

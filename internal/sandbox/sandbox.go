@@ -106,6 +106,9 @@ type Config struct {
 	// Metrics is the emitted set (compute.cpu, compute.memory, storage.pvc).
 	Metrics map[string]bool
 	DryRun  bool
+	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
+	// for, so its pieces and the previous holder's are disjoint. Zero: no bound.
+	Since time.Time
 }
 
 // Runner meters the sandbox runs.
@@ -148,7 +151,12 @@ func (r *Runner) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Start runs until ctx ends, ticking every Poll.
+// FlushTimeout bounds the final post of Start; the chart's terminationGracePeriodSeconds must
+// cover it.
+const FlushTimeout = 20 * time.Second
+
+// Start runs until ctx ends, ticking every Poll. When ctx ends it posts every window it holds a
+// sample of, the open one included (Flush), so a restart never takes a measured window with it.
 func (r *Runner) Start(ctx context.Context) {
 	t := time.NewTicker(r.Cfg.Poll)
 	defer t.Stop()
@@ -156,6 +164,9 @@ func (r *Runner) Start(ctx context.Context) {
 		r.Tick(ctx)
 		select {
 		case <-ctx.Done():
+			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FlushTimeout)
+			defer cancel()
+			r.Flush(fctx)
 			return
 		case <-t.C:
 		}
@@ -251,6 +262,7 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 		a := r.accs[tenant]
 		if a == nil {
 			a = childreader.NewAccumulator(r.Cfg.Interval, r.Cfg.Poll)
+			a.NotBefore = r.Cfg.Since
 			r.accs[tenant] = a
 		}
 		a.Add(now, s.pods, s.pvcs, childreader.Totals{})
@@ -307,6 +319,20 @@ func clip(s string) string {
 	return s
 }
 
+// Flush posts every window the meter holds a sample of, whether or not it has ended or its grace
+// has passed. A window is posted under a deterministic id, so a successor that posts the same
+// window later replaces it (last write wins) and nothing doubles.
+func (r *Runner) Flush(ctx context.Context) {
+	tenants := make([]string, 0, len(r.accs))
+	for t := range r.accs {
+		tenants = append(tenants, t)
+	}
+	sort.Strings(tenants)
+	for _, tenant := range tenants {
+		r.post(ctx, tenant, r.accs[tenant].Drain())
+	}
+}
+
 func (r *Runner) closeDue(ctx context.Context, now time.Time) {
 	tenants := make([]string, 0, len(r.accs))
 	for t := range r.accs {
@@ -315,24 +341,28 @@ func (r *Runner) closeDue(ctx context.Context, now time.Time) {
 	sort.Strings(tenants)
 	for _, tenant := range tenants {
 		closed, _ := r.accs[tenant].Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
-		for _, c := range closed {
-			var recs []showback.UsageRecord
-			for _, rec := range childreader.UsageRecords(c, r.Cfg.Org, r.Cfg.Source, tenant) {
-				if r.Cfg.Metrics[rec.Metric] {
-					recs = append(recs, rec)
-				}
+		r.post(ctx, tenant, closed)
+	}
+}
+
+func (r *Runner) post(ctx context.Context, tenant string, closed []childreader.Closed) {
+	for _, c := range closed {
+		var recs []showback.UsageRecord
+		for _, rec := range childreader.UsageRecords(c, r.Cfg.Org, r.Cfg.Source, tenant) {
+			if r.Cfg.Metrics[rec.Metric] {
+				recs = append(recs, rec)
 			}
-			if r.Cfg.DryRun {
-				r.Log.Info("dry-run window", "tenant", tenant, "windowStart", c.Start, "records", len(recs))
-				continue
-			}
-			if err := r.Sink.Post(ctx, recs); err != nil {
-				r.Metrics.failC.WithLabelValues("post").Inc()
-				r.Log.Error(err, "sandbox window not posted", "tenant", tenant, "windowStart", c.Start)
-				continue
-			}
-			r.Metrics.records.Add(float64(len(recs)))
 		}
+		if r.Cfg.DryRun {
+			r.Log.Info("dry-run window", "tenant", tenant, "windowStart", c.Start, "records", len(recs))
+			continue
+		}
+		if err := r.Sink.Post(ctx, recs); err != nil {
+			r.Metrics.failC.WithLabelValues("post").Inc()
+			r.Log.Error(err, "sandbox window not posted", "tenant", tenant, "windowStart", c.Start)
+			continue
+		}
+		r.Metrics.records.Add(float64(len(recs)))
 	}
 }
 

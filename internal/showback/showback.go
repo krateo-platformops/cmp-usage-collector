@@ -44,6 +44,12 @@ type UsageRecord struct {
 	CompositionID    string `json:"composition_id,omitempty"`
 	BlueprintVersion string `json:"blueprint_version,omitempty"`
 	Class            string `json:"class,omitempty"`
+	// PieceStart and PieceEnd are the span of the window this record covers when one process sampled only part of it (a rollout hands
+	// the sampling over): the quantity is the integral over the span divided by the whole window, and showback sums the pieces of a
+	// window. Each is omitted when the piece starts with its window (PieceStart) or ends with it (PieceEnd), so a record of a window
+	// one process covered end to end is byte-identical to what this client always sent.
+	PieceStart *time.Time `json:"piece_start,omitempty"`
+	PieceEnd   *time.Time `json:"piece_end,omitempty"`
 }
 
 // DefaultSource is the source showback stores a record with when it names none; the id is
@@ -63,12 +69,24 @@ func RecordID(source, org, tenant, blueprint, resourceID, metric string, windowS
 // appended to the hashed parts only when either is non-empty, so every id computed without them
 // is unchanged.
 func RecordIDFor(source, org, tenant, blueprint, resourceID, metric string, windowStart time.Time, compositionID, class string) string {
+	return RecordIDForPiece(source, org, tenant, blueprint, resourceID, metric, windowStart, windowStart, compositionID, class)
+}
+
+// RecordIDForPiece is RecordIDFor for the piece of a window that starts at pieceStart. A piece that starts with its window (the
+// whole window, or its first piece) has exactly the id RecordIDFor gives, so data a single process wrote is unchanged. Any other
+// piece appends its start (UTC RFC3339Nano) after composition id and class (both always, in that order), so two processes' pieces
+// of one window never collide and re-posting a piece is idempotent.
+func RecordIDForPiece(source, org, tenant, blueprint, resourceID, metric string, windowStart, pieceStart time.Time, compositionID, class string) string {
 	if source == "" {
 		source = DefaultSource
 	}
 	parts := []string{source, org, tenant, blueprint, resourceID, metric, windowStart.UTC().Format(time.RFC3339Nano)}
-	if compositionID != "" || class != "" {
+	later := pieceStart.After(windowStart)
+	if compositionID != "" || class != "" || later {
 		parts = append(parts, compositionID, class)
+	}
+	if later {
+		parts = append(parts, "piece", pieceStart.UTC().Format(time.RFC3339Nano))
 	}
 	h := sha256.New()
 	for _, p := range parts {
@@ -201,4 +219,31 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return &PermanentError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
 	}
 	return fmt.Errorf("showback answered HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+}
+
+// BelowFloorError says showback is older than this collector needs: it does not take the piece fields of a usage record (or the
+// piece_start of an observed row) that a rollout makes the collector send, and would refuse the batch.
+type BelowFloorError struct{ Detail string }
+
+func (e *BelowFloorError) Error() string {
+	return "showback is below the version this collector needs (it does not announce usagePieces, GET /v1/capabilities): " + e.Detail + "; upgrade showback first"
+}
+
+// CheckUsagePieces asks showback (GET /v1/capabilities) whether it takes the piece fields. nil: it does. *BelowFloorError: it
+// definitely does not (404, or an answer without usagePieces). Any other error: showback could not be asked, which proves nothing.
+func (c *Client) CheckUsagePieces(ctx context.Context) error {
+	var caps struct {
+		UsagePieces bool `json:"usagePieces"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &caps)
+	var perm *PermanentError
+	switch {
+	case err == nil && caps.UsagePieces:
+		return nil
+	case err == nil:
+		return &BelowFloorError{Detail: "usagePieces is not announced"}
+	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
+		return &BelowFloorError{Detail: "HTTP 404"}
+	}
+	return err
 }

@@ -569,3 +569,35 @@ func TestRosterKindNotServedPostsNothingServedEmptyPostsEmpty(t *testing.T) {
 		t.Fatalf("%+v", e.sink.rosters)
 	}
 }
+
+// A stopped reader must not take the window in progress with it (SIGTERM during a rollout).
+func TestFlushAllPostsTheWindowInProgress(t *testing.T) {
+	e := newEnv(t)
+	api := e.addChild("uid-1", "alice")
+	api.pods = []corev1.Pod{pod("apps", "p", nil, "1", "1Gi", t0.Add(-time.Hour))}
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	for i := 0; i < 3; i++ {
+		e.minute()
+	}
+	open := func() bool {
+		for k := range usageBy(e, MetricCPU) {
+			if strings.HasSuffix(k, "|10:00") {
+				return true
+			}
+		}
+		return false
+	}
+	if open() {
+		t.Fatal("the window has not ended: nothing may be due")
+	}
+	e.r.FlushAll(ctxBG)
+	if !open() {
+		t.Fatal("the window in progress was not posted on stop")
+	}
+	n := len(e.sink.usage)
+	e.r.FlushAll(ctxBG)
+	if len(e.sink.usage) != n {
+		t.Fatal("a second flush posted again")
+	}
+}
