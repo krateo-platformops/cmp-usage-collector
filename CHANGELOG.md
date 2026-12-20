@@ -14,8 +14,10 @@
   it acquired the Lease). A window covered by one holder end to end keeps exactly its record id; any other piece's id also hashes
   its start, and carries `piece_start` and `piece_end` as record fields (not tags). The observed totals are posted per piece (`piece_start`). A
   killed process (OOM, node loss) still leaves a gap, and the seconds between a release and the next acquisition are counted for
-  nothing and logged (`lease acquired ... handover`). **Needs showback with migration 019** (observed pieces are summed, not
-  replaced): roll showback first. New proofs: unit tests for the lease gating, the stop order (flush, then release), disjoint
+  nothing and logged (`lease acquired ... handover`). **Needs showback with `GET /v1/capabilities` announcing `usagePieces` (migration 019: pieces are summed, not
+  replaced): roll showback first.** The sampler asks showback at start and refuses to run against one that answers 404, so the pod never
+  becomes Ready and the rollout keeps the old pods running (a showback that cannot be asked, down or migrating, does not stop the start).
+  The floor is noted at `showback:` in `values.yaml`; the installer pins showback before this chart. New proofs: unit tests for the lease gating, the stop order (flush, then release), disjoint
   pieces across a simulated handover, id stability; `hack/kind/e2e-handover.sh` (workflow `e2e-handover`).
 
 - **Upgrade to 0.9.0 before moving Kyverno to 1.20.** Kyverno 1.20 refuses to install the legacy `kyverno.io` policies that 0.8.3 and earlier ship ("removed execution of legacy kyverno.io policy types"), so an upgrade from them cannot happen on 1.20; `e2e-upgrade-grants` asserts that refusal and that a fresh 0.9.0 install grants.

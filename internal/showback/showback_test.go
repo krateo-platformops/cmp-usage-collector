@@ -246,3 +246,37 @@ func TestRecordIDForPieceKeepsTodaysIDForTheWholeWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckUsagePiecesTellsBelowFloorFromUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		below  bool
+		err    bool
+	}{
+		{"announced", 200, `{"usagePieces":true}`, false, false},
+		{"older showback", 404, `404 page not found`, true, true},
+		{"announced false", 200, `{"usagePieces":false}`, true, true},
+		{"no field", 200, `{}`, true, true},
+		{"showback down", 503, `starting`, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/capabilities" || r.Method != "GET" {
+				t.Errorf("%s: %s %s", c.name, r.Method, r.URL.Path)
+			}
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckUsagePieces(context.Background())
+		srv.Close()
+		var below *BelowFloorError
+		if got := errors.As(err, &below); got != c.below || (err != nil) != c.err {
+			t.Errorf("%s: below=%v err=%v, want below=%v err=%v", c.name, got, err, c.below, c.err)
+		}
+	}
+	// Unreachable proves nothing either.
+	if err := (&Client{BaseURL: "http://127.0.0.1:1"}).CheckUsagePieces(context.Background()); err == nil || errors.As(err, new(*BelowFloorError)) {
+		t.Errorf("unreachable: %v", err)
+	}
+}

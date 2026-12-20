@@ -220,3 +220,30 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	return fmt.Errorf("showback answered HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 }
+
+// BelowFloorError says showback is older than this collector needs: it does not take the piece fields of a usage record (or the
+// piece_start of an observed row) that a rollout makes the collector send, and would refuse the batch.
+type BelowFloorError struct{ Detail string }
+
+func (e *BelowFloorError) Error() string {
+	return "showback is below the version this collector needs (it does not announce usagePieces, GET /v1/capabilities): " + e.Detail + "; upgrade showback first"
+}
+
+// CheckUsagePieces asks showback (GET /v1/capabilities) whether it takes the piece fields. nil: it does. *BelowFloorError: it
+// definitely does not (404, or an answer without usagePieces). Any other error: showback could not be asked, which proves nothing.
+func (c *Client) CheckUsagePieces(ctx context.Context) error {
+	var caps struct {
+		UsagePieces bool `json:"usagePieces"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &caps)
+	var perm *PermanentError
+	switch {
+	case err == nil && caps.UsagePieces:
+		return nil
+	case err == nil:
+		return &BelowFloorError{Detail: "usagePieces is not announced"}
+	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
+		return &BelowFloorError{Detail: "HTTP 404"}
+	}
+	return err
+}

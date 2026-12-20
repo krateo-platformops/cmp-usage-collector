@@ -32,6 +32,10 @@ func main() {
 	var mu sync.Mutex
 	posts := 0
 	enc := json.NewEncoder(f)
+	// What showback announces to a writer that sends pieces (GET /v1/capabilities).
+	http.HandleFunc("/v1/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]bool{"usagePieces": true})
+	})
 	http.HandleFunc("/v1/usage", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()

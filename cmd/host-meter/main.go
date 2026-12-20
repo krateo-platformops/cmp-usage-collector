@@ -123,6 +123,13 @@ func main() {
 	defer stop()
 	sink := &showback.Client{BaseURL: *showbackURL, TokenFile: *tokenFile, HTTP: &http.Client{Timeout: *httpTimeout}}
 
+	// A rollout makes the sampler send pieces of a window, which a showback that predates them refuses (400) and the sender would
+	// drop: refuse to run against one, so the pod never becomes Ready and the rollout keeps the old pods. A showback that cannot be
+	// asked (down, migrating) proves nothing and does not stop the start.
+	if !*dryRun {
+		checkShowback(ctx, sink, log, 30*time.Second)
+	}
+
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
 	run := func(ctx context.Context, since time.Time) {
 		switch mode {
@@ -186,6 +193,27 @@ func main() {
 		}
 	}); err != nil {
 		fail(err, "sampling lease")
+	}
+}
+
+// checkShowback exits when showback is definitely below the floor; an answer that is not definite is retried for up to wait, then
+// logged and ignored.
+func checkShowback(ctx context.Context, c *showback.Client, log logr.Logger, wait time.Duration) {
+	end := time.Now().Add(wait)
+	for {
+		err := c.CheckUsagePieces(ctx)
+		var below *showback.BelowFloorError
+		switch {
+		case err == nil:
+			return
+		case errors.As(err, &below):
+			log.Error(err, "refusing to start")
+			os.Exit(1)
+		case ctx.Err() != nil || time.Now().After(end):
+			log.Error(err, "cannot verify the showback version; starting anyway (a showback that predates usage pieces would refuse the pieces of a rollout)")
+			return
+		}
+		time.Sleep(3 * time.Second)
 	}
 }
 

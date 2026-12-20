@@ -344,7 +344,10 @@ what the old pod holds. The sandbox meter and the child reader do both of these:
    window) and `piece_end` (absent: it ends with it), never in tags, which are the customer's. showback sums
    the pieces of a window wherever it reads one (usage rows are distinct rows; the observed
    denominator has a `piece_start` of its own, showback migration 019).
-4. **Gaps stay explicit.** The seconds between the previous holder's last sample and the new holder's
+4. **Showback floor.** Pieces need a showback that takes the piece fields. At start the sampler asks `GET /v1/capabilities`
+   (`usagePieces`) and exits on a definite no (404), so the pod never becomes Ready and the rollout keeps the old pods; showback is
+   rolled first. A showback that cannot be asked does not stop the start.
+5. **Gaps stay explicit.** The seconds between the previous holder's last sample and the new holder's
    acquisition are unsampled and counted for nothing: never zero-filled, never extrapolated. The
    new holder logs `lease acquired` with the handover span (from the release to the acquisition),
    the old one logs the hand-over. A process that is killed instead of stopped (OOM, node loss)
