@@ -340,7 +340,8 @@ what the old pod holds. The sandbox meter and the child reader do both of these:
    window one holder covered from its start keeps exactly the id it always had (`RecordIDForPiece`
    equals `RecordIDFor` then), so steady-state data is unchanged; two holders' pieces never
    collide; re-posting a piece (a retry, a stop that is repeated) is idempotent. A piece that is
-   not the whole window carries its span in the tags `piece_start` and `piece_end`. showback sums
+   not the whole window carries its span in the record fields `piece_start` (absent: it starts with its
+   window) and `piece_end` (absent: it ends with it), never in tags, which are the customer's. showback sums
    the pieces of a window wherever it reads one (usage rows are distinct rows; the observed
    denominator has a `piece_start` of its own, showback migration 019).
 4. **Gaps stay explicit.** The seconds between the previous holder's last sample and the new holder's

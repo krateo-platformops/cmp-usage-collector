@@ -102,7 +102,9 @@ sum=$(printf '%s\n' "$rows" | jq -s 'map(.quantity) | add')
 # The pod requests 100m for the whole window; nothing may be counted twice, and the shortfall is the seconds nobody held the lease
 # (at most the lease duration and one tick, of 60 s).
 awk -v s="$sum" 'BEGIN { exit !(s <= 0.1 + 1e-6 && s >= 0.1 * (60 - 14) / 60) }' && pass "pieces sum to $sum of 0.1 (the handover is the only shortfall)" || fail "pieces sum to $sum, want 0.1 less the handover"
-overlap=$(printf '%s\n' "$rows" | jq -s '[.[] | {s: .tags.piece_start, e: .tags.piece_end}] | sort_by(.s) | if length == 2 then (.[0].e > .[1].s) else true end')
+WE=$(date -u -d "@$((M + 60))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$((M + 60))" +%Y-%m-%dT%H:%M:%SZ)
+# A piece that starts with its window has no piece_start, one that ends with it has no piece_end.
+overlap=$(printf '%s\n' "$rows" | jq -s --arg ws "$WS" --arg we "$WE" '[.[] | {s: ((.piece_start // $ws) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), e: ((.piece_end // $we) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)}] | sort_by(.s) | if length == 2 then (.[0].e > .[1].s) else true end')
 [ "$overlap" = false ] && pass "the pieces do not overlap" || fail "the pieces overlap or lack their span: $overlap"
 
 step "5. stop b: the lease is released"

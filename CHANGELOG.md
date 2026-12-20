@@ -12,7 +12,7 @@
   releases the Lease. A piece is the span of one window one holder covered; its quantity is the integral over the span divided by
   the whole window, so the pieces add up to the window; the pieces of two holders are disjoint (a holder covers nothing before
   it acquired the Lease). A window covered by one holder end to end keeps exactly its record id; any other piece's id also hashes
-  its start, and carries `piece_start` and `piece_end` as tags. The observed totals are posted per piece (`piece_start`). A
+  its start, and carries `piece_start` and `piece_end` as record fields (not tags). The observed totals are posted per piece (`piece_start`). A
   killed process (OOM, node loss) still leaves a gap, and the seconds between a release and the next acquisition are counted for
   nothing and logged (`lease acquired ... handover`). **Needs showback with migration 019** (observed pieces are summed, not
   replaced): roll showback first. New proofs: unit tests for the lease gating, the stop order (flush, then release), disjoint

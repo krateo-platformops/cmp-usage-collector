@@ -134,7 +134,7 @@ func TestSandboxRunIsMeteredUnderItsStampedTenantAndBlueprint(t *testing.T) {
 func TestSandboxRecordIDIsTheOneThePreviousMeterWrote(t *testing.T) {
 	var whole, partial int
 	for _, r := range drive(Run{Tenant: "sandbox-test", Blueprint: "bpx", Digest: approved}) {
-		if r.Tags["piece_start"] == "" {
+		if r.PieceStart == nil {
 			// A window one process covered end to end: exactly the id the meter always wrote, so a re-collected window replaces it.
 			whole++
 			want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", r.Metric, r.WindowStart)
@@ -145,9 +145,9 @@ func TestSandboxRecordIDIsTheOneThePreviousMeterWrote(t *testing.T) {
 		}
 		// The window the first sample fell into is a piece: its id carries where the piece starts.
 		partial++
-		ps, err := time.Parse(time.RFC3339, r.Tags["piece_start"])
-		if err != nil || !ps.After(r.WindowStart) {
-			t.Fatalf("piece_start %q of window %v", r.Tags["piece_start"], r.WindowStart)
+		ps := *r.PieceStart
+		if !ps.After(r.WindowStart) {
+			t.Fatalf("piece_start %v of window %v", ps, r.WindowStart)
 		}
 		if want := showback.RecordIDForPiece("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", r.Metric, r.WindowStart, ps, "", ""); r.RecordID != want {
 			t.Fatalf("piece id %s != %s", r.RecordID, want)
@@ -288,9 +288,17 @@ func TestPiecesAcrossAHandoverSumToTheWindowWithinTheHandoverSeconds(t *testing.
 			t.Errorf("two pieces share the id %s", r.RecordID)
 		}
 		ids[r.RecordID] = true
-		got, err := time.Parse(time.RFC3339, r.Tags["piece_start"])
-		if err != nil {
-			t.Fatalf("piece_start %q: %v", r.Tags["piece_start"], err)
+		got := t0
+		if r.PieceStart != nil {
+			got = *r.PieceStart
+		}
+		for k := range r.Tags {
+			if strings.HasPrefix(k, "piece") {
+				t.Errorf("tag %q: the span of a piece is a field, tags are the customer's", k)
+			}
+		}
+		if (r.PieceStart == nil) == (r.PieceEnd == nil) {
+			t.Errorf("exactly one holder's end is the window's: start %v end %v", r.PieceStart, r.PieceEnd)
 		}
 		if got.Equal(t0) {
 			if want := showback.RecordID("host-meter", "o", "sandbox-test", "bpx", "bp-sbx-r1/bpx", "compute.cpu", t0); r.RecordID != want {

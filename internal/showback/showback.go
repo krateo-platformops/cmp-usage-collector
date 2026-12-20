@@ -44,6 +44,12 @@ type UsageRecord struct {
 	CompositionID    string `json:"composition_id,omitempty"`
 	BlueprintVersion string `json:"blueprint_version,omitempty"`
 	Class            string `json:"class,omitempty"`
+	// PieceStart and PieceEnd are the span of the window this record covers when one process sampled only part of it (a rollout hands
+	// the sampling over): the quantity is the integral over the span divided by the whole window, and showback sums the pieces of a
+	// window. Each is omitted when the piece starts with its window (PieceStart) or ends with it (PieceEnd), so a record of a window
+	// one process covered end to end is byte-identical to what this client always sent.
+	PieceStart *time.Time `json:"piece_start,omitempty"`
+	PieceEnd   *time.Time `json:"piece_end,omitempty"`
 }
 
 // DefaultSource is the source showback stores a record with when it names none; the id is

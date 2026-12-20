@@ -199,6 +199,15 @@ func pickBucket(bs []Bucket) Bucket {
 // host-meter). Rows of the same bucket and metric are already unique.
 func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 	out := make([]showback.UsageRecord, 0, len(c.Rows))
+	// The span of a piece that is not the whole window: a field of the record, never a tag (tags are the customer's).
+	var ps, pe *time.Time
+	if p := pieceStart(c); p.After(c.Start) {
+		ps = &p
+	}
+	if !c.PieceEnd.IsZero() && c.PieceEnd.Before(c.End) {
+		e := c.PieceEnd
+		pe = &e
+	}
 	for _, r := range c.Rows {
 		res := r.Bucket.CompositionID
 		if res == "" {
@@ -208,11 +217,6 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			res = ResourceUnattributed
 		}
 		tags := map[string]string{"basis": r.Basis}
-		if !c.Whole() && !c.PieceStart.IsZero() {
-			// The span this row covers: the piece of a window sampled by more than one process (a rollout) or only in part.
-			tags["piece_start"] = c.PieceStart.UTC().Format(time.RFC3339)
-			tags["piece_end"] = c.PieceEnd.UTC().Format(time.RFC3339)
-		}
 		if r.Bucket.CompositionID != "" {
 			tags["composition_id"] = r.Bucket.CompositionID
 		}
@@ -232,6 +236,7 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			Metric: r.Metric, Quantity: r.Quantity, Unit: r.Unit, WindowStart: c.Start, WindowEnd: c.End,
 			Tags: tags, Source: source,
 			CompositionID: r.Bucket.CompositionID, BlueprintVersion: r.Bucket.Version,
+			PieceStart: ps, PieceEnd: pe,
 		})
 	}
 	return out
