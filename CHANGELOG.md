@@ -12,7 +12,7 @@
   pieces, or read partially, is not written (counted in `*_samples_skipped_total` by reason) and is never zero-filled. Off by
   default (`samples.enabled`, `--samples`); the process refuses to start against a showback that does not announce
   `usageSamples`. Billing is untouched: tests prove the usage and observed rows are identical with samples on and off.
-  **Floor: showback with `usageSamples` and `SAMPLES_RETENTION_DAYS` set.**
+  **Floor with samples on: showback 0.13.2 (announces `usageSamples`) with its `samples.enabled` and `samples.retentionDays` set.**
 - **Fix: an upgrade no longer drops the usage window that spans the restart.** The sandbox meter and the child reader were
   Deployments with `strategy: Recreate`, and a process wrote a window only `grace` after it ended and never on exit, so the
   old pod stopped with the window in progress unwritten and the new pod started with an empty accumulator: that window was

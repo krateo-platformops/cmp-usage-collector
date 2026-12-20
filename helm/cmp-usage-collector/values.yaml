@@ -35,7 +35,7 @@ serviceAccount:
 # piece_end, observed rows with piece_start), which a showback that predates them refuses. They ask GET /v1/capabilities at start and
 # refuse to run (the pod never becomes Ready, so the rollout keeps the old pods) against a showback that answers 404. Roll showback
 # (the release that serves usagePieces, krateo-platformops/showback#46) BEFORE this chart; pin them in that order.
-# Floor: showback >= 0.13.0 (cmp-usage-collector >= 0.10.0 needs it).
+# Floor: showback >= 0.13.0 (cmp-usage-collector >= 0.10.0 needs it); >= 0.13.2 with samples.enabled (usageSamples).
 showback:
   url: ""
   # Audience of the projected token; must equal showback's auth.audience.
@@ -45,7 +45,7 @@ showback:
 # unchanged (the price list prices one sample per window, so the window can not be shortened; this is a separate feed). The OpenStack
 # collector samples what each installation's projects USE with the reader credential only (never capacity, never the admin credential),
 # and the child reader posts the whole minutes of its compute polls. Needs a showback that announces usageSamples and has
-# samples.enabled (SAMPLES_RETENTION_DAYS); the process refuses to start against one that does not.
+# samples.enabled and samples.retentionDays (showback >= 0.13.2); the process refuses to start against one that does not.
 samples:
   enabled: false
   # Installations the OpenStack sample loop reads at once.
