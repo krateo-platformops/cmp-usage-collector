@@ -47,6 +47,9 @@ type Config struct {
 	Concurrency int
 	// Window is the compute window; Grace and MaxLate close it (see Accumulator.Take).
 	Window, Grace, MaxLate time.Duration
+	// SampleWindow is the period of the one-minute utilization samples (a monitoring series posted to POST /v1/samples, never rated);
+	// 0 turns them off. It is independent of Window, which is the billing window.
+	SampleWindow time.Duration
 	// PlatformNamespaces are the child namespaces whose pods are the child composition itself
 	// (the child's own platform), and PlatformBlueprint the blueprint they are attributed to.
 	// PlatformNamespace is the legacy single namespace: when set it is added to the list. When
@@ -132,6 +135,7 @@ type Sink interface {
 	Post(ctx context.Context, records []showback.UsageRecord) error
 	PostResources(ctx context.Context, revs []showback.ResourceRevision) error
 	PostObserved(ctx context.Context, rows []showback.ObservedRow) error
+	PostSamples(ctx context.Context, rows []showback.SampleRow) error
 	PostHeartbeat(ctx context.Context, hb showback.Heartbeat) error
 	PostRoster(ctx context.Context, ro showback.Roster) error
 	OpenResources(ctx context.Context, tenant string) ([]showback.ResourceRevision, error)
@@ -172,6 +176,10 @@ type childState struct {
 
 	acc     *Accumulator
 	pending []Closed
+
+	// The one-minute sample accumulator and its closed minutes, nil/empty when SampleWindow is 0.
+	sacc     *Accumulator
+	spending []Closed
 
 	// polled: a snapshot was attempted. kindObjs: objects listed per kind (KindKey) in the last
 	// poll, nil when that poll failed (the kinds could not be listed).
@@ -236,8 +244,12 @@ func (r *Reader) FlushAll(ctx context.Context) {
 		if st.acc != nil {
 			st.pending = append(st.pending, st.acc.Drain()...)
 		}
+		if st.sacc != nil {
+			st.spending = append(st.spending, st.sacc.Drain()...)
+		}
 		st.mu.Unlock()
 		r.flush(ctx, st, tenant, r.now())
+		r.flushSamples(ctx, st, tenant, r.now())
 	}
 }
 
@@ -364,6 +376,11 @@ func (r *Reader) applyChildren(ctx context.Context, children []Child, now time.T
 			// A poll is due on the first tick after poll+jitter, so the real spacing can reach
 			// poll+jitter+tick: that is still continuous.
 			st.acc.MaxGap = 2 * (r.Cfg.Poll + r.Cfg.Jitter + r.Cfg.Tick)
+			if r.Cfg.SampleWindow > 0 {
+				st.sacc = NewAccumulator(r.Cfg.SampleWindow, r.Cfg.Poll)
+				st.sacc.NotBefore = r.Cfg.Since
+				st.sacc.MaxGap = st.acc.MaxGap
+			}
 			r.states[uid] = st
 			fresh = append(fresh, st)
 		}
@@ -539,12 +556,18 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	st.acc.Add(now, obs, pvcs, tot)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
 	st.pending = append(st.pending, closed...)
+	if st.sacc != nil {
+		st.sacc.Add(now, obs, pvcs, tot)
+		sclosed, _ := st.sacc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
+		st.spending = append(st.spending, sclosed...)
+	}
 	st.mu.Unlock()
 	if gaps > 0 {
 		r.Metrics.gaps(gaps)
 		r.Log.Error(errors.New("window not sampled after its end"), "window not written, never zero-filled", "tenant", child.Tenant, "windows", gaps)
 	}
 	r.flush(ctx, st, child.Tenant, now)
+	r.flushSamples(ctx, st, child.Tenant, now)
 
 	// External.
 	ext := buildExternal(child.Tenant, r.Cfg.Org, child, comps, cinfo, defs, snap.objs)

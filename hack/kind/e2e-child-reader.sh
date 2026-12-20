@@ -164,9 +164,9 @@ YAML
 make_secret
 k -n tenant-alice patch selfservicekrateoes.composition.krateo.io alice --subresource=status --type=merge -p '{"status":{"childAccess":{"version":"v1","secretRef":{"name":"alice-reader","key":"kubeconfig"},"identity":"showback-reader","observedAt":"2026-12-14T09:00:00Z"}}}' >/dev/null && pass "status.childAccess published" || fail "status patch"
 
-step "3. run the reader (poll 5 s, window 1 m)"
+step "3. run the reader (poll 5 s, billing window 2 m, one-minute samples on)"
 KUBECONFIG="$KCFG" "$WORK/host-meter" child-reader --showback-url http://127.0.0.1:18082 --showback-token-file "" --org e2e \
-  --poll 5s --jitter 1s --refresh 10s --interval 1m --grace 20s --child-timeout 10s --metrics-addr 127.0.0.1:18083 >"$WORK/reader.log" 2>&1 &
+  --samples --poll 5s --jitter 1s --refresh 10s --interval 2m --grace 20s --child-timeout 10s --metrics-addr 127.0.0.1:18083 >"$WORK/reader.log" 2>&1 &
 PIDS+=($!)
 
 hb() { jq -c 'select(.endpoint=="heartbeat") | .heartbeat' "$LOG" 2>/dev/null; }
@@ -183,7 +183,7 @@ wait_for 60 "never_observed, then ok, for compute" has_hb compute ok
 has_hb compute never_observed && pass "never_observed was posted before the first snapshot" || fail "no never_observed heartbeat"
 wait_for 60 "ok for external" has_hb external ok
 # two closed windows: the first may be partial (the reader started inside it)
-wait_for 240 "compute rows for two windows" bash -c "[ \$(jq -r 'select(.post!=null) | .records[].windowStart' '$LOG' | sort -u | wc -l) -ge 2 ]"
+wait_for 420 "compute rows for two windows" bash -c "[ \$(jq -r 'select(.post!=null) | .records[].windowStart' '$LOG' | sort -u | wc -l) -ge 2 ]"
 LAST=$(rows | jq -r '.windowStart' | sort -u | tail -1)
 q() { rows | jq -c --arg w "$LAST" --arg m "$1" --arg c "$2" "select(.windowStart==\$w and .metric==\$m and (.composition_id // \"\")==\$c)"; }
 near() { awk -v a="$1" -v b="$2" 'BEGIN{d=a-b; if (d<0) d=-d; exit !(d<0.011)}'; }
@@ -198,6 +198,23 @@ near "${unat:-0}" 0.1 && pass "the kyverno pod is attributed, not unattributed: 
 attr=$(rows | jq -s --arg w "$LAST" '[.[]|select(.windowStart==$w and .metric=="compute.cpu")|.quantity]|add')
 obs=$(jq -s --arg w "$LAST" '[.[]|select(.endpoint=="observed")|.rows[]|select(.feed=="compute" and .metric=="compute.cpu" and .window_start==$w)|.quantity]|last' "$LOG")
 awk -v a="$attr" -v b="$obs" 'BEGIN{d=a-b; if (d<0) d=-d; exit !(b!="null" && d<0.001)}' && pass "observed compute total ($obs) equals the attributed rows ($attr)" || fail "observed $obs vs attributed $attr in window $LAST"
+
+step "4b. one-minute samples: a separate series, the billing window untouched"
+smp() { jq -c 'select(.endpoint=="samples") | .rows[]' "$LOG" 2>/dev/null; }
+wait_for 120 "at least three distinct whole minutes of samples" bash -c "[ \$(jq -r 'select(.endpoint==\"samples\") | .rows[].minute' '$LOG' | sort -u | wc -l) -ge 3 ]"
+SM=$(smp | jq -r '.minute' | sort -u | tail -2 | head -1)
+sq() { smp | jq -c --arg m "$SM" --arg k "$1" --arg c "$2" 'select(.minute==$m and .metric==$k and (.composition_id // "")==$c)'; }
+sweb=$(sq compute.cpu "$WEBUID" | jq -r .quantity | head -1)
+near "${sweb:-0}" 0.2 && pass "sample of the web composition at $SM: cpu $sweb (200m requested)" || fail "web sample '${sweb:-none}' at $SM, want 0.2"
+stot=$(sq compute.cpu "" | jq -r .quantity | head -1)
+sumcomp=$(smp | jq -s --arg m "$SM" '[.[]|select(.minute==$m and .metric=="compute.cpu" and (.composition_id // "")!="")|.quantity]|add')
+awk -v t="${stot:-0}" -v c="${sumcomp:-0}" 'BEGIN{exit !(t>0 && c<=t+0.001)}' && pass "the tenant total ($stot) holds every composition's sum ($sumcomp)" || fail "tenant total $stot vs compositions $sumcomp"
+smp | jq -e 'select(.feed!="compute" or .tenant!="alice" or .source!="host-meter")' >/dev/null && fail "a sample with another feed, tenant or source" || pass "every sample is compute / alice / host-meter"
+smp | jq -r '.minute' | awk 'BEGIN{bad=0} {if (substr($0,17,3)!=":00") bad++} END{exit bad}' && pass "every sample is aligned to a whole minute" || fail "an unaligned sample minute"
+# the control: billing rows are still one per window of the billing length, never a minute
+rows | jq -e 'select(((.windowEnd|fromdateiso8601)-(.windowStart|fromdateiso8601))!=120)' >/dev/null && fail "a billing row with a window other than the 2 m billing window" || pass "every billing row keeps the 2 m billing window (the samples did not shorten it)"
+NB=$(rows | jq -s '[.[]|select(.metric=="compute.cpu")]|length'); NU=$(rows | jq -s '[.[]|select(.metric=="compute.cpu")|.recordId]|unique|length')
+[ "$NB" -ge 1 ] && [ "$NB" -le "$((NU * 2))" ] && pass "billing cpu rows: $NB posts for $NU distinct records (re-sends only)" || fail "billing rows $NB posts, $NU distinct"
 
 step "5. the resource ledger"
 rev() { jq -c --arg r "$1" --arg m "$2" 'select(.endpoint=="resources") | .revisions[] | select(.resource_id==$r and .metric==$m)' "$LOG"; }

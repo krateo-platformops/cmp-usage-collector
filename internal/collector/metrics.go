@@ -37,6 +37,9 @@ type Metrics struct {
 	HealthGaps      prometheus.Counter
 	HealthStatus    *prometheus.GaugeVec
 	HealthCatalog   *prometheus.CounterVec
+
+	SamplesPosted  prometheus.Counter
+	SamplesSkipped *prometheus.CounterVec
 }
 
 // NewMetrics creates and registers the metrics.
@@ -139,12 +142,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "cmp_usage_collector_health_catalog_unavailable_total",
 			Help: "Health evaluations of an install whose catalog could not be read (its expected components are written Unknown), by reason.",
 		}, append(l, "reason")),
+		SamplesPosted: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_samples_posted_total",
+			Help: "One-minute utilization sample rows posted (a monitoring series showback never rates).",
+		}),
+		SamplesSkipped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_samples_skipped_total",
+			Help: "One-minute samples of an install not written, by reason: no_reader (the usage loop has not bootstrapped its credential yet), invalid_credential, partial (a project could not be read: a sum missing one would mislead), failed, refused, overrun (the previous pass was still running). Never zero-filled.",
+		}, append(l, "reason")),
 	}
 	if reg != nil {
 		reg.MustRegister(m.Collections, m.Failures, m.Records, m.Gaps, m.LastSuccess, m.Skipped, m.DiscoveryErrors,
 			m.CredentialMode, m.AdminReads, m.KubeconfigReads, m.Bootstraps, m.ReaderCall, m.Forbidden,
 			m.HostSignal, m.Reported, m.IntegrityFlag, m.Implausible, m.IntegrityErrors,
-			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog)
+			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog, m.SamplesPosted, m.SamplesSkipped)
 	}
 	return m
 }

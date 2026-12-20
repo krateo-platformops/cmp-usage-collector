@@ -247,3 +247,29 @@ func (c *Client) CheckUsagePieces(ctx context.Context) error {
 	}
 	return err
 }
+
+// SamplesBelowFloorError says showback does not take one-minute samples (older, or samples are off there).
+type SamplesBelowFloorError struct{ Detail string }
+
+func (e *SamplesBelowFloorError) Error() string {
+	return "showback does not accept one-minute samples (GET /v1/capabilities does not announce usageSamples): " + e.Detail + "; upgrade showback and turn its samples on first"
+}
+
+// CheckUsageSamples asks showback (GET /v1/capabilities) whether it takes one-minute samples. nil: it does.
+// *SamplesBelowFloorError: it definitely does not (404, or no usageSamples). Any other error: showback could not be asked.
+func (c *Client) CheckUsageSamples(ctx context.Context) error {
+	var caps struct {
+		UsageSamples bool `json:"usageSamples"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &caps)
+	var perm *PermanentError
+	switch {
+	case err == nil && caps.UsageSamples:
+		return nil
+	case err == nil:
+		return &SamplesBelowFloorError{Detail: "usageSamples is not announced"}
+	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
+		return &SamplesBelowFloorError{Detail: "HTTP 404"}
+	}
+	return err
+}

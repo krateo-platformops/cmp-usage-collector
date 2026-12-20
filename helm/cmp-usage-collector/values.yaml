@@ -41,6 +41,16 @@ showback:
   # Audience of the projected token; must equal showback's auth.audience.
   tokenAudience: showback
 
+# One-minute utilization samples (POST /v1/samples): a monitoring series showback never rates, beside the billing window, which is
+# unchanged (the price list prices one sample per window, so the window can not be shortened; this is a separate feed). The OpenStack
+# collector samples what each installation's projects USE with the reader credential only (never capacity, never the admin credential),
+# and the child reader posts the whole minutes of its compute polls. Needs a showback that announces usageSamples and has
+# samples.enabled (SAMPLES_RETENTION_DAYS); the process refuses to start against one that does not.
+samples:
+  enabled: false
+  # Installations the OpenStack sample loop reads at once.
+  concurrency: 4
+
 # What every record is stamped with.
 record:
   # UsageRecord.org. showback requires a non-empty org.

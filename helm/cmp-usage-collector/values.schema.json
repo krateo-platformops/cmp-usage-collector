@@ -387,6 +387,20 @@
         }
       }
     },
+    "samples": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One-minute utilization samples (POST /v1/samples), a monitoring series showback never rates.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "health": {
       "type": "object",
       "additionalProperties": false,

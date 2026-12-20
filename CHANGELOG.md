@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **One-minute utilization samples, beside the billing window.** The billing window is the price list's unit (one sample per
+  window), so it can not be shortened without scaling every cost; a utilization page needs a finer series. A new, separate,
+  non-billable feed posts to showback's `POST /v1/samples`: (1) the child reader folds the same polls into one-minute windows
+  (the same time-weighted arithmetic as the billing window) and posts the **whole** minutes, the tenant's total per metric and
+  each composition's sum; (2) the OpenStack collector gets a second loop that reads what a project *uses* (instances, vCPU, RAM,
+  storage, floating IPs) once a minute with the **reader credential only** (never the admin credential, never a bootstrap,
+  never the installation capacity, which stays at the window) and posts the tenant's sum per metric. A minute covered in
+  pieces, or read partially, is not written (counted in `*_samples_skipped_total` by reason) and is never zero-filled. Off by
+  default (`samples.enabled`, `--samples`); the process refuses to start against a showback that does not announce
+  `usageSamples`. Billing is untouched: tests prove the usage and observed rows are identical with samples on and off.
+  **Floor: showback with `usageSamples` and `SAMPLES_RETENTION_DAYS` set.**
 - **Fix: an upgrade no longer drops the usage window that spans the restart.** The sandbox meter and the child reader were
   Deployments with `strategy: Recreate`, and a process wrote a window only `grace` after it ended and never on exit, so the
   old pod stopped with the window in progress unwritten and the new pod started with an empty accumulator: that window was

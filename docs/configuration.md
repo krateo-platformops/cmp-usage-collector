@@ -160,3 +160,22 @@ auth:
 
 Without that entry the collector's writes fail with `401`/`403` (a permanent refusal: counted and
 reported, not retried in a loop). Changing `record.source` requires the same change there.
+
+## One-minute samples
+
+`samples.enabled` (collector `CMP_USAGE_COLLECTOR_SAMPLES`, child reader `CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES`, flag `--samples`)
+turns on a monitoring series beside the billing window: one-minute utilization posted to showback's `POST /v1/samples`, which showback
+stores apart from the billing tables and never rates. The billing window (`HOST_METER_INTERVAL`, `collection.interval`) is unchanged and
+must still equal the price list's window.
+
+- Child reader: the same polls, folded into one-minute windows; only whole minutes are posted (a minute covered in pieces by two holders of
+  the sampling lease, or only partly sampled, is skipped and counted, never filled in). Rows: the tenant's total per metric (no
+  composition) and each composition's sum.
+- OpenStack collector: a second loop, once a minute, reads `instances.count`, `vcpu.used`, `ram.used`, `storage.used` and
+  `floating_ips.count` with the reader credential only and posts the tenant's sum over its projects. It never bootstraps or rotates the
+  credential and never reads the admin credential: without a usable reader credential it writes nothing and counts `no_reader`. A read
+  that failed for any project writes nothing (`partial`). Capacity is not sampled.
+- Metrics: `child_reader_samples_posted_total`, `child_reader_samples_skipped_total{reason}`, `cmp_usage_collector_samples_posted_total`,
+  `cmp_usage_collector_samples_skipped_total{reason}`.
+- The process refuses to start against a showback that does not announce `usageSamples` in `GET /v1/capabilities`; showback must also
+  have `SAMPLES_RETENTION_DAYS` set (it answers 503 otherwise).

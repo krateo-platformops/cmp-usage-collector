@@ -97,6 +97,19 @@ type ObservedRow struct {
 	PieceStart *time.Time `json:"piece_start,omitempty"`
 }
 
+// SampleRow is one one-minute utilization sample (POST /v1/samples): a monitoring series, never rated.
+type SampleRow struct {
+	Feed   string `json:"feed"`
+	Tenant string `json:"tenant"`
+	// CompositionID is empty for the feed's total for the tenant.
+	CompositionID string    `json:"composition_id,omitempty"`
+	Metric        string    `json:"metric"`
+	Unit          string    `json:"unit"`
+	Minute        time.Time `json:"minute"`
+	Quantity      float64   `json:"quantity"`
+	Source        string    `json:"source"`
+}
+
 // Heartbeat reports the outcome of one snapshot of one feed of one tenant.
 type Heartbeat struct {
 	Feed       string    `json:"feed"`
@@ -141,6 +154,14 @@ func (c *Client) PostObserved(ctx context.Context, rows []ObservedRow) error {
 		return nil
 	}
 	return c.do(ctx, http.MethodPost, "/v1/observed", map[string]any{"rows": rows}, nil)
+}
+
+// PostSamples sends one-minute samples.
+func (c *Client) PostSamples(ctx context.Context, rows []SampleRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return c.do(ctx, http.MethodPost, "/v1/samples", map[string]any{"rows": rows}, nil)
 }
 
 // PostHeartbeat sends one heartbeat.

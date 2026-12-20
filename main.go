@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -79,6 +80,8 @@ func main() {
 	memSlack := flag.Float64("integrity-mem-slack-mib", env.Float64(e("INTEGRITY_MEM_SLACK_MIB"), 2048), "ram_underreported: allowed host memory on top, MiB.")
 	storTol := flag.Float64("integrity-storage-tolerance", env.Float64(e("INTEGRITY_STORAGE_TOLERANCE"), 0.1), "storage_exceeds_backing: allowed excess of storage.used over backing PVC capacity.")
 	consec := flag.Int("integrity-consecutive-windows", env.Int(e("INTEGRITY_CONSECUTIVE_WINDOWS"), 3), "Consecutive implausible windows before a check is flagged.")
+	samplesOn := flag.Bool("samples", env.Bool(e("SAMPLES"), false), "Also post one-minute utilization samples of each OpenStack installation (POST /v1/samples), a monitoring series showback never rates; the billing window is unchanged. Needs a showback that announces usageSamples.")
+	samplesConc := flag.Int("samples-concurrency", env.Int(e("SAMPLES_CONCURRENCY"), 4), "Installations read at once by the sample loop.")
 	healthOn := flag.Bool("health", env.Bool(e("HEALTH"), false), "Emit the service contract's health rows (ClickHouse health_records).")
 	healthInterval := flag.Duration("health-interval", env.Duration(e("HEALTH_INTERVAL"), time.Minute), "Health window: the OpenStack chart's serviceContract.health.interval.")
 	healthTick := flag.Duration("health-tick", env.Duration(e("HEALTH_TICK"), 15*time.Second), "How often a health window not yet written is attempted.")
@@ -194,6 +197,29 @@ func main() {
 		Metrics: collector.NewMetrics(crmetrics.Registry),
 	}
 
+	if *samplesOn {
+		if *samplesConc < 1 {
+			fail(fmt.Errorf("samples-concurrency %d", *samplesConc), "samples-concurrency must be at least 1")
+		}
+		col.Cfg.Samples = &collector.SamplesConfig{Interval: time.Minute, Concurrency: *samplesConc}
+		// A showback that does not take samples would refuse every post: refuse to start against one (a showback that cannot be asked, down or
+		// migrating, proves nothing and does not stop the start).
+		var below *showback.SamplesBelowFloorError
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(3 * time.Second) {
+			err := col.Sink.CheckUsageSamples(context.Background())
+			if err == nil {
+				break
+			}
+			if errors.As(err, &below) {
+				fail(err, "refusing to start")
+			}
+			if time.Now().After(end) {
+				log.Error(err, "cannot verify that showback takes samples; starting anyway")
+				break
+			}
+		}
+	}
+
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		LeaderElection:   *leaderElection,
 		LeaderElectionID: "leader-election-cmp-usage-collector",
@@ -230,6 +256,11 @@ func main() {
 	col.Host = mgr.GetAPIReader()
 	if err := mgr.Add(col); err != nil {
 		fail(err, "cannot add collector")
+	}
+	if col.Cfg.Samples != nil {
+		if err := mgr.Add(col.SamplesRunnable()); err != nil {
+			fail(err, "cannot add sample loop")
+		}
 	}
 	if healthCfg != nil {
 		col.HealthSink = healthSink

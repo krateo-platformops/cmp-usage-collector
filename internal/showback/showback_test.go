@@ -280,3 +280,56 @@ func TestCheckUsagePiecesTellsBelowFloorFromUnknown(t *testing.T) {
 		t.Errorf("unreachable: %v", err)
 	}
 }
+
+func TestCheckUsageSamplesTellsBelowFloorFromUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		below  bool
+		err    bool
+	}{
+		{"announced", 200, `{"usagePieces":true,"usageSamples":true}`, false, false},
+		{"older showback", 404, `404 page not found`, true, true},
+		{"samples off", 200, `{"usagePieces":true,"usageSamples":false}`, true, true},
+		{"no field", 200, `{"usagePieces":true}`, true, true},
+		{"showback down", 503, `starting`, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckUsageSamples(context.Background())
+		srv.Close()
+		var below *SamplesBelowFloorError
+		if got := errors.As(err, &below); got != c.below || (err != nil) != c.err {
+			t.Errorf("%s: below=%v err=%v, want below=%v err=%v", c.name, got, err, c.below, c.err)
+		}
+	}
+}
+
+func TestPostSamplesShape(t *testing.T) {
+	var path string
+	var body map[string][]map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL}
+	if err := c.PostSamples(context.Background(), nil); err != nil || path != "" {
+		t.Fatalf("an empty batch is not posted: %v %q", err, path)
+	}
+	ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if err := c.PostSamples(context.Background(), []SampleRow{{Feed: FeedCompute, Tenant: "alice", Metric: "compute.cpu", Unit: "core", Minute: ts, Quantity: 1.5, Source: "host-meter"}}); err != nil {
+		t.Fatal(err)
+	}
+	row := body["rows"][0]
+	if path != "/v1/samples" || row["feed"] != "compute" || row["tenant"] != "alice" || row["minute"] != "2026-12-01T10:00:00Z" || row["quantity"] != 1.5 || row["source"] != "host-meter" {
+		t.Errorf("%s %v", path, row)
+	}
+	if _, ok := row["composition_id"]; ok {
+		t.Error("an empty composition_id is sent (it means the tenant total and is omitted)")
+	}
+}

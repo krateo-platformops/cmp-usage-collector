@@ -1,0 +1,62 @@
+suite: one-minute samples
+templates:
+  - templates/deployment.yaml
+  - templates/child-reader.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://x
+  health.enabled: false
+tests:
+  - it: is off by default and renders no sample variable
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_SAMPLES
+            value: "true"
+  - it: turns the collector's sample loop on
+    template: templates/deployment.yaml
+    set:
+      samples.enabled: true
+      samples.concurrency: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_SAMPLES
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_SAMPLES_CONCURRENCY
+            value: "2"
+  - it: turns the child reader's samples on, and leaves its window alone
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      collector.enabled: false
+      childReader.enabled: true
+      samples.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_HOST_METER_INTERVAL
+            value: 5m
+  - it: refuses a concurrency below 1
+    template: templates/deployment.yaml
+    set:
+      samples.enabled: true
+      samples.concurrency: 0
+    asserts:
+      - failedTemplate: {}

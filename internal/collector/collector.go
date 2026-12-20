@@ -78,6 +78,8 @@ type Config struct {
 	IntegrityServiceName string
 	// Health is the health emission (nil = off); it runs as its own loop (HealthRunnable).
 	Health *HealthConfig
+	// Samples is the one-minute utilization emission (nil = off); it runs as its own loop (SamplesRunnable).
+	Samples *SamplesConfig
 }
 
 // Collector runs the loop.
