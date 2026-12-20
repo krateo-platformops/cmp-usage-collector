@@ -62,6 +62,21 @@ fi
 # Unpullable images: the grants are the subject, not the pods.
 VALUES=(-n krateo-system --set showback.url=http://x --set health.clickhouse.existingSecret=x --set childReader.enabled=true --set image.repository=127.0.0.1:1/none)
 h() { helm --kubeconfig "$KCFG" "$@"; }
+# install_t CHART: helm install of the release t. Kyverno's policy webhooks answer "connection refused" for a moment after its
+# Deployments are Ready (the Service endpoint is not serving yet), which says nothing about the chart: retry that, and only that,
+# after removing the failed release. Any other failure, including Kyverno's refusal of a legacy policy, is returned at once.
+install_t() {
+  local n
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    h install t "$1" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err" && return 0
+    grep -qE "connection refused|no endpoints available|connection reset" "$WORK/install.err" || return 1
+    echo "webhook not serving yet (attempt $n): retrying"
+    h uninstall t -n krateo-system >/dev/null 2>&1
+    k wait --for=delete ns/cmp-usage-readers --timeout=120s >/dev/null 2>&1
+    sleep 5
+  done
+  return 1
+}
 
 step "0. cluster, trigger CRDs and triggers, Kyverno $KYVERNO_CHART"
 kind create cluster --name "$CLUSTER" --kubeconfig "$KCFG" --wait 120s >/dev/null 2>&1 || { fail "kind create"; exit 1; }
@@ -105,13 +120,13 @@ if [ "${LEGACY_REFUSED:-0}" = 1 ]; then
   # from $FROM cannot exist there. Upgrade the collector BEFORE moving Kyverno to 1.20. Planted expectation: if the
   # refusal ever stops, this step fails and the ordering note must be revisited.
   step "1. Kyverno $KYVERNO_CHART refuses chart $FROM; a fresh $TO install grants"
-  if h install t "$FROM_CHART" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err"; then fail "chart $FROM was accepted"
+  if install_t "$FROM_CHART"; then fail "chart $FROM was accepted"
   elif grep -q "removed execution of legacy kyverno.io policy" "$WORK/install.err"; then pass "chart $FROM refused: $(grep -o 'v1[.0-9]* removed execution of legacy kyverno.io policy[a-z ]*' "$WORK/install.err" | head -1)"
   else fail "chart $FROM failed for another reason: $(tail -3 "$WORK/install.err")"; fi
   h uninstall t -n krateo-system >/dev/null 2>&1
   # The refused install may have created the readers namespace, which the uninstall now terminates.
   k wait --for=delete ns/cmp-usage-readers --timeout=120s >/dev/null 2>&1
-  h install t "$TO_CHART" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err" && pass "chart $TO installed" || { fail "install $TO: $(tail -3 "$WORK/install.err")"; exit 1; }
+  install_t "$TO_CHART" && pass "chart $TO installed" || { fail "install $TO: $(tail -3 "$WORK/install.err")"; exit 1; }
   OBJ=(role/t-cmp-usage-collector-child-reader-one rolebinding/t-cmp-usage-collector-child-reader-one role/t-cmp-usage-collector-kubeconfig-two-vc rolebinding/t-cmp-usage-collector-kubeconfig-two-vc)
   all_there() { for o in "${OBJ[@]}"; do k -n t-a get "$o" -o name >/dev/null 2>&1 || return 1; done; }
   wait_for 90 all_there && pass "all four grants generated" || fail "grants not generated"
@@ -122,7 +137,7 @@ if [ "${LEGACY_REFUSED:-0}" = 1 ]; then
 fi
 
 step "1. install chart $FROM (legacy ClusterPolicies) and wait for the grants"
-h install t "$FROM_CHART" "${VALUES[@]}" >/dev/null 2>"$WORK/install.err" && pass "chart $FROM installed" || { fail "install $FROM: $(tail -3 "$WORK/install.err")"; exit 1; }
+install_t "$FROM_CHART" && pass "chart $FROM installed" || { fail "install $FROM: $(tail -3 "$WORK/install.err")"; exit 1; }
 # Read first, then test: `kubectl ... | grep -q .` under pipefail fails when grep leaves at the first line and kubectl is still writing
 # (SIGPIPE), which made this check pass or fail by timing.
 [ -n "$(k get clusterpolicies -o name 2>/dev/null)" ] && pass "the $FROM chart ships legacy ClusterPolicies" || fail "no ClusterPolicy from $FROM"
