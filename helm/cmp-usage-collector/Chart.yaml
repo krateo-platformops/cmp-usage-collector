@@ -25,7 +25,8 @@ sources:
 annotations:
   org.opencontainers.image.source: https://github.com/krateo-platformops/cmp-usage-collector
   # The showback this chart needs, read by the installer's check-chart-requires-floors (`krateo.io/requires-<component>`, the pinned
-  # component's name). 0.13.2 is the first showback that announces usageSamples, which the process checks at start when samples.enabled;
-  # internal/showback.SamplesFloor is the same number and a test keeps them equal.
-  krateo.io/requires-showback: ">= 0.13.2"
-  krateo.io/requires-showback-reason: "showback 0.13.2 is the first release that announces usageSamples (POST /v1/samples, one-minute utilization); with samples.enabled the collector refuses to start against an older one, so the rollout would never become Ready; usagePieces (0.13.0) is needed regardless"
+  # component's name). 0.13.3 is the first showback that fences billing by lease epoch (usagePieceEpoch), which every sampler that holds
+  # a Lease sends and checks at start; 0.13.2 added usageSamples. internal/showback.PieceEpochFloor is the same number and a test keeps
+  # them equal.
+  krateo.io/requires-showback: ">= 0.13.3"
+  krateo.io/requires-showback-reason: "showback 0.13.3 is the first release that takes the lease epoch of a usage piece (piece_epoch, announced as usagePieceEpoch) and fences billing by it; a sampler that holds the Lease sends it on every record and refuses to start against an older showback, so the rollout would never become Ready; 0.13.2 added usageSamples (POST /v1/samples) and 0.13.0 usagePieces"

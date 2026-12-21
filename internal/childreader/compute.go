@@ -242,6 +242,18 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 	return out
 }
 
+// StampTenure sets the Lease tenure of the holder on every record (nil: no Lease, or its tenure could not be read: records stay as they
+// were and are rated without a fence).
+func StampTenure(recs []showback.UsageRecord, t *showback.Tenure) {
+	if t == nil {
+		return
+	}
+	for i := range recs {
+		e, at := t.Epoch, t.LeaseAt
+		recs[i].PieceEpoch, recs[i].PieceLease, recs[i].PieceLeaseAt = &e, t.Lease, &at
+	}
+}
+
 // pieceStart is where the piece of the closed window starts (its window's start when unknown).
 func pieceStart(c Closed) time.Time {
 	if c.PieceStart.IsZero() || c.PieceStart.Before(c.Start) {

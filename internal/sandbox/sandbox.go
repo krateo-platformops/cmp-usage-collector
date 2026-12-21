@@ -109,6 +109,8 @@ type Config struct {
 	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
 	// for, so its pieces and the previous holder's are disjoint. Zero: no bound.
 	Since time.Time
+	// Tenure is this process's tenure of the Lease (see childreader.Config.Tenure). nil: no Lease.
+	Tenure *showback.Tenure
 }
 
 // Runner meters the sandbox runs.
@@ -353,6 +355,7 @@ func (r *Runner) post(ctx context.Context, tenant string, closed []childreader.C
 				recs = append(recs, rec)
 			}
 		}
+		childreader.StampTenure(recs, r.Cfg.Tenure)
 		if r.Cfg.DryRun {
 			r.Log.Info("dry-run window", "tenant", tenant, "windowStart", c.Start, "records", len(recs))
 			continue

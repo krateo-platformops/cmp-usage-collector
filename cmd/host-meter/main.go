@@ -129,6 +129,11 @@ func main() {
 	// asked (down, migrating) proves nothing and does not stop the start.
 	if !*dryRun {
 		checkShowback(ctx, sink, log, 30*time.Second)
+		// With a Lease every record carries the epoch of the tenure (billing is fenced by it): a showback that does not take the field
+		// would refuse every batch.
+		if *leaseName != "" {
+			checkPieceEpoch(ctx, sink, log, 30*time.Second)
+		}
 	}
 
 	var sampleWindow time.Duration
@@ -143,7 +148,7 @@ func main() {
 	}
 
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
-	run := func(ctx context.Context, since time.Time) {
+	run := func(ctx context.Context, since time.Time, tenure *showback.Tenure) {
 		switch mode {
 		case "child-reader":
 			cs, err := kubernetes.NewForConfig(cfg)
@@ -156,7 +161,7 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
@@ -171,7 +176,7 @@ func main() {
 				fail(err, "cannot create client")
 			}
 			r := &sandbox.Runner{
-				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since},
+				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since, Tenure: tenure},
 				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS},
 				Sink:    sink,
 				Log:     log.WithName("sandbox"),
@@ -182,7 +187,7 @@ func main() {
 		}
 	}
 	if *leaseName == "" {
-		run(ctx, time.Time{})
+		run(ctx, time.Time{}, nil)
 		return
 	}
 	if *leaseNS == "" || *leaseID == "" {
@@ -197,8 +202,8 @@ func main() {
 	el := &lease.Elector{Client: cs.CoordinationV1(), Namespace: *leaseNS, Name: *leaseName, Identity: *leaseID, Log: log.WithName("lease"),
 		LeaseDuration: *leaseDur, RenewDeadline: *leaseRenew, RetryPeriod: *leaseRetry}
 	log.Info("standing by for the sampling lease", "lease", *leaseName, "namespace", *leaseNS, "identity", *leaseID)
-	if err := el.Run(ctx, func(hctx context.Context, since time.Time, _ time.Duration) {
-		run(hctx, since)
+	if err := el.Run(ctx, func(hctx context.Context, since time.Time, _ time.Duration, tenure *showback.Tenure) {
+		run(hctx, since, tenure)
 		if ctx.Err() == nil {
 			log.Info("sampling lease lost; exiting so the pod restarts as a standby")
 			stop()
@@ -223,6 +228,26 @@ func checkShowback(ctx context.Context, c *showback.Client, log logr.Logger, wai
 			os.Exit(1)
 		case ctx.Err() != nil || time.Now().After(end):
 			log.Error(err, "cannot verify the showback version; starting anyway (a showback that predates usage pieces would refuse the pieces of a rollout)")
+			return
+		}
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// checkPieceEpoch exits when showback definitely does not take the lease epoch of a piece (see checkShowback for the rest).
+func checkPieceEpoch(ctx context.Context, c *showback.Client, log logr.Logger, wait time.Duration) {
+	end := time.Now().Add(wait)
+	for {
+		err := c.CheckUsagePieceEpoch(ctx)
+		var below *showback.PieceEpochBelowFloorError
+		switch {
+		case err == nil:
+			return
+		case errors.As(err, &below):
+			log.Error(err, "refusing to start")
+			os.Exit(1)
+		case ctx.Err() != nil || time.Now().After(end):
+			log.Error(err, "cannot verify that showback takes the lease epoch; starting anyway")
 			return
 		}
 		time.Sleep(3 * time.Second)

@@ -9,14 +9,18 @@ package lease
 
 import (
 	"context"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coordinationv1 "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
 
 // Defaults of the election timings.
@@ -44,7 +48,32 @@ type Elector struct {
 // the lease was acquired: the first instant this holder may account for. handover is how long the feed went unheld: from the
 // previous holder's release to since (zero when there was none to observe). Hold must return only when everything it sampled is
 // handed over; the lease is released after it returns, and not before.
-type Hold func(ctx context.Context, since time.Time, handover time.Duration)
+//
+// tenure names this holder's tenure (the Lease, its creation time and its leaseTransitions when this holder acquired it): every usage record
+// it posts carries it, so showback can tell which of two overlapping pieces of one series is the newer holder's. It is nil when it cannot be
+// established (the holder recorded on the Lease is not this process, or the Lease cannot be read): the records then carry no epoch and are
+// rated as they always were, never with an epoch that could rank them below another.
+type Hold func(ctx context.Context, since time.Time, handover time.Duration, tenure *showback.Tenure)
+
+// tenure reads the Lease's creation time and takes the epoch from the record this process wrote: nil unless both are known and the Lease is
+// held by this process.
+func (e *Elector) tenure(ctx context.Context, lock *spyLock) *showback.Tenure {
+	epoch, ok := lock.epochOf(e.Identity)
+	if !ok {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	l, err := e.Client.Leases(e.Namespace).Get(rctx, e.Name, metav1.GetOptions{})
+	if err != nil || l.CreationTimestamp.IsZero() {
+		return nil
+	}
+	secs := l.CreationTimestamp.Unix()
+	if secs <= 0 || secs > math.MaxUint32 {
+		return nil // not a creation time showback can order by (it is Unix seconds in 32 bits)
+	}
+	return &showback.Tenure{Lease: e.Namespace + "/" + e.Name, LeaseAt: uint32(secs & math.MaxUint32), Epoch: epoch}
+}
 
 func (e *Elector) now() time.Time {
 	if e.Now != nil {
@@ -89,11 +118,16 @@ func (e *Elector) Run(ctx context.Context, hold Hold) error {
 					if r := lock.releasedAt(); !r.IsZero() && since.After(r) {
 						handover = since.Sub(r)
 					}
-					e.Log.Info("lease acquired: this process samples", "lease", e.Name, "identity", e.Identity, "since", since, "handover", handover.String())
+					tenure := e.tenure(lctx, lock)
+					if tenure != nil {
+						e.Log.Info("lease acquired: this process samples", "lease", e.Name, "identity", e.Identity, "since", since, "handover", handover.String(), "epoch", tenure.Epoch, "leaseCreated", tenure.LeaseAt)
+					} else {
+						e.Log.Info("lease acquired: this process samples (its epoch could not be established; its records carry none)", "lease", e.Name, "identity", e.Identity, "since", since, "handover", handover.String())
+					}
 					holdCtx, cancel := context.WithCancel(ctx)
 					defer cancel()
 					defer context.AfterFunc(lctx, cancel)() // lease lost
-					hold(holdCtx, since, handover)
+					hold(holdCtx, since, handover, tenure)
 					e.Log.Info("sampling handed over: releasing the lease", "lease", e.Name, "identity", e.Identity, "leaseLost", lctx.Err() != nil)
 					stop() // now the lease is released
 				},
@@ -130,8 +164,10 @@ func or(d, def time.Duration) time.Duration {
 // spyLock remembers when the previous holder released the lease (a record with no holder), to measure the handover.
 type spyLock struct {
 	resourcelock.Interface
-	mu       sync.Mutex
-	released time.Time
+	mu          sync.Mutex
+	released    time.Time
+	holder      string
+	transitions int
 }
 
 func (l *spyLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
@@ -142,6 +178,45 @@ func (l *spyLock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, 
 		l.mu.Unlock()
 	}
 	return rec, raw, err
+}
+
+// Create and Update see every record this process writes. The one that made it the holder carries the Lease's leaseTransitions as client-go
+// computed it (0 for a Lease it created, the previous count + 1 for one it took over), and renewals repeat it.
+func (l *spyLock) Create(ctx context.Context, rec resourcelock.LeaderElectionRecord) error {
+	err := l.Interface.Create(ctx, rec)
+	if err == nil {
+		l.wrote(rec)
+	}
+	return err
+}
+
+func (l *spyLock) Update(ctx context.Context, rec resourcelock.LeaderElectionRecord) error {
+	err := l.Interface.Update(ctx, rec)
+	if err == nil {
+		l.wrote(rec)
+	}
+	return err
+}
+
+func (l *spyLock) wrote(rec resourcelock.LeaderElectionRecord) {
+	if rec.HolderIdentity == "" {
+		return // a release
+	}
+	l.mu.Lock()
+	l.holder, l.transitions = rec.HolderIdentity, rec.LeaderTransitions
+	l.mu.Unlock()
+}
+
+// epochOf is the leaseTransitions of the record this process last wrote as the holder: the epoch of its tenure.
+// ok is false when the last record written was not written as this holder, or its count is out of range: then there is no epoch (never 0,
+// the lowest, which any other holder's piece would outrank).
+func (l *spyLock) epochOf(identity string) (epoch uint32, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.holder != identity || l.transitions < 0 || l.transitions > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(l.transitions), true
 }
 
 func (l *spyLock) releasedAt() time.Time {
