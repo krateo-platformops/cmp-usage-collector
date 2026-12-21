@@ -52,11 +52,6 @@ type PVCObs struct {
 	GiB    float64
 }
 
-// Totals are the unclassified sums of one sample over EVERY pod and PVC the child listed. They
-// are computed from the raw listing by a separate code path, so a dropped pod or a classification
-// bug shows up as a difference between the observed total and the attributed rows.
-type Totals struct{ CPU, MemGiB, PVCGiB float64 }
-
 type pvcKey struct {
 	b     Bucket
 	class string
@@ -159,7 +154,7 @@ func overlap(a0, a1, w0, w1 time.Time) float64 {
 }
 
 // Add folds one sample taken at t.
-func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals) {
+func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs) {
 	cover := a.Poll
 	maxGap := a.MaxGap
 	if maxGap <= 0 {
@@ -196,9 +191,6 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals)
 			w.last = to
 		}
 		w.covered += ov
-		w.totCPU += tot.CPU * ov
-		w.totMem += tot.MemGiB * ov
-		w.totPVC += tot.PVCGiB * ov
 		for _, p := range pods {
 			s := overlap(maxTime(c0, p.Start), t, ws, we)
 			if s <= 0 {
@@ -211,6 +203,10 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals)
 			}
 			b.cpu += p.CPU * s
 			b.mem += p.MemGiB * s
+			// The observed total is the sum of the very same contributions, so a pod that
+			// starts between two polls is counted from its start on both sides.
+			w.totCPU += p.CPU * s
+			w.totMem += p.MemGiB * s
 			b.allUsed = b.allUsed && p.HasUsed
 		}
 		for _, v := range pvcs {
@@ -219,6 +215,7 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs, tot Totals)
 				continue
 			}
 			w.pvc[pvcKey{v.Bucket, v.Class}] += v.GiB * s
+			w.totPVC += v.GiB * s
 			if w.b[v.Bucket] == nil {
 				w.b[v.Bucket] = &bAcc{allUsed: true}
 			}

@@ -24,7 +24,7 @@ func TestAccumulatorTimeWeightsAFullWindow(t *testing.T) {
 	b := Bucket{CompositionID: "c1", Blueprint: "bp"}
 	pod := PodObs{Bucket: b, Start: t0.Add(-time.Hour), CPU: 0.5, MemGiB: 2, HasUsed: true}
 	for i := 1; i <= 6; i++ {
-		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{pod}, nil, Totals{CPU: 0.5, MemGiB: 2})
+		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{pod}, nil)
 	}
 	got, gaps := a.Take(t0.Add(6*time.Minute+40*time.Second), 30*time.Second, 10*time.Minute)
 	if gaps != 0 || len(got) != 1 {
@@ -51,7 +51,7 @@ func TestAccumulatorPodSeenForPartOfTheWindowContributesThatPart(t *testing.T) {
 	// The pod starts at 10:02: it is billed 3 of the 5 minutes, at its level.
 	pod := PodObs{Bucket: b, Start: t0.Add(2 * time.Minute), CPU: 1, MemGiB: 1}
 	for i := 1; i <= 6; i++ {
-		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{pod}, nil, Totals{CPU: 1, MemGiB: 1})
+		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{pod}, nil)
 	}
 	got, _ := a.Take(t0.Add(7*time.Minute), 30*time.Second, 10*time.Minute)
 	if len(got) != 1 {
@@ -66,11 +66,11 @@ func TestAccumulatorNeverInventsAGap(t *testing.T) {
 	a := NewAccumulator(5*time.Minute, time.Minute)
 	b := Bucket{CompositionID: "c1", Blueprint: "bp"}
 	pod := PodObs{Bucket: b, Start: t0.Add(-time.Hour), CPU: 1, MemGiB: 1}
-	a.Add(t0.Add(1*time.Minute), []PodObs{pod}, nil, Totals{CPU: 1})
+	a.Add(t0.Add(1*time.Minute), []PodObs{pod}, nil)
 	// Nobody sampled 10:01 - 10:11: the next sample is far beyond twice the poll, so it covers
 	// one poll only and the span in between stays empty.
-	a.Add(t0.Add(11*time.Minute), []PodObs{pod}, nil, Totals{CPU: 1})
-	a.Add(t0.Add(16*time.Minute), nil, nil, Totals{})
+	a.Add(t0.Add(11*time.Minute), []PodObs{pod}, nil)
+	a.Add(t0.Add(16*time.Minute), nil, nil)
 	got, gaps := a.Take(t0.Add(16*time.Minute+time.Second), 30*time.Second, 10*time.Minute)
 	if gaps != 0 || len(got) != 2 {
 		t.Fatalf("closed=%d gaps=%d", len(got), gaps)
@@ -89,7 +89,7 @@ func TestAccumulatorWindowWithoutASampleAfterItsEndWaitsThenIsAGap(t *testing.T)
 	a := NewAccumulator(5*time.Minute, time.Minute)
 	pod := PodObs{Bucket: Bucket{CompositionID: "c1", Blueprint: "bp"}, CPU: 1, MemGiB: 1}
 	for i := 1; i <= 4; i++ {
-		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{pod}, nil, Totals{})
+		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{pod}, nil)
 	}
 	// The child went dark after 10:04.
 	if got, gaps := a.Take(t0.Add(8*time.Minute), 30*time.Second, 10*time.Minute); len(got) != 0 || gaps != 0 {
@@ -107,7 +107,7 @@ func TestAccumulatorBasisIsRequestsWhenAnyPodLacksMetrics(t *testing.T) {
 		a.Add(t0.Add(time.Duration(i)*time.Minute), []PodObs{
 			{Bucket: b, CPU: 1, MemGiB: 1, HasUsed: true},
 			{Bucket: b, CPU: 1, MemGiB: 1, HasUsed: false},
-		}, nil, Totals{})
+		}, nil)
 	}
 	got, _ := a.Take(t0.Add(7*time.Minute), 30*time.Second, 10*time.Minute)
 	if r, _ := rowOf(got[0], "c1", MetricCPU); r.Basis != BasisRequests || !near(r.Quantity, 2) {
@@ -119,7 +119,7 @@ func TestAccumulatorPVCRowCarriesItsClass(t *testing.T) {
 	a := NewAccumulator(5*time.Minute, time.Minute)
 	b := Bucket{CompositionID: "c1", Blueprint: "bp"}
 	for i := 1; i <= 6; i++ {
-		a.Add(t0.Add(time.Duration(i)*time.Minute), nil, []PVCObs{{Bucket: b, Class: "fast", GiB: 10, Start: t0.Add(-time.Hour)}}, Totals{PVCGiB: 10})
+		a.Add(t0.Add(time.Duration(i)*time.Minute), nil, []PVCObs{{Bucket: b, Class: "fast", GiB: 10, Start: t0.Add(-time.Hour)}})
 	}
 	got, _ := a.Take(t0.Add(7*time.Minute), 30*time.Second, 10*time.Minute)
 	var found bool
@@ -141,7 +141,7 @@ func TestAccumulatorMaxGapKeepsAJitteredScheduleContinuous(t *testing.T) {
 		a := NewAccumulator(time.Minute, 5*time.Second)
 		a.MaxGap = maxGap
 		for at := t0.Add(time.Second); at.Before(t0.Add(100 * time.Second)); at = at.Add(10400 * time.Millisecond) {
-			a.Add(at, []PodObs{pod}, nil, Totals{})
+			a.Add(at, []PodObs{pod}, nil)
 		}
 		got, _ := a.Take(t0.Add(100*time.Second), 20*time.Second, 10*time.Minute)
 		for _, c := range got {
@@ -165,7 +165,7 @@ func TestDrainReturnsTheOpenWindowOnce(t *testing.T) {
 	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	b := Bucket{Blueprint: "bp", Scope: "s"}
 	for ts := t0.Add(30 * time.Second); !ts.After(t0.Add(3 * time.Minute)); ts = ts.Add(30 * time.Second) {
-		a.Add(ts, []PodObs{{Bucket: b, CPU: 1, MemGiB: 2}}, nil, Totals{})
+		a.Add(ts, []PodObs{{Bucket: b, CPU: 1, MemGiB: 2}}, nil)
 	}
 	if got, _ := a.Take(t0.Add(3*time.Minute), 30*time.Second, 10*time.Minute); len(got) != 0 {
 		t.Fatalf("Take closed an open window: %d", len(got))

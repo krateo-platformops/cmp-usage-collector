@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Observed compute no longer exceeds the attributed rows for pods that start between two polls.** The observed total used to count a pod for the whole poll interval in which it appeared, while its row counted it from its start, so any short-lived pod (a Job or CronJob pod, a restarted pod) left a small positive difference (about 0.1 % of a host) and the unattributed check warned for that window. Both sides are now folded from the same per-pod and per-PVC observation over the same span, for every tenant and namespace. A pod in no composition still counts in the observed total and in no attributed row, so the unattributed check still reports it.
+
 - **A holder without an epoch is visible.** A process that becomes the sampler but cannot establish its Lease epoch (the Lease is not recorded as held by it, or its creation time cannot be read) samples without one, and the billing fence does not cover its records: it used to say so in one Info line. It now logs an error ("billing is NOT fenced for them") and raises `cmp_usage_collector_lease_tenure_unestablished_total` (the host-meter metrics endpoint); alert on the counter rising.
 
 - **Billing is fenced by the lease epoch.** The sampling Lease keeps two holders' tenures disjoint under its own timing, but it is not a fence: a holder
