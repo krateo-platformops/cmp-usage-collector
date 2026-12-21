@@ -102,6 +102,7 @@ jobs:
           # Kyverno 1.20 stops enforcing legacy kyverno.io policies: the chart renders none, in any mode.
           absent "$out" 'apiVersion: kyverno.io/'
           absent "$(helm template t $c --set showback.url=http://x $H --set childReader.enabled=true --set hostMeter.enabled=true)" 'apiVersion: kyverno.io/'
+          refuse $H   # no showback.url: required, no default
           refuse --set showback.url=http://x $H --set rbac.secretAccess=cluster      # no cluster-wide Secret access
           # helm's reserved `global`, injected at install time (the installer's chart-inspector does):
           # the closed schema must accept it, while still refusing any other unknown top-level key.

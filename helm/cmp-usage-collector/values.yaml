@@ -37,7 +37,7 @@ serviceAccount:
 # (the release that serves usagePieces, krateo-platformops/showback#46) BEFORE this chart; pin them in that order.
 # Floor: showback >= 0.13.0 (cmp-usage-collector >= 0.10.0 needs it); >= 0.13.3 with the Lease on (usagePieceEpoch; 0.13.2 added usageSamples).
 showback:
-  url: ""
+  # url has no default: it is required, and an unset one is refused by the schema (an empty string would pass it).
   # Audience of the projected token; must equal showback's auth.audience.
   tokenAudience: showback
 

@@ -1,0 +1,27 @@
+suite: showback url is required
+templates:
+  - templates/deployment.yaml
+release:
+  name: t
+  namespace: ns-release
+tests:
+  - it: refuses an unset showback.url, naming the key (the schema's required, not an empty default)
+    set:
+      health.clickhouse.existingSecret: x
+    asserts:
+      - failedTemplate:
+          errorPattern: "/showback.*missing property 'url'"
+  - it: still refuses an explicitly empty showback.url
+    set:
+      health.clickhouse.existingSecret: x
+      showback.url: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "showback.url is required"
+  - it: renders with a url
+    set:
+      health.clickhouse.existingSecret: x
+      showback.url: http://showback.krateo-system.svc:8080
+    asserts:
+      - isKind:
+          of: Deployment
