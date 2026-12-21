@@ -3,11 +3,15 @@ package collector
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/capwait"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/openstack"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
@@ -34,15 +38,73 @@ type SamplesConfig struct {
 }
 
 // SamplesLoop runs SamplesTick once a minute until the context ends.
-type SamplesLoop struct{ c *Collector }
+type SamplesLoop struct {
+	c *Collector
+	// Gate, when set, holds the loop until showback announces usageSamples. Only this feature waits: the billing window is unaffected.
+	Gate *SamplesGate
+}
 
 // SamplesRunnable is the sample loop as a controller-runtime Runnable (leader-elected, like the usage loop).
 func (c *Collector) SamplesRunnable() *SamplesLoop { return &SamplesLoop{c: c} }
+
+// SamplesGate holds back the sample loop, and the pod's readiness, until showback announces usageSamples. A showback that does not (yet)
+// announce it is a rollout in progress or samples not yet switched on there: the process stays up, not ready and posting no sample, and
+// the loop starts once it does. It is a Runnable that needs no leader election, so every replica is held, not only the leader, and
+// it holds no Lease: the usage loop is never blocked by it.
+type SamplesGate struct {
+	// Waiter carries the question (Check, Definite) and the log; Start fills the rest.
+	Waiter capwait.Waiter
+	// Gauge is 1 while waiting (optional).
+	Gauge prometheus.Gauge
+
+	once sync.Once
+	done chan struct{}
+}
+
+func (g *SamplesGate) init() { g.once.Do(func() { g.done = make(chan struct{}) }) }
+
+// NeedLeaderElection implements manager.LeaderElectionRunnable.
+func (g *SamplesGate) NeedLeaderElection() bool { return false }
+
+// Start implements manager.Runnable: it returns once the capability is announced (or a stop), the loop being released by it.
+func (g *SamplesGate) Start(ctx context.Context) error {
+	g.init()
+	w := g.Waiter
+	w.State = func(waiting bool) {
+		if g.Gauge != nil {
+			g.Gauge.Set(map[bool]float64{true: 1, false: 0}[waiting])
+		}
+	}
+	if err := w.Wait(ctx); err != nil {
+		return nil // stopped while waiting
+	}
+	close(g.done)
+	return nil
+}
+
+// Ready is the readiness check: an error until the capability is announced.
+func (g *SamplesGate) Ready(*http.Request) error {
+	g.init()
+	select {
+	case <-g.done:
+		return nil
+	default:
+		return errors.New("waiting for showback to announce usageSamples")
+	}
+}
 
 // Start implements manager.Runnable.
 func (l *SamplesLoop) Start(ctx context.Context) error {
 	c := l.c
 	cfg := c.Cfg.Samples
+	if g := l.Gate; g != nil {
+		g.init()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-g.done:
+		}
+	}
 	c.Log.Info("sample emission started", "interval", cfg.Interval.String(), "concurrency", cfg.Concurrency)
 	var last time.Time
 	t := time.NewTicker(time.Second)

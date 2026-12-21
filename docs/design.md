@@ -345,8 +345,10 @@ what the old pod holds. The sandbox meter and the child reader do both of these:
    the pieces of a window wherever it reads one (usage rows are distinct rows; the observed
    denominator has a `piece_start` of its own, showback migration 019).
 4. **Showback floor.** Pieces need a showback that takes the piece fields. At start the sampler asks `GET /v1/capabilities`
-   (`usagePieces`; showback 0.13.0 or later) and exits on a definite no (404), so the pod never becomes Ready and the rollout keeps the old pods; showback is
-   rolled first. A showback that cannot be asked does not stop the start.
+   (`usagePieces`; showback 0.13.0 or later) and, on a definite no (404 or not announced), waits: the pod stays up, never becomes Ready (`/readyz` 503, `/healthz` still 200) and the rollout keeps the old pods,
+   posting nothing and asking again with a bounded, jittered backoff until showback announces it (the same wait covers `usagePieceEpoch` with a Lease and
+   `usageSamples` with samples on). The wait runs before the sampling Lease is asked for, so a waiting pod holds no Lease and never blocks the working holder.
+   A showback that cannot be asked (down, a refusal, an unreadable token file) is retried for 30s, logged as an error and not waited for.
 5. **Gaps stay explicit.** The seconds between the previous holder's last sample and the new holder's
    acquisition are unsampled and counted for nothing: never zero-filled, never extrapolated. The
    new holder logs `lease acquired` with the handover span (from the release to the acquisition),

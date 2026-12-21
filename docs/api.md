@@ -81,6 +81,7 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 | `cmp_usage_collector_health_last_write_timestamp_seconds` | – |
 | `cmp_usage_collector_health_window_gaps_total` | – (windows that ended without a successful write) |
 | `cmp_usage_collector_health_status` | tenant, component, status: 1 for each component's status in the last written window |
+| `cmp_usage_collector_waiting_for_showback_capability` | capability (`usagePieces`, `usagePieceEpoch`, `usageSamples`): 1 while the process is up but not ready, waiting for showback to announce it (nothing is posted meanwhile); exported as 0 from the first scrape. Alert: staying 1 |
 | `cmp_usage_collector_lease_tenure_unestablished_total` | – (host-meter only: sandbox and child reader modes. **Once per lease acquisition** by this process that has no epoch to stamp on its usage records, not per post. Those records are rated unfenced; exported as 0 from the first scrape. Alert: `increase(cmp_usage_collector_lease_tenure_unestablished_total[15m]) > 0`) |
 | `cmp_usage_collector_health_catalog_unavailable_total` | tenant, namespace, vcluster, reason (`kubeconfig_missing`, `child_unreachable`, `credential_missing`, `openstack_auth`, `openstack_unreachable`) |
 
