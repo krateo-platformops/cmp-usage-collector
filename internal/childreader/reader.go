@@ -555,13 +555,13 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	rs, cinfo, comps := r.resolve(child, snap, kinds)
 
 	// Compute.
-	obs, pvcs, tot := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
+	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
 	st.mu.Lock()
-	st.acc.Add(now, obs, pvcs, tot)
+	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
 	st.pending = append(st.pending, closed...)
 	if st.sacc != nil {
-		st.sacc.Add(now, obs, pvcs, tot)
+		st.sacc.Add(now, obs, pvcs)
 		sclosed, _ := st.sacc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
 		st.spending = append(st.spending, sclosed...)
 	}

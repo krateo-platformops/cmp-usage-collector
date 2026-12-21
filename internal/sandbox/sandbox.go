@@ -267,7 +267,7 @@ func (r *Runner) sample(ctx context.Context, now time.Time) error {
 			a.NotBefore = r.Cfg.Since
 			r.accs[tenant] = a
 		}
-		a.Add(now, s.pods, s.pvcs, childreader.Totals{})
+		a.Add(now, s.pods, s.pvcs)
 	}
 	return nil
 }

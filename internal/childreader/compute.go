@@ -110,20 +110,7 @@ func podStart(p *corev1.Pod) time.Time {
 // classifySample turns one snapshot into the accumulator's inputs. The totals are computed over
 // the raw listing, independently of the classification below (adapter-metered workloads are left
 // out of both: their adapter is their bill).
-func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVolumeClaim, usage map[string]PodUsage, haveMetrics bool) ([]PodObs, []PVCObs, Totals) {
-	var tot Totals
-	for i := range pods {
-		p := &pods[i]
-		if !running(p) {
-			continue
-		}
-		if _, skip := rs.bucket(p.Namespace, p.Labels); skip {
-			continue
-		}
-		c, m, _ := podLevel(p, usage, haveMetrics)
-		tot.CPU += c
-		tot.MemGiB += m
-	}
+func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVolumeClaim, usage map[string]PodUsage, haveMetrics bool) ([]PodObs, []PVCObs) {
 	var obs []PodObs
 	mounts := map[string][]Bucket{} // ns/claim -> buckets of the pods that mount it
 	skipMount := map[string]bool{}
@@ -172,14 +159,13 @@ func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVol
 		} else {
 			b = Bucket{Blueprint: BlueprintUnattributed}
 		}
-		tot.PVCGiB += gib
 		class := "default"
 		if c.Spec.StorageClassName != nil && *c.Spec.StorageClassName != "" {
 			class = *c.Spec.StorageClassName
 		}
 		po = append(po, PVCObs{Bucket: b, Class: class, Start: c.CreationTimestamp.UTC(), GiB: gib})
 	}
-	return obs, po, tot
+	return obs, po
 }
 
 // pickBucket is the deterministic bucket of a PVC mounted by pods of several buckets: the

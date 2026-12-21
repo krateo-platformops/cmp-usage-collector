@@ -70,9 +70,12 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    missed it with `ended_estimated: true`. A listed object that already carries a deletionTimestamp never
    opens a row. The compositions themselves are rows of type `composition` (the child's, and the parent
    composition that stands for the child).
-4. **Observed totals** (`POST /v1/observed`): compute = the totals over **every** pod and PVC the child
-   listed, computed from the raw listing before any classification (so a dropped pod or a classification
-   bug is a difference, not silence); external = the count of **all** objects of each kind a MeterDefinition
+4. **Observed totals** (`POST /v1/observed`): compute = the totals over **every** Running pod and every
+   bound PVC the child listed, adapter-metered workloads left out, folded from the same per-pod and per-PVC
+   observation, over the same span, as the rows: a pod that starts between two polls counts from its start
+   on both sides, a pod in no composition is in the total and in no attributed row (so the unattributed
+   check keeps reporting it), and a pod that is not Running is in neither. A Job pod of any namespace is
+   treated like every other pod. External = the count of **all** objects of each kind a MeterDefinition
    names, before its `where` and blueprint filters, per metric, per window.
 5. **Heartbeats** (`POST /v1/heartbeat`, feeds `compute` and `external`): `ok` only after a complete
    snapshot (and, for `external`, after the ledger diff and the observed counts were posted). Otherwise the
@@ -141,7 +144,7 @@ through `~/krateo/heavy.sh`).
 
 Everything read from a child is a claim of the tenant who administers it: a forged composition id only
 moves cost between that tenant's compositions, and nothing a child says changes a tenant. The observed
-totals catch dropped pods, label loss and classification bugs, not a child that hides pods from the reader.
+totals catch label loss and pods that fall in no composition (the unattributed check), not a child that hides pods from the reader.
 The same pod-level `max(requested, used)` of 60 s samples misses sub-minute bursts the kubelet counter used
 to cover (accepted loss). The served version of a composition kind in the child decides `blueprint_version`
 when several are served (the first the server lists): unverified against core-provider's version policy.
