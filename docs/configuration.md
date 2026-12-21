@@ -177,8 +177,13 @@ must still equal the price list's window.
   that failed for any project writes nothing (`partial`). Capacity is not sampled.
 - Metrics: `child_reader_samples_posted_total`, `child_reader_samples_skipped_total{reason}`, `cmp_usage_collector_samples_posted_total`,
   `cmp_usage_collector_samples_skipped_total{reason}`.
-- The process refuses to start against a showback that does not announce `usageSamples` in `GET /v1/capabilities`; showback must also
-  have `SAMPLES_RETENTION_DAYS` set (it answers 503 otherwise).
+- Start-up: a showback that does not (yet) announce `usageSamples` in `GET /v1/capabilities` (older, samples off there, or rolled at the
+  same time) does not stop the process. The child reader stays up, not ready (`/readyz` answers 503, `/healthz` keeps answering) and posts
+  nothing; the OpenStack collector keeps writing its billing window and only its sample loop and its readiness wait. Both ask again with a
+  jittered backoff (2s growing to 30s), log one line when they start waiting and one when they go on, and set
+  `cmp_usage_collector_waiting_for_showback_capability{capability="usageSamples"}` to 1 meanwhile (alert on it staying 1). A showback
+  that cannot be asked at all (down, a refusal, an unreadable token file) is retried for 30s and then logged as an error, as before; it is
+  never waited for. Showback must also have `SAMPLES_RETENTION_DAYS` set (it answers 503 otherwise).
 
 ## Lease epoch
 
@@ -186,5 +191,5 @@ With `lease.enabled` (the default), the child reader and the sandbox meter send 
 `piece_lease`: `<namespace>/<name>`, and `piece_lease_at`: the Lease's creation time), so showback can fence billing: where two pieces of one series and window overlap (a holder
 frozen past `lease.duration` finishing a poll after its successor took over), the older tenure is rated only for what the newer one does not cover. Tenures are ordered by (creation,
 epoch), so a Lease deleted and recreated stays ahead of a holder from before it, and are compared only within one Lease. If the Lease's creation time cannot be read, or it is not
-recorded as held by this process, no tenure is sent (the records are rated unfenced) and the `lease acquired` log line says so. The process checks `GET /v1/capabilities` for `usagePieceEpoch` at start and exits on a definite no (showback
-older than 0.13.3), so the rollout keeps the old pods. The epoch is in the `lease acquired` log line. Without a Lease nothing is sent.
+recorded as held by this process, no tenure is sent (the records are rated unfenced) and the `lease acquired` log line says so. The process checks `GET /v1/capabilities` for `usagePieceEpoch` at start and, on a definite no (showback
+older than 0.13.3), stays up and not ready until showback announces it (see [One-minute samples](#one-minute-samples) for the wait), so the rollout keeps the old pods. The epoch is in the `lease acquired` log line. Without a Lease nothing is sent.

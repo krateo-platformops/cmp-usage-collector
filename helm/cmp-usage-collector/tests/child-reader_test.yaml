@@ -228,3 +228,17 @@ tests:
             app.kubernetes.io/name: cmp-usage-collector
             app.kubernetes.io/instance: t
             app.kubernetes.io/component: child-reader
+  - it: is live while it waits for showback and ready only once showback announced what it needs
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /healthz
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz

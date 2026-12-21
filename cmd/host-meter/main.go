@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/blueprintindex"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/capwait"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/childreader"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/lease"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/sandbox"
@@ -117,33 +119,28 @@ func main() {
 		fail(err, "cannot get API server config")
 	}
 	reg, noTenure := newRegistry()
-	go serve(*metricsAddr, reg, log)
+	var ready atomic.Bool
+	waitGauge := capwait.NewGauge(reg, "usagePieces", "usagePieceEpoch", "usageSamples")
+	go serve(*metricsAddr, reg, &ready, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	sink := &showback.Client{BaseURL: *showbackURL, TokenFile: *tokenFile, HTTP: &http.Client{Timeout: *httpTimeout}}
 
-	// A rollout makes the sampler send pieces of a window, which a showback that predates them refuses (400) and the sender would
-	// drop: refuse to run against one, so the pod never becomes Ready and the rollout keeps the old pods. A showback that cannot be
-	// asked (down, migrating) proves nothing and does not stop the start.
-	if !*dryRun {
-		checkShowback(ctx, sink, log, 30*time.Second)
-		// With a Lease every record carries the epoch of the tenure (billing is fenced by it): a showback that does not take the field
-		// would refuse every batch.
-		if *leaseName != "" {
-			checkPieceEpoch(ctx, sink, log, 30*time.Second)
-		}
+	// Showback may be rolled at the same time as this process: wait, not ready and posting nothing, for what it must announce rather
+	// than exit (a crash loop). Before the Lease below, so a waiting process holds nothing a working holder needs.
+	if *samples && mode != "child-reader" {
+		fail(errors.New("--samples applies to child-reader only"), "invalid configuration")
 	}
-
 	var sampleWindow time.Duration
 	if *samples {
-		if mode != "child-reader" {
-			fail(errors.New("--samples applies to child-reader only"), "invalid configuration")
-		}
 		sampleWindow = time.Minute
-		if !*dryRun {
-			checkSamples(ctx, sink, log, 30*time.Second)
-		}
+	}
+	if *dryRun {
+		ready.Store(true)
+	} else if err := awaitShowback(ctx, requiredCapabilities(sink, *leaseName != "", *samples), log, &ready, waitGauge, 30*time.Second, capwait.Waiter{}); err != nil {
+		log.Info("stopped while waiting for showback", "reason", err.Error())
+		return
 	}
 
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
@@ -212,66 +209,52 @@ func main() {
 	}
 }
 
-// checkShowback exits when showback is definitely below the floor; an answer that is not definite is retried for up to wait, then
-// logged and ignored.
-func checkShowback(ctx context.Context, c *showback.Client, log logr.Logger, wait time.Duration) {
-	end := time.Now().Add(wait)
-	for {
-		err := c.CheckUsagePieces(ctx)
-		var below *showback.BelowFloorError
-		switch {
-		case err == nil:
-			return
-		case errors.As(err, &below):
-			log.Error(err, "refusing to start")
-			os.Exit(1)
-		case ctx.Err() != nil || time.Now().After(end):
-			log.Error(err, "cannot verify the showback version; starting anyway (a showback that predates usage pieces would refuse the pieces of a rollout)")
-			return
-		}
-		time.Sleep(3 * time.Second)
-	}
+// capability is one thing showback must announce (GET /v1/capabilities) before this process may start work.
+type capability struct {
+	name     string
+	check    func(context.Context) error
+	definite func(error) bool
 }
 
-// checkPieceEpoch exits when showback definitely does not take the lease epoch of a piece (see checkShowback for the rest).
-func checkPieceEpoch(ctx context.Context, c *showback.Client, log logr.Logger, wait time.Duration) {
-	end := time.Now().Add(wait)
-	for {
-		err := c.CheckUsagePieceEpoch(ctx)
-		var below *showback.PieceEpochBelowFloorError
-		switch {
-		case err == nil:
-			return
-		case errors.As(err, &below):
-			log.Error(err, "refusing to start")
-			os.Exit(1)
-		case ctx.Err() != nil || time.Now().After(end):
-			log.Error(err, "cannot verify that showback takes the lease epoch; starting anyway")
-			return
-		}
-		time.Sleep(3 * time.Second)
+func isA[T error](err error) bool { var t T; return errors.As(err, &t) }
+
+// requiredCapabilities are the capabilities the configuration needs, in the order they are asked. A rollout makes the sampler send pieces
+// of a window, which a showback that predates them refuses (400) and the sender would drop; with a Lease every record carries the epoch
+// of the tenure (billing is fenced by it) and a showback that does not take the field would refuse every batch; samples need usageSamples.
+func requiredCapabilities(c *showback.Client, withLease, withSamples bool) []capability {
+	caps := []capability{{"usagePieces", c.CheckUsagePieces, isA[*showback.BelowFloorError]}}
+	if withLease {
+		caps = append(caps, capability{"usagePieceEpoch", c.CheckUsagePieceEpoch, isA[*showback.PieceEpochBelowFloorError]})
 	}
+	if withSamples {
+		caps = append(caps, capability{"usageSamples", c.CheckUsageSamples, isA[*showback.SamplesBelowFloorError]})
+	}
+	return caps
 }
 
-// checkSamples exits when showback definitely does not take one-minute samples; an answer that is not definite is retried for up to
-// wait, then logged and ignored (the first post would be refused and counted, never lost silently).
-func checkSamples(ctx context.Context, c *showback.Client, log logr.Logger, wait time.Duration) {
-	end := time.Now().Add(wait)
-	for {
-		err := c.CheckUsageSamples(ctx)
-		var below *showback.SamplesBelowFloorError
-		switch {
-		case err == nil:
-			return
-		case errors.As(err, &below):
-			log.Error(err, "refusing to start")
-			os.Exit(1)
-		case ctx.Err() != nil || time.Now().After(end):
-			log.Error(err, "cannot verify that showback takes samples; starting anyway")
-			return
+// awaitShowback holds the process, up but not ready, until showback announces every capability. It runs BEFORE the sampling Lease is
+// asked for, so a process that waits holds nothing and never blocks a working holder, and before anything is read or posted. It exits
+// the process only when asked to stop (a context error is returned); a showback that cannot be asked (down, a refusal, an unreadable
+// token file, a malformed URL) is retried for unknown, logged as an error and not waited for: that is a configuration or an availability
+// problem, never a rollout.
+func awaitShowback(ctx context.Context, caps []capability, log logr.Logger, ready *atomic.Bool, gauge *prometheus.GaugeVec, unknown time.Duration, w capwait.Waiter) error {
+	ready.Store(false)
+	for _, c := range caps {
+		w := w
+		w.Name, w.Check, w.Definite, w.UnknownFor, w.Log = c.name, c.check, c.definite, unknown, log
+		w.State = func(waiting bool) {
+			if waiting {
+				gauge.WithLabelValues(c.name).Set(1)
+			} else {
+				gauge.WithLabelValues(c.name).Set(0)
+			}
 		}
-		time.Sleep(3 * time.Second)
+		if err := w.Wait(ctx); err != nil {
+			return err
+		}
 	}
+	ready.Store(true)
+	return nil
 }
 
 // validate checks the configuration before anything touches a cluster.
@@ -322,15 +305,23 @@ func newRegistry() (*prometheus.Registry, prometheus.Counter) {
 	return reg, noTenure
 }
 
-func metricsMux(reg *prometheus.Registry) *http.ServeMux {
+func metricsMux(reg *prometheus.Registry, ready *atomic.Bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	// Liveness is the process answering; readiness is that showback announced what this process needs (see awaitShowback).
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			http.Error(w, "waiting for showback to announce a capability this process needs", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
 	return mux
 }
 
-func serve(addr string, reg *prometheus.Registry, log logr.Logger) {
-	mux := metricsMux(reg)
+func serve(addr string, reg *prometheus.Registry, ready *atomic.Bool, log logr.Logger) {
+	mux := metricsMux(reg, ready)
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error(err, "metrics server stopped")

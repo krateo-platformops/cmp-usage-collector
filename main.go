@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +25,7 @@ import (
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/krateo-platformops/cmp-usage-collector/internal/capwait"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/child"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/collector"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/discovery"
@@ -202,22 +202,8 @@ func main() {
 			fail(fmt.Errorf("samples-concurrency %d", *samplesConc), "samples-concurrency must be at least 1")
 		}
 		col.Cfg.Samples = &collector.SamplesConfig{Interval: time.Minute, Concurrency: *samplesConc}
-		// A showback that does not take samples would refuse every post: refuse to start against one (a showback that cannot be asked, down or
-		// migrating, proves nothing and does not stop the start).
-		var below *showback.SamplesBelowFloorError
-		for end := time.Now().Add(30 * time.Second); ; time.Sleep(3 * time.Second) {
-			err := col.Sink.CheckUsageSamples(context.Background())
-			if err == nil {
-				break
-			}
-			if errors.As(err, &below) {
-				fail(err, "refusing to start")
-			}
-			if time.Now().After(end) {
-				log.Error(err, "cannot verify that showback takes samples; starting anyway")
-				break
-			}
-		}
+		// A showback that does not (yet) take samples would refuse every post. The sample loop and the pod's readiness wait for it (see
+		// SamplesGate, added to the manager below) instead of the process exiting; the billing window never waits.
 	}
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -257,8 +243,21 @@ func main() {
 	if err := mgr.Add(col); err != nil {
 		fail(err, "cannot add collector")
 	}
+	var samplesGate *collector.SamplesGate
 	if col.Cfg.Samples != nil {
-		if err := mgr.Add(col.SamplesRunnable()); err != nil {
+		sink := col.Sink
+		samplesGate = &collector.SamplesGate{
+			Waiter: capwait.Waiter{Name: "usageSamples", Check: sink.CheckUsageSamples,
+				Definite:   func(err error) bool { var b *showback.SamplesBelowFloorError; return errors.As(err, &b) },
+				UnknownFor: 30 * time.Second, Log: log.WithName("samples")},
+			Gauge: capwait.NewGauge(crmetrics.Registry, "usageSamples").WithLabelValues("usageSamples"),
+		}
+		loop := col.SamplesRunnable()
+		loop.Gate = samplesGate
+		if err := mgr.Add(samplesGate); err != nil {
+			fail(err, "cannot add the samples gate")
+		}
+		if err := mgr.Add(loop); err != nil {
 			fail(err, "cannot add sample loop")
 		}
 	}
@@ -271,7 +270,11 @@ func main() {
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		fail(err, "healthz")
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	readyz := healthz.Checker(healthz.Ping)
+	if samplesGate != nil {
+		readyz = samplesGate.Ready
+	}
+	if err := mgr.AddReadyzCheck("readyz", readyz); err != nil {
 		fail(err, "readyz")
 	}
 	log.Info("starting", "version", build, "showback", *showbackURL, "org", *org, "blueprint", *blueprint, "interval", interval.String(), "capacity", *capacity,

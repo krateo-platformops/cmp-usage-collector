@@ -172,7 +172,7 @@ spec:
               port: metrics
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: metrics
           volumeMounts:
             - name: showback-token
