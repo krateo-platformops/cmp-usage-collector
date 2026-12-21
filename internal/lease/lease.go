@@ -9,6 +9,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,8 @@ type Elector struct {
 	Log      logr.Logger
 	// LeaseDuration, RenewDeadline and RetryPeriod default to the Default* values.
 	LeaseDuration, RenewDeadline, RetryPeriod time.Duration
+	// NoTenure is called each time this process becomes the holder without an epoch it can stamp (its records are then rated unfenced). Optional: a counter.
+	NoTenure func()
 	// Now is the clock (tests).
 	Now func() time.Time
 }
@@ -54,6 +57,8 @@ type Elector struct {
 // established (the holder recorded on the Lease is not this process, or the Lease cannot be read): the records then carry no epoch and are
 // rated as they always were, never with an epoch that could rank them below another.
 type Hold func(ctx context.Context, since time.Time, handover time.Duration, tenure *showback.Tenure)
+
+var errNoTenure = errors.New("no lease tenure")
 
 // tenure reads the Lease's creation time and takes the epoch from the record this process wrote: nil unless both are known and the Lease is
 // held by this process.
@@ -122,7 +127,11 @@ func (e *Elector) Run(ctx context.Context, hold Hold) error {
 					if tenure != nil {
 						e.Log.Info("lease acquired: this process samples", "lease", e.Name, "identity", e.Identity, "since", since, "handover", handover.String(), "epoch", tenure.Epoch, "leaseCreated", tenure.LeaseAt)
 					} else {
-						e.Log.Info("lease acquired: this process samples (its epoch could not be established; its records carry none)", "lease", e.Name, "identity", e.Identity, "since", since, "handover", handover.String())
+						// Not an Info line: a holder in this state is the one way the fence is silently lost (a frozen one is not fenced).
+						e.Log.Error(errNoTenure, "lease acquired but the epoch could not be established: this process samples and its usage records carry no epoch, so billing is NOT fenced for them", "lease", e.Name, "identity", e.Identity, "since", since, "handover", handover.String())
+						if e.NoTenure != nil {
+							e.NoTenure()
+						}
 					}
 					holdCtx, cancel := context.WithCancel(ctx)
 					defer cancel()

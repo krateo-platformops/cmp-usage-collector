@@ -118,6 +118,11 @@ func main() {
 	}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
+	// A holder that cannot establish its epoch (the Lease is not recorded as held by it, or its creation time cannot be read) samples without one, and the
+	// billing fence does not cover its records: alert on this counter rising.
+	noTenure := prometheus.NewCounter(prometheus.CounterOpts{Name: "cmp_usage_collector_lease_tenure_unestablished_total",
+		Help: "Times this process became the sampler without a Lease epoch to stamp on its usage records (billing is not fenced for them)."})
+	reg.MustRegister(noTenure)
 	go serve(*metricsAddr, reg, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -200,7 +205,7 @@ func main() {
 	// The metrics are registered once per process, so a process is the sampler for one tenure: if it loses the lease while it was
 	// not asked to stop, it exits and the pod restarts as a standby.
 	el := &lease.Elector{Client: cs.CoordinationV1(), Namespace: *leaseNS, Name: *leaseName, Identity: *leaseID, Log: log.WithName("lease"),
-		LeaseDuration: *leaseDur, RenewDeadline: *leaseRenew, RetryPeriod: *leaseRetry}
+		LeaseDuration: *leaseDur, RenewDeadline: *leaseRenew, RetryPeriod: *leaseRetry, NoTenure: noTenure.Inc}
 	log.Info("standing by for the sampling lease", "lease", *leaseName, "namespace", *leaseNS, "identity", *leaseID)
 	if err := el.Run(ctx, func(hctx context.Context, since time.Time, _ time.Duration, tenure *showback.Tenure) {
 		run(hctx, since, tenure)
