@@ -116,13 +116,7 @@ func main() {
 	if err != nil {
 		fail(err, "cannot get API server config")
 	}
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
-	// A holder that cannot establish its epoch (the Lease is not recorded as held by it, or its creation time cannot be read) samples without one, and the
-	// billing fence does not cover its records: alert on this counter rising.
-	noTenure := prometheus.NewCounter(prometheus.CounterOpts{Name: "cmp_usage_collector_lease_tenure_unestablished_total",
-		Help: "Times this process became the sampler without a Lease epoch to stamp on its usage records (billing is not fenced for them)."})
-	reg.MustRegister(noTenure)
+	reg, noTenure := newRegistry()
 	go serve(*metricsAddr, reg, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -314,10 +308,29 @@ func parseMetrics(s string) (map[string]bool, error) {
 	return set, nil
 }
 
-func serve(addr string, reg *prometheus.Registry, log logr.Logger) {
+// newRegistry is the registry the process serves on /metrics: the Go and process collectors and the counter below.
+//
+// The counter is incremented ONCE PER LEASE ACQUISITION whose epoch could not be established (the Lease is not recorded as held by this process, or
+// its creation time cannot be read): the process then samples and its usage records carry no epoch, so billing is not fenced for them. It is not a
+// count of posts. A counter with no labels is exported as 0 from the first scrape, so `increase(...[15m]) > 0` fires on the first increment.
+func newRegistry() (*prometheus.Registry, prometheus.Counter) {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
+	noTenure := prometheus.NewCounter(prometheus.CounterOpts{Name: "cmp_usage_collector_lease_tenure_unestablished_total",
+		Help: "Lease acquisitions by this process without an epoch to stamp on its usage records (billing is not fenced for them); once per acquisition, not per post."})
+	reg.MustRegister(noTenure)
+	return reg, noTenure
+}
+
+func metricsMux(reg *prometheus.Registry) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	return mux
+}
+
+func serve(addr string, reg *prometheus.Registry, log logr.Logger) {
+	mux := metricsMux(reg)
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error(err, "metrics server stopped")
