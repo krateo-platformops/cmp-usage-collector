@@ -23,7 +23,7 @@ on:
 
 jobs:
   release-notes:
-    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@2be040f314ed41a61699a6af4b7cc3d401d8845a # main 2026-11-23
+    uses: krateo-platformops/.github/.github/workflows/release-notes.yaml@334316a50318859713846f018baece8ce7fb1b8e # 3.11.0
     permissions:
       contents: write # the release body and the CHANGELOG commit
       id-token: write # claude-code-action's GitHub App auth; the reusable cannot grant itself this
