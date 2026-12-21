@@ -242,14 +242,15 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 	return out
 }
 
-// StampEpoch sets the lease epoch of the holder on every record (nil: no Lease, records stay as they were).
-func StampEpoch(recs []showback.UsageRecord, epoch *uint32) {
-	if epoch == nil {
+// StampTenure sets the Lease tenure of the holder on every record (nil: no Lease, or its tenure could not be read: records stay as they
+// were and are rated without a fence).
+func StampTenure(recs []showback.UsageRecord, t *showback.Tenure) {
+	if t == nil {
 		return
 	}
 	for i := range recs {
-		e := *epoch
-		recs[i].PieceEpoch = &e
+		e, at := t.Epoch, t.LeaseAt
+		recs[i].PieceEpoch, recs[i].PieceLease, recs[i].PieceLeaseAt = &e, t.Lease, &at
 	}
 }
 

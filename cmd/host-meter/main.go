@@ -148,7 +148,7 @@ func main() {
 	}
 
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
-	run := func(ctx context.Context, since time.Time, epoch *uint32) {
+	run := func(ctx context.Context, since time.Time, tenure *showback.Tenure) {
 		switch mode {
 		case "child-reader":
 			cs, err := kubernetes.NewForConfig(cfg)
@@ -161,7 +161,7 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Epoch: epoch},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
@@ -176,7 +176,7 @@ func main() {
 				fail(err, "cannot create client")
 			}
 			r := &sandbox.Runner{
-				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since, Epoch: epoch},
+				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since, Tenure: tenure},
 				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS},
 				Sink:    sink,
 				Log:     log.WithName("sandbox"),
@@ -202,8 +202,8 @@ func main() {
 	el := &lease.Elector{Client: cs.CoordinationV1(), Namespace: *leaseNS, Name: *leaseName, Identity: *leaseID, Log: log.WithName("lease"),
 		LeaseDuration: *leaseDur, RenewDeadline: *leaseRenew, RetryPeriod: *leaseRetry}
 	log.Info("standing by for the sampling lease", "lease", *leaseName, "namespace", *leaseNS, "identity", *leaseID)
-	if err := el.Run(ctx, func(hctx context.Context, since time.Time, _ time.Duration, epoch uint32) {
-		run(hctx, since, &epoch)
+	if err := el.Run(ctx, func(hctx context.Context, since time.Time, _ time.Duration, tenure *showback.Tenure) {
+		run(hctx, since, tenure)
 		if ctx.Err() == nil {
 			log.Info("sampling lease lost; exiting so the pod restarts as a standby")
 			stop()

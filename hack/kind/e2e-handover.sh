@@ -121,6 +121,10 @@ older=$(printf '%s\n' "$rows" | jq -s 'sort_by(.piece_start // "") | .[0].piece_
 # The other series of the same window carry the epoch of their holder too.
 all=$(jq -c --arg ws "$WS" 'select(.status==202) | .records[] | select(.windowStart==$ws and (has("piece_epoch")|not))' "$LOG" | wc -l | tr -d ' ')
 [ "$all" -eq 0 ] && pass "no record of the window lacks its epoch" || fail "$all records of the window lack piece_epoch"
+# The epoch is only comparable within one Lease, and a recreated Lease restarts it: every piece names its Lease and the Lease's creation time.
+created=$(k get lease -n hv-lease hv -o jsonpath='{.metadata.creationTimestamp}'); created=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$created" +%s 2>/dev/null || date -u -d "$created" +%s)
+named=$(printf '%s\n' "$rows" | jq -s --argjson c "$created" 'all(.[]; .piece_lease == "hv-lease/hv" and .piece_lease_at == $c)')
+[ "$named" = true ] && pass "every piece names its Lease (hv-lease/hv) and its creation ($created)" || fail "a piece does not name its Lease and creation: $(printf '%s\n' "$rows" | jq -c '[.piece_lease, .piece_lease_at]' | tr '\n' ' ')"
 
 step "5. stop b: the lease is released"
 kill -TERM "$B"; for _ in $(seq 1 60); do kill -0 "$B" 2>/dev/null || break; sleep 1; done

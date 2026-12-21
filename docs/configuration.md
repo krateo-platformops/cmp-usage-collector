@@ -182,7 +182,9 @@ must still equal the price list's window.
 
 ## Lease epoch
 
-With `lease.enabled` (the default), the child reader and the sandbox meter send the Lease's `leaseTransitions` at the instant they acquired it as `piece_epoch` on every usage
-record, so showback can fence billing: where two pieces of one window overlap (a holder frozen past `lease.duration` finishing a poll after its successor took over), the
-older epoch is rated only for what the newer epoch does not cover. The process checks `GET /v1/capabilities` for `usagePieceEpoch` at start and exits on a definite no (showback
+With `lease.enabled` (the default), the child reader and the sandbox meter send their tenure of the Lease on every usage record (`piece_epoch`: the Lease's `leaseTransitions` at the instant they acquired it,
+`piece_lease`: `<namespace>/<name>`, and `piece_lease_at`: the Lease's creation time), so showback can fence billing: where two pieces of one series and window overlap (a holder
+frozen past `lease.duration` finishing a poll after its successor took over), the older tenure is rated only for what the newer one does not cover. Tenures are ordered by (creation,
+epoch), so a Lease deleted and recreated stays ahead of a holder from before it, and are compared only within one Lease. If the Lease's creation time cannot be read, or it is not
+recorded as held by this process, no tenure is sent (the records are rated unfenced) and the `lease acquired` log line says so. The process checks `GET /v1/capabilities` for `usagePieceEpoch` at start and exits on a definite no (showback
 older than 0.13.3), so the rollout keeps the old pods. The epoch is in the `lease acquired` log line. Without a Lease nothing is sent.

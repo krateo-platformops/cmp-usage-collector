@@ -54,6 +54,18 @@ type UsageRecord struct {
 	// two pieces of one window overlap (a frozen holder's late piece), showback rates the lower epoch only for what no higher epoch
 	// covers. Omitted when there is no Lease (a record is then byte-identical to what this client always sent). It is not part of the id.
 	PieceEpoch *uint32 `json:"piece_epoch,omitempty"`
+	// PieceLease and PieceLeaseAt name the Lease the epoch belongs to ("<namespace>/<name>") and the Lease's creation time (Unix seconds).
+	// An epoch is comparable only within one Lease (the child reader and the sandbox meter hold different ones), and a Lease deleted and
+	// recreated restarts at 0, so showback orders pieces by (creation, epoch) and only within one Lease. They are sent with the epoch or not at all.
+	PieceLease   string  `json:"piece_lease,omitempty"`
+	PieceLeaseAt *uint32 `json:"piece_lease_at,omitempty"`
+}
+
+// Tenure is one holder's tenure of a Lease, as it is stamped on every usage record the holder posts.
+type Tenure struct {
+	Lease   string // "<namespace>/<name>"
+	LeaseAt uint32 // the Lease's creationTimestamp, Unix seconds
+	Epoch   uint32 // the Lease's leaseTransitions when this holder acquired it
 }
 
 // DefaultSource is the source showback stores a record with when it names none; the id is

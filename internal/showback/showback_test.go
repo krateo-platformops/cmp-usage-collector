@@ -406,9 +406,14 @@ func TestPieceEpochOnTheWire(t *testing.T) {
 	if strings.Contains(string(none), "piece_epoch") {
 		t.Errorf("an absent epoch is sent: %s", none)
 	}
-	zero := uint32(0)
-	b, _ := json.Marshal(UsageRecord{PieceEpoch: &zero})
-	if !strings.Contains(string(b), `"piece_epoch":0`) {
-		t.Errorf("epoch 0 is not sent: %s", b)
+	if strings.Contains(string(none), "piece_lease") {
+		t.Errorf("an absent Lease is sent: %s", none)
+	}
+	zero, at := uint32(0), uint32(1780000000)
+	b, _ := json.Marshal(UsageRecord{PieceEpoch: &zero, PieceLease: "ns/n", PieceLeaseAt: &at})
+	for _, w := range []string{`"piece_epoch":0`, `"piece_lease":"ns/n"`, `"piece_lease_at":1780000000`} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("%s is not sent: %s", w, b)
+		}
 	}
 }
