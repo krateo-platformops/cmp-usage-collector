@@ -3,12 +3,14 @@ package lease
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -305,16 +307,37 @@ func TestNoEpochWhenThisProcessIsNotTheRecordedHolder(t *testing.T) {
 	}
 	// A Lease whose creation time cannot be read gives no tenure at all.
 	cs := kubefake.NewSimpleClientset() // the fake sets no creation timestamp
+	var logged []string
+	var lmu sync.Mutex
+	var noTenure atomic.Int32
 	got := make(chan *showback.Tenure, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = elector(cs, "a").Run(ctx, func(h context.Context, _ time.Time, _ time.Duration, tn *showback.Tenure) { got <- tn; <-h.Done() })
+		el := elector(cs, "a")
+		el.Log = funcr.NewJSON(func(s string) { lmu.Lock(); logged = append(logged, s); lmu.Unlock() }, funcr.Options{})
+		el.NoTenure = func() { noTenure.Add(1) }
+		_ = el.Run(ctx, func(h context.Context, _ time.Time, _ time.Duration, tn *showback.Tenure) { got <- tn; <-h.Done() })
 	}()
 	if tn := <-got; tn != nil {
 		t.Errorf("a tenure without a Lease creation time: %+v", tn)
 	}
 	cancel()
 	<-done
+	// Visible, not a line among the Info ones: an Error-level log naming the consequence, and the counter.
+	if noTenure.Load() != 1 {
+		t.Errorf("NoTenure called %d times, want 1", noTenure.Load())
+	}
+	lmu.Lock()
+	defer lmu.Unlock()
+	found := false
+	for _, l := range logged {
+		if strings.Contains(l, `"error":"no lease tenure"`) && strings.Contains(l, "NOT fenced") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no error-level log that says billing is not fenced: %v", logged)
+	}
 }

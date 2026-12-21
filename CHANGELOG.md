@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A holder without an epoch is visible.** A process that becomes the sampler but cannot establish its Lease epoch (the Lease is not recorded as held by it, or its creation time cannot be read) samples without one, and the billing fence does not cover its records: it used to say so in one Info line. It now logs an error ("billing is NOT fenced for them") and raises `cmp_usage_collector_lease_tenure_unestablished_total` (the host-meter metrics endpoint); alert on the counter rising.
+
 - **Billing is fenced by the lease epoch.** The sampling Lease keeps two holders' tenures disjoint under its own timing, but it is not a fence: a holder
   frozen past the lease duration can finish one more poll after its successor took over, and the two pieces of that window would both be
   summed. Every holder now reads its tenure when it acquires the Lease (the `epoch`, the Lease's `leaseTransitions`, and `leaseCreated` in the `lease acquired` log
