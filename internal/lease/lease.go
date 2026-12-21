@@ -65,10 +65,14 @@ func (e *Elector) tenure(ctx context.Context, lock *spyLock) *showback.Tenure {
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	l, err := e.Client.Leases(e.Namespace).Get(rctx, e.Name, metav1.GetOptions{})
-	if err != nil || l.CreationTimestamp.IsZero() || l.CreationTimestamp.Unix() <= 0 || l.CreationTimestamp.Unix() > math.MaxUint32 {
+	if err != nil || l.CreationTimestamp.IsZero() {
 		return nil
 	}
-	return &showback.Tenure{Lease: e.Namespace + "/" + e.Name, LeaseAt: uint32(l.CreationTimestamp.Unix()), Epoch: epoch}
+	secs := l.CreationTimestamp.Unix()
+	if secs <= 0 || secs > math.MaxUint32 {
+		return nil // not a creation time showback can order by (it is Unix seconds in 32 bits)
+	}
+	return &showback.Tenure{Lease: e.Namespace + "/" + e.Name, LeaseAt: uint32(secs & math.MaxUint32), Epoch: epoch}
 }
 
 func (e *Elector) now() time.Time {
