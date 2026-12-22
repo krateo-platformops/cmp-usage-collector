@@ -38,7 +38,7 @@ type externalSnapshot struct {
 // buildExternal derives the desired ledger rows. objs holds, by KindKey, every object of each
 // metered kind. comps are the compositions of the child (plus the parent composition).
 func buildExternal(tenant, org string, child Child, comps []unstructured.Unstructured, cinfo map[string]compInfo,
-	defs []MeterDefinition, objs map[string][]unstructured.Unstructured) externalSnapshot {
+	defs []MeterDefinition, objs map[string][]unstructured.Unstructured, tags map[string]map[string]string) externalSnapshot {
 	out := externalSnapshot{counts: map[string]int{}, units: map[string]string{}}
 
 	addComp := func(u *unstructured.Unstructured, ci compInfo) {
@@ -52,6 +52,7 @@ func buildExternal(tenant, org string, child Child, comps []unstructured.Unstruc
 			Attributes: map[string]string{"name": u.GetName(), "namespace": u.GetNamespace(), "kind": u.GetKind()},
 			Quantity:   1, Unit: UnitComposition,
 			StartedAt: u.GetCreationTimestamp().UTC(),
+			Tags:      tags[ci.id],
 		}}
 		if dt := u.GetDeletionTimestamp(); dt != nil {
 			t := dt.UTC()
@@ -110,6 +111,7 @@ func buildExternal(tenant, org string, child Child, comps []unstructured.Unstruc
 				Tenant: tenant, Org: org, CompositionID: cid, ResourceID: string(u.GetUID()), Type: showback.TypeManagedResource,
 				Blueprint: rbp, BlueprintVersion: ver, Metric: d.Metric, Attributes: d.Attrs(u, class),
 				Quantity: q, Unit: d.Unit, StartedAt: u.GetCreationTimestamp().UTC(),
+				Tags: tags[cid],
 			}}
 			if dt := u.GetDeletionTimestamp(); dt != nil {
 				t := dt.UTC()
@@ -133,6 +135,15 @@ func sameRevision(a, b showback.ResourceRevision) bool {
 	}
 	for k, v := range a.Attributes {
 		if bv, ok := b.Attributes[k]; !ok || bv != v {
+			return false
+		}
+	}
+	// A tag change alone is a new revision (same quantity and attributes): showback splits the hour at it, and rates both parts the same.
+	if len(a.Tags) != len(b.Tags) {
+		return false
+	}
+	for k, v := range a.Tags {
+		if bv, ok := b.Tags[k]; !ok || bv != v {
 			return false
 		}
 	}

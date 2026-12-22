@@ -282,3 +282,29 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "tagKeys"
+  - it: sends the tags on the ledger revisions only when asked, and then needs the keys
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [team]
+      childReader.tagResources: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_TAG_RESOURCES
+            value: "true"
+  - it: does not send the ledger tags by default
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [team]
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "CMP_USAGE_COLLECTOR_CHILD_READER_TAG_RESOURCES")]

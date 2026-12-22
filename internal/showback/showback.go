@@ -325,3 +325,32 @@ func (c *Client) CheckUsageSamples(ctx context.Context) error {
 	}
 	return err
 }
+
+// ResourceTagsCapability names the capability, announced in GET /v1/capabilities, of a showback that stores the tags of a ledger revision
+// (POST /v1/resources `tags`), returns them in GET /v1/resources?open=true, and derives the usage rows of the ledger with them.
+const ResourceTagsCapability = "resourceTags"
+
+// ResourceTagsBelowFloorError says showback does not announce resourceTags: it would refuse or silently drop the tags of a revision, and
+// without them returned the reader would see every tagged row as changed and send a new revision at every poll.
+type ResourceTagsBelowFloorError struct{ Detail string }
+
+func (e *ResourceTagsBelowFloorError) Error() string {
+	return "showback does not store the tags of a ledger revision (GET /v1/capabilities does not announce " + ResourceTagsCapability + "): " + e.Detail
+}
+
+// CheckResourceTags asks showback (GET /v1/capabilities) whether it takes the tags of a ledger revision. nil: it does.
+// *ResourceTagsBelowFloorError: it definitely does not (404, or not announced). Any other error: showback could not be asked.
+func (c *Client) CheckResourceTags(ctx context.Context) error {
+	var caps map[string]bool
+	err := c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &caps)
+	var perm *PermanentError
+	switch {
+	case err == nil && caps[ResourceTagsCapability]:
+		return nil
+	case err == nil:
+		return &ResourceTagsBelowFloorError{Detail: ResourceTagsCapability + " is not announced"}
+	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
+		return &ResourceTagsBelowFloorError{Detail: "HTTP 404"}
+	}
+	return err
+}

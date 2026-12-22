@@ -37,6 +37,9 @@ type Config struct {
 	Org string
 	// TagKeys are the labels of a composition whose values are copied onto its usage rows as tags (tags.go); empty: no tag is added.
 	TagKeys []string
+	// TagResources also sends those tags on the ledger revisions of external resources and compositions (showback derives their usage
+	// rows from them). Off by default: it needs a showback that announces resourceTags (a process that is configured with it waits for it).
+	TagResources bool
 	// Source is the compute rows' source (host-meter).
 	Source string
 	// Poll is the period of one child's snapshot; Jitter is added (0..Jitter) to each.
@@ -565,8 +568,10 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	st.mu.Lock()
 	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
+	var tagsByComp map[string]map[string]string
 	if len(r.Cfg.TagKeys) > 0 {
-		st.recordTags(now, r.compositionTags(child, snap), 3*r.Cfg.Window+r.Cfg.MaxLate)
+		tagsByComp = r.compositionTags(child, snap)
+		st.recordTags(now, tagsByComp, 3*r.Cfg.Window+r.Cfg.MaxLate)
 		st.stampTags(closed)
 	}
 	st.pending = append(st.pending, closed...)
@@ -584,7 +589,11 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	r.flushSamples(ctx, st, child.Tenant, now)
 
 	// External.
-	ext := buildExternal(child.Tenant, r.Cfg.Org, child, comps, cinfo, defs, snap.objs)
+	var ledgerTags map[string]map[string]string
+	if r.Cfg.TagResources {
+		ledgerTags = tagsByComp
+	}
+	ext := buildExternal(child.Tenant, r.Cfg.Org, child, comps, cinfo, defs, snap.objs, ledgerTags)
 	if ext.extractFailed > 0 {
 		r.Metrics.extractFailed(ext.extractFailed)
 	}

@@ -347,3 +347,122 @@ func TestPickTagsBoundsTheValues(t *testing.T) {
 		t.Errorf("control characters accepted: %q", seen)
 	}
 }
+
+func ledgerFixture(e *env) *fakeAPI {
+	api := e.addChild("uid-1", "alice")
+	e.parent.children[0].Labels = map[string]string{"environment": "dev"}
+	e.parent.kinds = map[string]KindEntry{"WebApp": {Blueprint: "web-app"}}
+	e.parent.defs = []MeterDefinition{{Name: "a-repo", Metric: "git.repository", Unit: "repository", Group: "git.example", Kind: "Repo", Quantity: Quantity{Value: 1}}}
+	api.comps = []unstructured.Unstructured{labelled("WebApp", "shop", "comp-shop", map[string]string{"environment": "prod", "cost-center": "cc-1", "x": "y"})}
+	api.objs["git.example/Repo"] = []unstructured.Unstructured{
+		managed("git.example", "Repo", "r1", "uid-r1", "comp-shop", map[string]any{}),
+		managed("git.example", "Repo", "r2", "uid-r2", "", map[string]any{}),
+	}
+	return api
+}
+
+// holdOpen makes showback hold what the reader posted open, as the real one does, and returns what the next poll posts.
+func (e *env) holdOpen(tenant string) {
+	e.sink.mu.Lock()
+	defer e.sink.mu.Unlock()
+	open := map[string]showback.ResourceRevision{}
+	for _, r := range e.sink.open[tenant] {
+		open[r.Key()] = r
+	}
+	for _, r := range e.sink.revs {
+		open[r.Key()] = r
+	}
+	e.sink.open[tenant] = nil
+	for _, r := range open {
+		if r.Open() {
+			e.sink.open[tenant] = append(e.sink.open[tenant], r)
+		}
+	}
+	e.sink.revs = nil
+}
+
+func revsByKey(e *env) map[string]showback.ResourceRevision {
+	e.sink.mu.Lock()
+	defer e.sink.mu.Unlock()
+	m := map[string]showback.ResourceRevision{}
+	for _, r := range e.sink.revs {
+		m[r.ResourceID+"|"+r.Metric] = r
+	}
+	return m
+}
+
+// Off by default: a revision is byte-identical to what it was, whatever the compositions carry.
+func TestLedgerRevisionsAreUntaggedUnlessAsked(t *testing.T) {
+	e := newEnv(t)
+	e.r.Cfg.TagKeys = tagKeys
+	ledgerFixture(e)
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	for k, r := range revsByKey(e) {
+		if r.Tags != nil {
+			t.Errorf("%s carries tags %v although TagResources is off", k, r.Tags)
+		}
+	}
+}
+
+// The composition's own revision and the revisions of its resources carry the composition's tags; a resource of no composition carries none.
+func TestLedgerRevisionsCarryTheTagsOfTheirComposition(t *testing.T) {
+	e := newEnv(t)
+	e.r.Cfg.TagKeys, e.r.Cfg.TagResources = tagKeys, true
+	ledgerFixture(e)
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	revs := revsByKey(e)
+	want := map[string]string{"environment": "prod", "cost-center": "cc-1"}
+	for _, k := range []string{"comp-shop|", "uid-r1|git.repository"} {
+		got := revs[k].Tags
+		if len(got) != 2 || got["environment"] != want["environment"] || got["cost-center"] != want["cost-center"] {
+			t.Errorf("%s tags %v, want %v", k, got, want)
+		}
+	}
+	if got := revs["uid-1|"].Tags; len(got) != 1 || got["environment"] != "dev" {
+		t.Errorf("parent composition tags %v", got)
+	}
+	if got := revs["uid-r2|git.repository"].Tags; got != nil {
+		t.Errorf("a resource of no composition carries %v", got)
+	}
+}
+
+// A tag change alone is one new revision of the resources of that composition (same quantity, same started_at, revision_start = now); an unchanged
+// tag set posts nothing; removing the label posts a revision without the key. Nothing else is touched.
+func TestATagChangeIsOneNewRevisionAndNothingElse(t *testing.T) {
+	e := newEnv(t)
+	e.r.Cfg.TagKeys, e.r.Cfg.TagResources = tagKeys, true
+	api := ledgerFixture(e)
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	first := revsByKey(e)
+	e.holdOpen("alice")
+
+	e.minute() // nothing changed
+	if got := revsByKey(e); len(got) != 0 {
+		t.Fatalf("an unchanged tag set posted %d revisions", len(got))
+	}
+
+	setLabels(api, "comp-shop", map[string]string{"environment": "test", "cost-center": "cc-1"})
+	e.minute()
+	got := revsByKey(e)
+	if len(got) != 2 { // the composition and its resource; not the other resource, not the parent
+		t.Fatalf("a tag change posted %v", keys(got))
+	}
+	for _, k := range []string{"comp-shop|", "uid-r1|git.repository"} {
+		r, old := got[k], first[k]
+		if r.Tags["environment"] != "test" || r.Tags["cost-center"] != "cc-1" || r.Quantity != old.Quantity || r.Unit != old.Unit ||
+			!r.StartedAt.Equal(old.StartedAt) || !r.RevisionStart.Equal(e.now) || r.EndedAt != nil || r.CompositionID != old.CompositionID {
+			t.Errorf("%s: %+v (before %+v)", k, r, old)
+		}
+	}
+	e.holdOpen("alice")
+
+	setLabels(api, "comp-shop", map[string]string{"cost-center": "cc-1"})
+	e.minute()
+	got = revsByKey(e)
+	if r := got["uid-r1|git.repository"]; len(got) != 2 || len(r.Tags) != 1 || r.Tags["cost-center"] != "cc-1" {
+		t.Errorf("removed label: %v", got)
+	}
+}

@@ -601,6 +601,9 @@
         "enabled": {
           "type": "boolean"
         },
+        "tagResources": {
+          "type": "boolean"
+        },
         "tagKeys": {
           "type": "array",
           "maxItems": 16,

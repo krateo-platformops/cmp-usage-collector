@@ -360,6 +360,9 @@ childReader:
   # showback sets itself). A key the composition lacks is left out, never invented; no other label is copied. A change of a label
   # applies from the next closed window on, earlier windows keep what they were posted with (docs/child-reader.md, Tags).
   tagKeys: []
+  # Also send those tags on the ledger revisions of the composition and its external resources, so showback's usage rows of
+  # external resources carry them. Needs tagKeys, and a showback that announces resourceTags: the reader waits, not ready, until it does.
+  tagResources: false
   # Reading the credential Secret named by status.childAccess is granted per tenant, never
   # cluster-wide:
   #   kyverno: a Kyverno GeneratingPolicy generates, in each tenant namespace, a Role allowing `get`

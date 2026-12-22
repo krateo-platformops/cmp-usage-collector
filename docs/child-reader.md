@@ -118,9 +118,15 @@ deployment names its own keys (a platform would list the keys its tag policy gov
   without tags. If the same period is ever sent again with other tags (a restart that re-sends a window), showback replaces the row of that
   id with the later one (it collapses records by id), so nothing is counted twice and the latest tags win. A test holds that with and without
   tags the rows have the same ids and quantities, and that for a key the rows with each value plus the rows without it add up to the total.
-- **What this does not cover.** The one-minute samples carry no tag. The ledger rows of external resources (the `resource_revisions`
-  feed), which showback turns into usage rows itself, and AI usage, which is written by other components, are not tagged here: showback
-  stamps only the composition id, blueprint version and class on the rows it derives.
+- **External resources and compositions** (`childReader.tagResources`, off by default, needs `tagKeys`): the same tags, of the
+  composition a resource belongs to, are also sent on the ledger revisions (`tags`, only the configured keys, absent when there are none),
+  because showback derives the usage rows of external resources and compositions from the ledger itself. A tag change alone is one new
+  revision of the resources of that composition (same quantity and attributes, `revision_start` now), nothing else is touched; an unchanged
+  tag set posts nothing. It needs a showback that announces `resourceTags` in `GET /v1/capabilities` (it stores and returns the tags and
+  derives the rows with them): the reader waits, not ready, until it does, because a showback that does not return the tags would make
+  every tagged row look changed at every poll. The compute rows above do not need it.
+- **What this does not cover.** The one-minute samples carry no tag. AI usage is written by other components, not by this reader: it
+  carries none of these tags, so it lands in the "untagged" remainder of a key and the totals stay right.
 - **Showback side.** showback's per-tag rollup puts a row in the "untagged" bucket only when its whole tags map is empty, and the collector's
   rows always carry `basis` and `composition_id`. A row without the chosen key therefore appears under no value of that key and not under
   "untagged" (see the changelog): showback has to report that remainder for the sums of a key to reach the total.

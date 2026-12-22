@@ -169,6 +169,10 @@ spec:
             {{- with $cr.tagKeys }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_TAG_KEYS
               value: {{ join "," . | quote }}
+            {{- if $cr.tagResources }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_TAG_RESOURCES
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if .Values.samples.enabled }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES
