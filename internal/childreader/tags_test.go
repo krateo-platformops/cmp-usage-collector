@@ -85,7 +85,7 @@ func TestRowsCarryTheConfiguredLabelsOfTheirComposition(t *testing.T) {
 	if _, has := shop["unrelated"]; has {
 		t.Errorf("a label that is not configured was copied: %v", shop)
 	}
-	if blog := rows["comp-blog"].Tags; blog["environment"] != "dev" || blog["owner"] != "ann" || len(blog) != 2+2 { // + basis, composition_id
+	if blog := rows["comp-blog"].Tags; blog["environment"] != "dev" || blog["owner"] != "ann" || len(blog) != 2+3 { // + basis, composition_id, blueprint_version
 		t.Errorf("blog tags %v", blog)
 	}
 	for _, k := range tagKeys {
