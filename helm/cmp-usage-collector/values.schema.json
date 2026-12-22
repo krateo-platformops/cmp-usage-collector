@@ -612,7 +612,7 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 253
+            "maxLength": 63
           }
         },
         "poll": {

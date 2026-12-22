@@ -45,6 +45,9 @@ func ParseTagKeys(csv string) ([]string, error) {
 		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
 			return nil, fmt.Errorf("tag key %q is not a valid label key: %s", k, strings.Join(errs, "; "))
 		}
+		if len(k) > 63 {
+			return nil, fmt.Errorf("tag key %q is longer than 63 bytes, which showback accepts", k)
+		}
 		if reservedTagKeys[k] {
 			return nil, fmt.Errorf("tag key %q is a tag the collector or showback sets itself", k)
 		}

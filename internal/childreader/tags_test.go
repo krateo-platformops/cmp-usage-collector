@@ -293,16 +293,17 @@ func TestParseTagKeysRefusesWhatCannotBeATag(t *testing.T) {
 		many = append(many, "k"+strings.Repeat("x", i))
 	}
 	for name, in := range map[string]string{
-		"reserved basis":       "basis",
-		"reserved composition": "environment,composition_id",
-		"reserved class":       "class",
-		"twice":                "environment,environment",
-		"space in key":         "cost center",
-		"control char":         "owner\x00",
-		"empty name":           "krateo.io/",
-		"too long name":        strings.Repeat("a", 64),
-		"too many":             strings.Join(many, ","),
-		"not a qualified name": "-bad",
+		"longer than showback takes": "example.com/" + strings.Repeat("a", 60),
+		"reserved basis":             "basis",
+		"reserved composition":       "environment,composition_id",
+		"reserved class":             "class",
+		"twice":                      "environment,environment",
+		"space in key":               "cost center",
+		"control char":               "owner\x00",
+		"empty name":                 "krateo.io/",
+		"too long name":              strings.Repeat("a", 64),
+		"too many":                   strings.Join(many, ","),
+		"not a qualified name":       "-bad",
 	} {
 		if _, err := ParseTagKeys(in); err == nil {
 			t.Errorf("%s: accepted %q", name, in)
