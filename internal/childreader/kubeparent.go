@@ -157,7 +157,7 @@ func parseChild(u *unstructured.Unstructured, tenants map[string]string) (Child,
 		return Child{}, false
 	}
 	c := Child{UID: string(u.GetUID()), Name: u.GetName(), Namespace: u.GetNamespace(), Tenant: tenant,
-		APIVersion: u.GetAPIVersion(), Kind: u.GetKind(), Created: u.GetCreationTimestamp().UTC()}
+		APIVersion: u.GetAPIVersion(), Kind: u.GetKind(), Created: u.GetCreationTimestamp().UTC(), Labels: u.GetLabels()}
 	if dt := u.GetDeletionTimestamp(); dt != nil {
 		t := dt.UTC()
 		c.Deleting = &t

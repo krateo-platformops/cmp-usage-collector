@@ -355,6 +355,11 @@ childReader:
     namespace: krateo-blueprint-records
   # Compute and log, post nothing.
   dryRun: false
+  # Labels of a composition whose values are copied onto the usage rows of that composition as tags, so showback can aggregate and
+  # filter by them. No default: the deployment names its own (at most 16; each a valid label key, none of the tags the collector or
+  # showback sets itself). A key the composition lacks is left out, never invented; no other label is copied. A change of a label
+  # applies from the next closed window on, earlier windows keep what they were posted with (docs/child-reader.md, Tags).
+  tagKeys: []
   # Reading the credential Secret named by status.childAccess is granted per tenant, never
   # cluster-wide:
   #   kyverno: a Kyverno GeneratingPolicy generates, in each tenant namespace, a Role allowing `get`

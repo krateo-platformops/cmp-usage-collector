@@ -27,6 +27,7 @@ type Metrics struct {
 	metricsFB   prometheus.Counter
 	samplesW    prometheus.Counter
 	samplesSkip *prometheus.CounterVec
+	tagsDropped *prometheus.CounterVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -46,9 +47,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		metricsFB:   prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_pod_metrics_fallback_total", Help: "Snapshots that fell back to requests because pod metrics could not be read."}),
 		samplesW:    prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_samples_posted_total", Help: "One-minute utilization sample rows posted (a monitoring series, never rated)."}),
 		samplesSkip: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_samples_skipped_total", Help: "One-minute samples not written, by reason: partial (the minute was covered by two holders of the lease, or part of it unsampled), dropped (showback unreachable past the late limit), refused (showback refused them). Never zero-filled."}, []string{"reason"}),
+		tagsDropped: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_tag_values_dropped_total", Help: "Values of a configured tag label left out of the usage rows because they are not a valid tag value, by reason: too_long, invalid (not UTF-8, or a control character). Counted once per composition per poll; the row is posted without that tag."}, []string{"reason"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB)
+		reg.MustRegister(m.tagsDropped, m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB)
 	}
 	return m
 }
@@ -66,3 +68,7 @@ func (m *Metrics) gaps(n int)              { m.gapsC.Add(float64(n)) }
 func (m *Metrics) revisions(n int)         { m.revs.Add(float64(n)) }
 func (m *Metrics) extractFailed(n int)     { m.extractF.Add(float64(n)) }
 func (m *Metrics) metricsFallback()        { m.metricsFB.Inc() }
+
+func (m *Metrics) tagDropped(reason string, n int) {
+	m.tagsDropped.WithLabelValues(reason).Add(float64(n))
+}

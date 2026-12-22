@@ -166,6 +166,10 @@ spec:
               value: {{ $cr.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
               value: {{ $cr.index.namespace | quote }}
+            {{- with $cr.tagKeys }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_TAG_KEYS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if .Values.samples.enabled }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES
               value: "true"

@@ -84,6 +84,7 @@ func main() {
 	platformNS := fs.String("child-platform-namespace", env.String(e("CHILD_READER_PLATFORM_NAMESPACE"), ""), "Legacy single child namespace; added to --child-platform-namespaces when set.")
 	platformNSList := fs.String("child-platform-namespaces", env.String(e("CHILD_READER_PLATFORM_NAMESPACES"), strings.Join(childreader.DefaultPlatformNamespaces, ",")), "Comma-separated child namespaces whose pods are the child composition itself.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
+	tagKeys := fs.String("tag-keys", env.String(e("CHILD_READER_TAG_KEYS"), ""), "Child reader: comma-separated labels of a composition whose values are copied onto its usage rows as tags, so showback can aggregate by them. Empty: none. Other labels are never copied.")
 	// sandbox
 	metricSet := fs.String("metrics", env.String(e("HOST_METER_METRICS"), strings.Join(sandboxMetrics, ",")), "Emitted metrics of the sandbox meter, comma-separated; emit only metrics that have a price row.")
 	tick := fs.Duration("tick", env.Duration(e("HOST_METER_TICK"), 30*time.Second), "Sampling period of the sandbox meter.")
@@ -112,6 +113,13 @@ func main() {
 	set, err := parseMetrics(*metricSet)
 	if err != nil {
 		fail(err, "invalid configuration")
+	}
+	tags, err := childreader.ParseTagKeys(*tagKeys)
+	if err != nil {
+		fail(err, "invalid configuration")
+	}
+	if len(tags) > 0 && mode != "child-reader" {
+		fail(errors.New("--tag-keys applies to child-reader only"), "invalid configuration")
 	}
 
 	cfg, err := ctrl.GetConfig()
@@ -156,7 +164,7 @@ func main() {
 				fail(err, "cannot create the dynamic client")
 			}
 			r := &childreader.Reader{
-				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
+				Cfg: childreader.Config{Org: *org, Source: *source, TagKeys: tags, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
 					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},

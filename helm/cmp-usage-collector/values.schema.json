@@ -601,6 +601,17 @@
         "enabled": {
           "type": "boolean"
         },
+        "tagKeys": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Labels of a composition whose values are copied onto its usage rows as tags. No default.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          }
+        },
         "poll": {
           "type": "string",
           "pattern": "^[0-9]+(ms|s|m|h)$"

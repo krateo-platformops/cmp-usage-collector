@@ -96,6 +96,35 @@ When a child's composition disappears from the parent, its open ledger rows are 
 parent read that fails keeps every known child. A reader that was down while a child was removed does
 not know it: end such rows with showback's admin tools.
 
+## Tags: the labels of a composition on its usage rows
+
+`childReader.tagKeys` (flag `--tag-keys`, `CMP_USAGE_COLLECTOR_CHILD_READER_TAG_KEYS`) is a list of label keys. For every compute usage record
+of a composition, the value of each listed label **of the composition object** (never of a pod, PVC or any other object, which a tenant can
+label as it likes) becomes a tag of the record, so showback's per-tag rollups can aggregate and filter by it. There is no default list: the
+deployment names its own keys (a platform would list the keys its tag policy governs).
+
+- A key the composition lacks, or holds empty, is **left out** of the record: nothing is invented, no placeholder is sent, and no other
+  label is ever copied. The platform namespaces of a child take the labels of the parent composition that stands for the child. Rows of no
+  composition (`_unattributed`) carry no configured tag.
+- **Limits.** At most 16 keys; each a valid label key, not one of the tags set by the collector or showback (`basis`, `composition_id`,
+  `blueprint_version`, `registry`, `storage_class`, `class`, `sandbox_run_id`, `charge`, `charge_type`), listed once; a bad list stops the
+  process at start. A value is taken only when it is valid UTF-8, at most 63 bytes and has no control character; otherwise it is left out
+  as if the label were absent and `child_reader_tag_values_dropped_total{reason}` counts it (once per composition per poll).
+- **When a label changes.** A window is posted once, when it closes, with the labels the last poll at or before the window's end read: a change
+  applies from the window in which it was read, **earlier windows keep the value they were posted with** (they are never re-posted for a
+  tag), and a change made after a window ended does not reach it even if the window is closed by a later poll. A window kept for a retry is
+  posted with the tags it was closed with. A removed label leaves the key out of the following windows.
+- **Idempotency.** Tags are not part of the record id, so the ids, the quantities and the number of rows are exactly what they are
+  without tags. If the same period is ever sent again with other tags (a restart that re-sends a window), showback replaces the row of that
+  id with the later one (it collapses records by id), so nothing is counted twice and the latest tags win. A test holds that with and without
+  tags the rows have the same ids and quantities, and that for a key the rows with each value plus the rows without it add up to the total.
+- **What this does not cover.** The one-minute samples carry no tag. The ledger rows of external resources (the `resource_revisions`
+  feed), which showback turns into usage rows itself, and AI usage, which is written by other components, are not tagged here: showback
+  stamps only the composition id, blueprint version and class on the rows it derives.
+- **Showback side.** showback's per-tag rollup puts a row in the "untagged" bucket only when its whole tags map is empty, and the collector's
+  rows always carry `basis` and `composition_id`. A row without the chosen key therefore appears under no value of that key and not under
+  "untagged" (see the changelog): showback has to report that remainder for the sums of a key to reach the total.
+
 ## MeterDefinition semantics
 
 | Field | Behaviour |

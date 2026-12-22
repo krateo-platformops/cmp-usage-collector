@@ -98,7 +98,9 @@ type Child struct {
 	APIVersion string // group/version of the composition object
 	Kind       string
 	Created    time.Time
-	Deleting   *time.Time
+	// Labels are the composition's labels, read only for the configured tag keys (tags.go).
+	Labels   map[string]string
+	Deleting *time.Time
 	// Access is nil when the composition publishes no usable status.childAccess.
 	Access *ChildAccess
 }
