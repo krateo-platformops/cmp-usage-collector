@@ -466,4 +466,13 @@ func TestATagChangeIsOneNewRevisionAndNothingElse(t *testing.T) {
 	if r := got["uid-r1|git.repository"]; len(got) != 2 || len(r.Tags) != 1 || r.Tags["cost-center"] != "cc-1" {
 		t.Errorf("removed label: %v", got)
 	}
+	e.holdOpen("alice")
+
+	// A label ADDED (the open row lacks the key) is a new revision too.
+	setLabels(api, "comp-shop", map[string]string{"cost-center": "cc-1", "environment": "prod"})
+	e.minute()
+	got = revsByKey(e)
+	if r := got["uid-r1|git.repository"]; len(got) != 2 || r.Tags["environment"] != "prod" {
+		t.Errorf("added label: %v", got)
+	}
 }
