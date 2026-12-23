@@ -155,7 +155,8 @@ func sameRevision(a, b showback.ResourceRevision) bool {
 // the snapshot is ended, which is only true when the snapshot saw everything.
 //
 //   - new object: revision_start = max(creationTimestamp, the 5-minute window floor of now);
-//   - changed (quantity, unit, attributes, blueprint): a new revision starting now;
+//   - changed (quantity, unit, attributes, blueprint): a new revision starting now, and never at or before the open revision's start
+//     (max(now, open start + 1 ms));
 //   - object with a deletionTimestamp: the same key re-sent with ended_at = deletionTimestamp;
 //   - open row the snapshot no longer lists: ended now, ended_estimated.
 //
@@ -195,9 +196,12 @@ func diffLedger(rows []desired, open []showback.ResourceRevision, now time.Time,
 		case !sameRevision(o, d.rev):
 			r := d.rev
 			r.StartedAt = o.StartedAt
+			// A changed row never reuses the open row's revision_start: the ledger key is (tenant, composition, resource, metric,
+			// revision_start), so a reused start would overwrite the open revision instead of adding one (the class lives in the
+			// attributes, not in the key). If the clock stepped back, start one millisecond after the open revision.
 			r.RevisionStart = now.UTC()
-			if r.RevisionStart.Before(o.RevisionStart) {
-				r.RevisionStart = o.RevisionStart
+			if next := o.RevisionStart.Add(time.Millisecond); r.RevisionStart.Before(next) {
+				r.RevisionStart = next
 			}
 			out = append(out, r)
 		}
