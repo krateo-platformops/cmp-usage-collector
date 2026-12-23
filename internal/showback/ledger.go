@@ -52,12 +52,16 @@ type ResourceRevision struct {
 	BlueprintVersion string            `json:"blueprint_version"`
 	Metric           string            `json:"metric"`
 	Attributes       map[string]string `json:"attributes"`
-	Quantity         float64           `json:"quantity"`
-	Unit             string            `json:"unit"`
-	StartedAt        time.Time         `json:"started_at"`
-	RevisionStart    time.Time         `json:"revision_start"`
-	EndedAt          *time.Time        `json:"ended_at"`
-	EndedEstimated   bool              `json:"ended_estimated"`
+	// Tags are the configured labels of the composition the resource belongs to (the composition's own revision: its own labels), only
+	// the configured keys, bounded by the collector. Omitted when there are none, so a revision without tags is byte-identical to what
+	// this client always sent. A change of a tag is a new revision.
+	Tags           map[string]string `json:"tags,omitempty"`
+	Quantity       float64           `json:"quantity"`
+	Unit           string            `json:"unit"`
+	StartedAt      time.Time         `json:"started_at"`
+	RevisionStart  time.Time         `json:"revision_start"`
+	EndedAt        *time.Time        `json:"ended_at"`
+	EndedEstimated bool              `json:"ended_estimated"`
 }
 
 // Key identifies the resource a revision belongs to.

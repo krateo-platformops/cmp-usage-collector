@@ -417,3 +417,42 @@ func TestPieceEpochOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckResourceTagsTellsBelowFloorFromUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		code       int
+		body       string
+		wantBelow  bool
+		wantAnyErr bool
+	}{
+		{"announced", 200, `{"usagePieces":true,"resourceTags":true}`, false, false},
+		{"not announced", 200, `{"usagePieces":true}`, true, true},
+		{"false", 200, `{"resourceTags":false}`, true, true},
+		{"no capabilities endpoint", 404, ``, true, true},
+		{"refusal is not a floor", 401, ``, false, true},
+		{"server error is not a floor", 500, ``, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.code)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckResourceTags(context.Background())
+		srv.Close()
+		var below *ResourceTagsBelowFloorError
+		if got := errors.As(err, &below); got != tc.wantBelow || (err != nil) != tc.wantAnyErr {
+			t.Errorf("%s: err %v below=%v", tc.name, err, got)
+		}
+	}
+}
+
+func TestResourceRevisionWithoutTagsIsByteIdentical(t *testing.T) {
+	b, _ := json.Marshal(ResourceRevision{Tenant: "t", ResourceID: "r", Type: TypeComposition})
+	if strings.Contains(string(b), "tags") {
+		t.Errorf("an untagged revision serialises tags: %s", b)
+	}
+	b, _ = json.Marshal(ResourceRevision{Tenant: "t", Tags: map[string]string{"environment": "prod"}})
+	if !strings.Contains(string(b), `"tags":{"environment":"prod"}`) {
+		t.Errorf("tags not serialised: %s", b)
+	}
+}

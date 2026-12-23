@@ -94,6 +94,10 @@ type Closed struct {
 	Rows                 []Row
 	// Observed are the unclassified totals, metric -> quantity.
 	Observed map[string]float64
+	// Tags are the configured tags of each composition (by composition id) as the window was closed with them (see stampTags); a row of
+	// a composition not in the map, or of no composition, carries none. Set once, never changed after: a window kept for a retry is
+	// posted with the tags it was stamped with.
+	Tags map[string]map[string]string
 }
 
 // Whole reports whether the closed window is covered from its start to its end by this one piece.

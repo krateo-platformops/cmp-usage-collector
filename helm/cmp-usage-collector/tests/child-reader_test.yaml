@@ -242,3 +242,69 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
           value: /readyz
+  - it: sets no tag variable by default
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "CMP_USAGE_COLLECTOR_CHILD_READER_TAG_KEYS")]
+  - it: passes the configured tag keys, comma separated
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [team, krateo.io/owner]
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_TAG_KEYS
+            value: "team,krateo.io/owner"
+  - it: refuses more than 16 tag keys
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17]
+    template: templates/child-reader.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "tagKeys"
+  - it: refuses a tag key listed twice
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [team, team]
+    template: templates/child-reader.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "tagKeys"
+  - it: sends the tags on the ledger revisions only when asked, and then needs the keys
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [team]
+      childReader.tagResources: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_TAG_RESOURCES
+            value: "true"
+  - it: does not send the ledger tags by default
+    set:
+      childReader.enabled: true
+      childReader.tagKeys: [team]
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "CMP_USAGE_COLLECTOR_CHILD_READER_TAG_RESOURCES")]

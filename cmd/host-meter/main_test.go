@@ -145,7 +145,7 @@ func TestChildReaderWaitsForSamplesCapabilityNotReadyThenReady(t *testing.T) {
 		liveWhileWaiting = liveWhileWaiting || rec.Code == http.StatusOK
 		return ctx.Err()
 	}
-	err := awaitShowback(context.Background(), requiredCapabilities(sink, true, true), logr.Discard(), &ready, gauge, 30*time.Second, capwait.Waiter{Sleep: pause})
+	err := awaitShowback(context.Background(), requiredCapabilities(sink, true, true, false), logr.Discard(), &ready, gauge, 30*time.Second, capwait.Waiter{Sleep: pause})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestAwaitShowbackStopsCleanlyWhenAskedToWhileWaiting(t *testing.T) {
 		return ctx.Err()
 	}
 	sink := &showback.Client{BaseURL: f.srv.URL, HTTP: f.srv.Client()}
-	err := awaitShowback(ctx, requiredCapabilities(sink, false, true), logr.Discard(), &ready, capwait.NewGauge(reg, "usageSamples"), 30*time.Second, capwait.Waiter{Sleep: pause})
+	err := awaitShowback(ctx, requiredCapabilities(sink, false, true, false), logr.Discard(), &ready, capwait.NewGauge(reg, "usageSamples"), 30*time.Second, capwait.Waiter{Sleep: pause})
 	if !errors.Is(err, context.Canceled) || ready.Load() || f.posts.Load() != 0 {
 		t.Fatalf("err %v, ready %v, posts %d", err, ready.Load(), f.posts.Load())
 	}
@@ -189,7 +189,7 @@ func TestAwaitShowbackDoesNotWaitForeverOnARefusal(t *testing.T) {
 	clock := time.Unix(0, 0)
 	w := capwait.Waiter{Now: func() time.Time { return clock }, Sleep: func(_ context.Context, d time.Duration) error { clock = clock.Add(d); return nil }}
 	sink := &showback.Client{BaseURL: srv.URL, HTTP: srv.Client()}
-	if err := awaitShowback(context.Background(), requiredCapabilities(sink, false, true), logr.Discard(), &ready, capwait.NewGauge(reg, "usageSamples"), 30*time.Second, w); err != nil {
+	if err := awaitShowback(context.Background(), requiredCapabilities(sink, false, true, false), logr.Discard(), &ready, capwait.NewGauge(reg, "usageSamples"), 30*time.Second, w); err != nil {
 		t.Fatal(err)
 	}
 	if got := clock.Sub(time.Unix(0, 0)); got > 3*time.Minute {
@@ -202,18 +202,19 @@ func TestAwaitShowbackDoesNotWaitForeverOnARefusal(t *testing.T) {
 
 func TestRequiredCapabilitiesFollowTheConfiguration(t *testing.T) {
 	c := &showback.Client{}
-	names := func(l bool, s bool) string {
+	names := func(l bool, s bool, rt ...bool) string {
 		var n []string
-		for _, c := range requiredCapabilities(c, l, s) {
+		for _, c := range requiredCapabilities(c, l, s, len(rt) > 0 && rt[0]) {
 			n = append(n, c.name)
 		}
 		return strings.Join(n, ",")
 	}
 	for got, want := range map[string]string{
-		names(false, false): "usagePieces",
-		names(true, false):  "usagePieces,usagePieceEpoch",
-		names(true, true):   "usagePieces,usagePieceEpoch,usageSamples",
-		names(false, true):  "usagePieces,usageSamples",
+		names(false, false):      "usagePieces",
+		names(true, false):       "usagePieces,usagePieceEpoch",
+		names(true, true):        "usagePieces,usagePieceEpoch,usageSamples",
+		names(false, true):       "usagePieces,usageSamples",
+		names(true, false, true): "usagePieces,usagePieceEpoch,resourceTags",
 	} {
 		if got != want {
 			t.Errorf("got %s, want %s", got, want)

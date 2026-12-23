@@ -35,6 +35,11 @@ import (
 // Config configures the reader.
 type Config struct {
 	Org string
+	// TagKeys are the labels of a composition whose values are copied onto its usage rows as tags (tags.go); empty: no tag is added.
+	TagKeys []string
+	// TagResources also sends those tags on the ledger revisions of external resources and compositions (showback derives their usage
+	// rows from them). Off by default: it needs a showback that announces resourceTags (a process that is configured with it waits for it).
+	TagResources bool
 	// Source is the compute rows' source (host-meter).
 	Source string
 	// Poll is the period of one child's snapshot; Jitter is added (0..Jitter) to each.
@@ -180,6 +185,8 @@ type childState struct {
 
 	acc     *Accumulator
 	pending []Closed
+	// tagSnaps are the composition tags the recent polls read (tags.go); empty when no tag key is configured.
+	tagSnaps []tagSnap
 
 	// The one-minute sample accumulator and its closed minutes, nil/empty when SampleWindow is 0.
 	sacc     *Accumulator
@@ -246,7 +253,9 @@ func (r *Reader) FlushAll(ctx context.Context) {
 		st.mu.Lock()
 		tenant := st.child.Tenant
 		if st.acc != nil {
-			st.pending = append(st.pending, st.acc.Drain()...)
+			drained := st.acc.Drain()
+			st.stampTags(drained)
+			st.pending = append(st.pending, drained...)
 		}
 		if st.sacc != nil {
 			st.spending = append(st.spending, st.sacc.Drain()...)
@@ -559,6 +568,12 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	st.mu.Lock()
 	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
+	var tagsByComp map[string]map[string]string
+	if len(r.Cfg.TagKeys) > 0 {
+		tagsByComp = r.compositionTags(child, snap)
+		st.recordTags(now, tagsByComp, 3*r.Cfg.Window+r.Cfg.MaxLate)
+		st.stampTags(closed)
+	}
 	st.pending = append(st.pending, closed...)
 	if st.sacc != nil {
 		st.sacc.Add(now, obs, pvcs)
@@ -574,7 +589,11 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	r.flushSamples(ctx, st, child.Tenant, now)
 
 	// External.
-	ext := buildExternal(child.Tenant, r.Cfg.Org, child, comps, cinfo, defs, snap.objs)
+	var ledgerTags map[string]map[string]string
+	if r.Cfg.TagResources {
+		ledgerTags = tagsByComp
+	}
+	ext := buildExternal(child.Tenant, r.Cfg.Org, child, comps, cinfo, defs, snap.objs, ledgerTags)
 	if ext.extractFailed > 0 {
 		r.Metrics.extractFailed(ext.extractFailed)
 	}
@@ -692,6 +711,26 @@ func (r *Reader) resolve(child Child, snap *snapshot, kinds map[string]KindEntry
 	}
 	comps := append(append([]unstructured.Unstructured{}, snap.comps...), *p)
 	return rs, cinfo, comps
+}
+
+// compositionTags reads the configured tags of every composition of the snapshot, and of the parent composition that stands for the
+// child itself (its platform namespaces). The refused values are counted.
+func (r *Reader) compositionTags(child Child, snap *snapshot) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	add := func(id string, labels map[string]string) {
+		t, dropped := PickTags(labels, r.Cfg.TagKeys)
+		for reason, n := range dropped {
+			r.Metrics.tagDropped(reason, n)
+		}
+		if t != nil {
+			out[id] = t
+		}
+	}
+	for i := range snap.comps {
+		add(string(snap.comps[i].GetUID()), snap.comps[i].GetLabels())
+	}
+	add(child.UID, child.Labels)
+	return out
 }
 
 // flush posts the closed windows of a child. A transient failure keeps them for the next poll; a

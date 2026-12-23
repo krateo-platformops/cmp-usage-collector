@@ -84,6 +84,8 @@ func main() {
 	platformNS := fs.String("child-platform-namespace", env.String(e("CHILD_READER_PLATFORM_NAMESPACE"), ""), "Legacy single child namespace; added to --child-platform-namespaces when set.")
 	platformNSList := fs.String("child-platform-namespaces", env.String(e("CHILD_READER_PLATFORM_NAMESPACES"), strings.Join(childreader.DefaultPlatformNamespaces, ",")), "Comma-separated child namespaces whose pods are the child composition itself.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
+	tagKeys := fs.String("tag-keys", env.String(e("CHILD_READER_TAG_KEYS"), ""), "Child reader: comma-separated labels of a composition whose values are copied onto its usage rows as tags, so showback can aggregate by them. Empty: none. Other labels are never copied.")
+	tagResources := fs.Bool("tag-resources", env.Bool(e("CHILD_READER_TAG_RESOURCES"), false), "Child reader: also send the tags (--tag-keys) on the ledger revisions of external resources and compositions. Needs a showback that announces resourceTags.")
 	// sandbox
 	metricSet := fs.String("metrics", env.String(e("HOST_METER_METRICS"), strings.Join(sandboxMetrics, ",")), "Emitted metrics of the sandbox meter, comma-separated; emit only metrics that have a price row.")
 	tick := fs.Duration("tick", env.Duration(e("HOST_METER_TICK"), 30*time.Second), "Sampling period of the sandbox meter.")
@@ -113,6 +115,16 @@ func main() {
 	if err != nil {
 		fail(err, "invalid configuration")
 	}
+	tags, err := childreader.ParseTagKeys(*tagKeys)
+	if err != nil {
+		fail(err, "invalid configuration")
+	}
+	if len(tags) > 0 && mode != "child-reader" {
+		fail(errors.New("--tag-keys applies to child-reader only"), "invalid configuration")
+	}
+	if *tagResources && len(tags) == 0 {
+		fail(errors.New("--tag-resources needs --tag-keys"), "invalid configuration")
+	}
 
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
@@ -138,7 +150,7 @@ func main() {
 	}
 	if *dryRun {
 		ready.Store(true)
-	} else if err := awaitShowback(ctx, requiredCapabilities(sink, *leaseName != "", *samples), log, &ready, waitGauge, 30*time.Second, capwait.Waiter{}); err != nil {
+	} else if err := awaitShowback(ctx, requiredCapabilities(sink, *leaseName != "", *samples, *tagResources), log, &ready, waitGauge, 30*time.Second, capwait.Waiter{}); err != nil {
 		log.Info("stopped while waiting for showback", "reason", err.Error())
 		return
 	}
@@ -156,7 +168,7 @@ func main() {
 				fail(err, "cannot create the dynamic client")
 			}
 			r := &childreader.Reader{
-				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
+				Cfg: childreader.Config{Org: *org, Source: *source, TagKeys: tags, TagResources: *tagResources, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
 					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
@@ -221,13 +233,16 @@ func isA[T error](err error) bool { var t T; return errors.As(err, &t) }
 // requiredCapabilities are the capabilities the configuration needs, in the order they are asked. A rollout makes the sampler send pieces
 // of a window, which a showback that predates them refuses (400) and the sender would drop; with a Lease every record carries the epoch
 // of the tenure (billing is fenced by it) and a showback that does not take the field would refuse every batch; samples need usageSamples.
-func requiredCapabilities(c *showback.Client, withLease, withSamples bool) []capability {
+func requiredCapabilities(c *showback.Client, withLease, withSamples, withResourceTags bool) []capability {
 	caps := []capability{{"usagePieces", c.CheckUsagePieces, isA[*showback.BelowFloorError]}}
 	if withLease {
 		caps = append(caps, capability{"usagePieceEpoch", c.CheckUsagePieceEpoch, isA[*showback.PieceEpochBelowFloorError]})
 	}
 	if withSamples {
 		caps = append(caps, capability{"usageSamples", c.CheckUsageSamples, isA[*showback.SamplesBelowFloorError]})
+	}
+	if withResourceTags {
+		caps = append(caps, capability{showback.ResourceTagsCapability, c.CheckResourceTags, isA[*showback.ResourceTagsBelowFloorError]})
 	}
 	return caps
 }

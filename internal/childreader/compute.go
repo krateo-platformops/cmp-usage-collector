@@ -203,6 +203,10 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			res = ResourceUnattributed
 		}
 		tags := map[string]string{"basis": r.Basis}
+		// The composition's configured tags (a key it lacks is not here, so its rows are untagged for that key). Never over a tag set below.
+		for k, v := range c.Tags[r.Bucket.CompositionID] {
+			tags[k] = v
+		}
 		if r.Bucket.CompositionID != "" {
 			tags["composition_id"] = r.Bucket.CompositionID
 		}

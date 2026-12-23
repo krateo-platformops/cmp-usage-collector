@@ -185,6 +185,11 @@ must still equal the price list's window.
   that cannot be asked at all (down, a refusal, an unreadable token file) is retried for 30s and then logged as an error, as before; it is
   never waited for. Showback must also have `SAMPLES_RETENTION_DAYS` set (it answers 503 otherwise).
 
+## Tags on the compute rows
+
+`childReader.tagKeys` (default none; at most 16 label keys) names the labels of a composition whose values are copied onto the compute usage
+rows of that composition as tags; the rules, the limits and what happens when a label changes are in [child-reader.md](child-reader.md#tags-the-labels-of-a-composition-on-its-usage-rows).
+
 ## Lease epoch
 
 With `lease.enabled` (the default), the child reader and the sandbox meter send their tenure of the Lease on every usage record (`piece_epoch`: the Lease's `leaseTransitions` at the instant they acquired it,
