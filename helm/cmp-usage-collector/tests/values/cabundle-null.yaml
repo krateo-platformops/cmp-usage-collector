@@ -1,0 +1,4 @@
+health:
+  clickhouse:
+    tls:
+      caBundle: null

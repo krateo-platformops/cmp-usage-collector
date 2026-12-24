@@ -1,0 +1,97 @@
+suite: optional encrypted connection to ClickHouse
+templates:
+  - templates/deployment.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://showback.krateo-system.svc:8080
+  health.clickhouse.existingSecret: x
+tests:
+  - it: renders no TLS setting, mount or volume by default
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content:
+            name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_CA_FILE
+            value: /etc/cmp-usage-collector/clickhouse-ca/ca.crt
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+      - lengthEqual:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          count: 1
+  - it: an https url alone changes no setting (system roots, as before)
+    set:
+      health.clickhouse.url: https://ch.test:8443
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+  - it: a CA and a server name with an https url
+    set:
+      health.clickhouse.url: https://ch.test:8443
+      health.clickhouse.tls.serverName: ch.test
+      health.clickhouse.tls.caBundle.configMap: internal-ca
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content:
+            name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_CA_FILE
+            value: /etc/cmp-usage-collector/clickhouse-ca/ca.crt
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content:
+            name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_SERVER_NAME
+            value: ch.test
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content:
+            name: clickhouse-ca
+            mountPath: /etc/cmp-usage-collector/clickhouse-ca
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: clickhouse-ca
+            configMap:
+              name: internal-ca
+              items:
+                - key: ca.crt
+                  path: ca.crt
+  - it: another key of the ConfigMap
+    set:
+      health.clickhouse.url: https://ch.test:8443
+      health.clickhouse.tls.caBundle.configMap: internal-ca
+      health.clickhouse.tls.caBundle.key: bundle.pem
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content:
+            name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_CA_FILE
+            value: /etc/cmp-usage-collector/clickhouse-ca/bundle.pem
+  - it: refuses a CA with an http url, naming the setting
+    set:
+      health.clickhouse.tls.caBundle.configMap: internal-ca
+    asserts:
+      - failedTemplate:
+          errorPattern: "health.clickhouse.tls.*not https"
+  - it: refuses a server name with an http url
+    set:
+      health.clickhouse.tls.serverName: ch.test
+    asserts:
+      - failedTemplate:
+          errorPattern: "health.clickhouse.tls.*not https"
+  - it: renders with health.clickhouse.tls null (an upgrade with --reuse-values carries old values without it)
+    values:
+      - values/tls-null.yaml
+    asserts:
+      - isKind: {of: Deployment}
+      - lengthEqual: {path: spec.template.spec.volumes, count: 1}
+      - lengthEqual: {path: "spec.template.spec.containers[0].volumeMounts", count: 1}
+  - it: renders with health.clickhouse.tls.caBundle null
+    values:
+      - values/cabundle-null.yaml
+    asserts:
+      - isKind: {of: Deployment}
+      - lengthEqual: {path: spec.template.spec.volumes, count: 1}

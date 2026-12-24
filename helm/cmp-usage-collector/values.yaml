@@ -202,6 +202,17 @@ health:
     existingSecret: clickhouse-usage-collector-credentials
     usernameKey: username
     passwordKey: password
+    # Encrypted connection to ClickHouse (optional, off by default). TLS is on when `url` is https://; the server
+    # certificate is then always verified against the system roots and, in addition, the CA below. Nothing here
+    # changes anything while both are empty. Setting either with an http:// url is refused.
+    tls:
+      # The name the server certificate must carry when it is not the host of `url`. Empty: the host of `url`.
+      serverName: ""
+      # A ConfigMap with a PEM CA to trust in addition to the system roots. It is mounted as a directory (no subPath)
+      # and read again for every new connection, so a changed ConfigMap is used without a restart.
+      caBundle:
+        configMap: ""
+        key: ca.crt
   # The platform Alert on failed health writes: it counts the "cmp.health.write_failed" error
   # lines (one per failed attempt, every `tick`). 5 in 15m = more than a minute of failure.
   alert:
