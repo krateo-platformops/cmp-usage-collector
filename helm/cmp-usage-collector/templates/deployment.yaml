@@ -1,5 +1,13 @@
 {{- if .Values.collector.enabled }}
 {{- $url := required "showback.url is required (the showback engine the records are posted to)" .Values.showback.url }}
+{{- $tlsName := "" }}
+{{- $caCM := "" }}
+{{- $caKey := "ca.crt" }}
+{{- /* Old values (helm upgrade --reuse-values) carry no tls block, and null is possible too: every step is nil-safe. */}}
+{{- with .Values.health }}{{- with .clickhouse }}{{- with .tls }}
+{{- $tlsName = .serverName | default "" }}
+{{- with .caBundle }}{{- $caCM = .configMap | default "" }}{{- $caKey = .key | default "ca.crt" }}{{- end }}
+{{- end }}{{- end }}{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -143,6 +151,19 @@ spec:
               value: {{ $hc.table | quote }}
             - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_BOOTSTRAP
               value: {{ $hc.bootstrapTable | quote }}
+            {{- if or $tlsName $caCM }}
+            {{- if not (hasPrefix "https://" (lower $hc.url)) }}
+            {{- fail "health.clickhouse.tls.serverName / caBundle are set but health.clickhouse.url is not https://; use an https url or clear them" }}
+            {{- end }}
+            {{- end }}
+            {{- if $tlsName }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_SERVER_NAME
+              value: {{ $tlsName | quote }}
+            {{- end }}
+            {{- if $caCM }}
+            - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_CA_FILE
+              value: {{ printf "/etc/cmp-usage-collector/clickhouse-ca/%s" (required "health.clickhouse.tls.caBundle.key must not be empty" $caKey) | quote }}
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -178,6 +199,11 @@ spec:
             - name: showback-token
               mountPath: /var/run/secrets/showback
               readOnly: true
+            {{- if and .Values.health.enabled $caCM }}
+            - name: clickhouse-ca
+              mountPath: /etc/cmp-usage-collector/clickhouse-ca
+              readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
@@ -189,6 +215,15 @@ spec:
                   audience: {{ .Values.showback.tokenAudience | quote }}
                   expirationSeconds: 3600
                   path: token
+        {{- if and .Values.health.enabled $caCM }}
+        # The CA of the ClickHouse server. A directory mount, no subPath: a changed ConfigMap shows up in the pod.
+        - name: clickhouse-ca
+          configMap:
+            name: {{ $caCM | quote }}
+            items:
+              - key: {{ $caKey | quote }}
+                path: {{ $caKey | quote }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

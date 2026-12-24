@@ -471,6 +471,28 @@
             "passwordKey": {
               "type": "string",
               "minLength": 1
+            },
+            "tls": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "serverName": {
+                  "type": "string"
+                },
+                "caBundle": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "configMap": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
             }
           }
         },

@@ -1,0 +1,3 @@
+health:
+  clickhouse:
+    tls: null

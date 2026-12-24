@@ -65,6 +65,8 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | `health.clickhouse.database` / `table` | `HEALTH_CLICKHOUSE_DATABASE` / `_TABLE` | `default` / `health_records` | plain identifiers |
 | `health.clickhouse.bootstrapTable` | `HEALTH_CLICKHOUSE_BOOTSTRAP` | `true` | create the table when missing (the emitter's DDL) |
 | `health.clickhouse.existingSecret` | `HEALTH_CLICKHOUSE_USERNAME` / `_PASSWORD` (secretKeyRef) | **required** while health is on | Secret in the release namespace with the collector's **own** ClickHouse user (`usernameKey`/`passwordKey`, default `username`/`password`); never `default`, refused at start |
+| `health.clickhouse.tls.caBundle {configMap, key}` | `HEALTH_CLICKHOUSE_CA_FILE` | empty (`key` defaults to `ca.crt`) | a CA to trust **in addition to** the system roots, for an `https://` ClickHouse URL; the ConfigMap is mounted as a directory and the file is read again for every new connection, so a changed CA needs no restart (each CA has its own connection pool, so a connection that was open when the file changed ends with its request and is not reused; the private transport ignores `HTTP_PROXY`/`HTTPS_PROXY`); a file that is missing, unreadable or without a certificate refuses the start, and one that goes bad later keeps the last good CA and is logged once |
+| `health.clickhouse.tls.serverName` | `HEALTH_CLICKHOUSE_SERVER_NAME` | empty | the name the server certificate must carry when it is not the host of the URL; setting it or a CA with an `http://` URL is refused |
 | `health.alert.enabled` / `interval` / `threshold` | – | `true` / `15m` / `5` | the platform Alert `<release>-health-writes` on `cmp.health.write_failed` log lines |
 
 ## The collector's ClickHouse user

@@ -92,6 +92,8 @@ func main() {
 	chURL := flag.String("health-clickhouse-url", env.String(e("HEALTH_CLICKHOUSE_URL"), "http://krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:8123"), "ClickHouse HTTP interface.")
 	chDB := flag.String("health-clickhouse-database", env.String(e("HEALTH_CLICKHOUSE_DATABASE"), "default"), "Database of the health table.")
 	chTable := flag.String("health-clickhouse-table", env.String(e("HEALTH_CLICKHOUSE_TABLE"), "health_records"), "Health table.")
+	chCAFile := flag.String("health-clickhouse-ca-file", env.String(e("HEALTH_CLICKHOUSE_CA_FILE"), ""), "A PEM file with a CA to trust in addition to the system roots for an https ClickHouse URL, read again for every new connection. Empty: the system roots only.")
+	chServerName := flag.String("health-clickhouse-server-name", env.String(e("HEALTH_CLICKHOUSE_SERVER_NAME"), ""), "The name the ClickHouse server certificate must carry when it is not the host of the URL. Empty: the host of the URL.")
 	chBootstrap := flag.Bool("health-clickhouse-bootstrap", env.Bool(e("HEALTH_CLICKHOUSE_BOOTSTRAP"), true), "Create the health table when missing (the emitter's bootstrapHealthTable).")
 	flag.Parse()
 
@@ -168,8 +170,18 @@ func main() {
 		}
 		healthCfg = &collector.HealthConfig{Interval: *healthInterval, Tick: *healthTick, PerChildTimeout: *healthPerChild,
 			ProbeTimeout: *healthProbe, Concurrency: *healthConc, Expected: exp}
+		chHTTP := &http.Client{Timeout: *httpTimeout}
+		// Only when a CA file or server name is given the ClickHouse client gets a transport of its own (never
+		// http.DefaultTransport); otherwise it keeps the default one and nothing changes.
+		tr, terr := health.NewTransport(health.TLSOptions{URL: *chURL, CAFile: *chCAFile, ServerName: *chServerName, Log: log.WithName("clickhouse-tls")})
+		if terr != nil {
+			fail(terr, fmt.Sprintf("health ClickHouse TLS (%s_HEALTH_CLICKHOUSE_CA_FILE, %s_HEALTH_CLICKHOUSE_SERVER_NAME)", envVarPrefix, envVarPrefix))
+		}
+		if tr != nil {
+			chHTTP.Transport = tr
+		}
 		healthSink = &health.Writer{URL: *chURL, Username: chUser, Password: chPass, Database: *chDB, Table: *chTable,
-			Bootstrap: *chBootstrap, HTTP: &http.Client{Timeout: *httpTimeout}}
+			Bootstrap: *chBootstrap, HTTP: chHTTP}
 	}
 
 	cfg, err := ctrl.GetConfig()
