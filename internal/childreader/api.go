@@ -106,16 +106,19 @@ type Child struct {
 // Parent is what the reader reads from the parent cluster.
 type Parent interface {
 	// Children lists the SelfserviceKrateo compositions of every served version, with and
-	// without status.childAccess.
-	Children(ctx context.Context) ([]Child, error)
+	// without status.childAccess. unlabelled holds the UIDs of the compositions the listing saw whose namespace carries no tenant label at
+	// this moment: they are not children now, but a child the reader already knows may be among them (its label is momentarily gone), and
+	// that is not a removal.
+	Children(ctx context.Context) (children []Child, unlabelled []string, err error)
 	// MeterDefinitions lists the valid definitions; invalid counts the ones skipped.
 	MeterDefinitions(ctx context.Context) (defs []MeterDefinition, invalid int, err error)
 	// SetMeterStatus merge-patches status.childrenWatched and status.objectsObserved of one
 	// MeterDefinition on its status subresource. It touches no other field: the conditions are
 	// showback's.
 	SetMeterStatus(ctx context.Context, name string, childrenWatched, objectsObserved int) error
-	// KindMap reads the blueprint records.
-	KindMap(ctx context.Context) (kinds map[string]KindEntry, err error)
+	// KindMap reads the blueprint records. unreadable names the blueprints whose record exists but cannot be read right now (their Kind is
+	// unknown, not gone): the reader keeps what it knew of them.
+	KindMap(ctx context.Context) (kinds map[string]KindEntry, unreadable []string, err error)
 	// Kubeconfig reads one key of one Secret by name. ErrNoCredential when it is not there.
 	Kubeconfig(ctx context.Context, namespace string, ref SecretRef) ([]byte, error)
 }

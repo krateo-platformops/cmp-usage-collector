@@ -57,6 +57,8 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    - a composition whose Kind is in no blueprint record is `_unattributed` with the id kept and tag
      `registry=unknown`; a pod without a known composition but with a mapped `krateo.io/composition-kind`
      label takes that blueprint, version empty, `registry=unknown`;
+   - the blueprint records are kept while an answer is empty or partial (a window is written only from a complete snapshot); a record that
+     cannot be read at the first reading after a start is unknown, so its Kind has no application until it is readable;
    - compositions of a blueprint whose record says `approved.metering: adapter` are skipped here (their
      adapter is their bill) and left out of the observed totals too, so the totals stay equal to the rows.
    - PVCs (`storage.pvc`, one row per storage class) follow their `krateo.io/composition-id` label, else

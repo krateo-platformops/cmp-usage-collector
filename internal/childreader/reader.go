@@ -161,8 +161,14 @@ type Reader struct {
 	states      map[types.UID]*childState
 	defs        []MeterDefinition
 	kinds       map[string]KindEntry
+	kindsReady  bool      // the blueprint records were read at least once by this process; no window is written from a snapshot before
+	unreadable  string    // the unreadable records last reported (log once per change)
+	emptySince  time.Time // since when the records read as empty while the mapping was not (zero: not now)
+	emptyLogged time.Time // when that state was last logged: once at first, then once an hour
 	lastRefresh time.Time
 	closing     map[string]struct{} // tenants whose rows must be ended (their child is gone)
+	absent      map[types.UID]int   // listings in a row that did not list a known child (a removal needs two, unless it was seen deleting)
+	gates       map[string]*logGate // conditions that last: logged at first, then once an hour
 	status      map[string]meterStatus
 	sem         chan struct{}
 	wg          sync.WaitGroup
@@ -273,6 +279,7 @@ func (r *Reader) Step(ctx context.Context) {
 		r.sem = make(chan struct{}, r.Cfg.Concurrency)
 		r.states = map[types.UID]*childState{}
 		r.closing = map[string]struct{}{}
+		r.absent = map[types.UID]int{}
 		r.status = map[string]meterStatus{}
 	}
 	due := r.lastRefresh.IsZero() || now.Sub(r.lastRefresh) >= r.Cfg.Refresh
@@ -315,14 +322,19 @@ func (r *Reader) Step(ctx context.Context) {
 }
 
 // refresh re-reads the children, the meter definitions and the blueprint records. A failed read
-// keeps what was known: a parent API blip never makes a child disappear.
+// keeps what was known: a parent API blip never makes a child disappear. An answer that is empty or partial
+// where the last known one was not is treated the same way: it keeps what was known and is reported.
 func (r *Reader) refresh(ctx context.Context) {
 	now := r.now()
-	children, err := r.Parent.Children(ctx)
+	children, unlabelled, err := r.Parent.Children(ctx)
 	if err != nil {
-		r.Log.Error(err, "cannot list the child compositions; keeping the known children")
+		if log, since := r.gate("children_list", true, now); log {
+			r.Log.Error(err, "cannot list the child compositions; keeping the known children", "since", since.Round(time.Second).String())
+		}
 		r.Metrics.refreshFail("children")
 	} else {
+		r.gate("children_list", false, now)
+		children = r.keepKnown(children, unlabelled)
 		r.applyChildren(ctx, children, now)
 		// Only a successful, complete listing is authoritative: a failed (or partial) one posts no roster, so an API blip never
 		// retires a live tenant.
@@ -338,14 +350,15 @@ func (r *Reader) refresh(ctx context.Context) {
 		r.mu.Unlock()
 		r.Metrics.setDefs(len(defs), invalid)
 	}
-	kinds, err := r.Parent.KindMap(ctx)
+	kinds, unreadable, err := r.Parent.KindMap(ctx)
 	if err != nil {
-		r.Log.Error(err, "cannot read the blueprint records; keeping the known mapping")
+		if log, since := r.gate("records_read", true, now); log {
+			r.Log.Error(err, "cannot read the blueprint records; keeping the known mapping", "since", since.Round(time.Second).String())
+		}
 		r.Metrics.refreshFail("records")
 	} else {
-		r.mu.Lock()
-		r.kinds = kinds
-		r.mu.Unlock()
+		r.gate("records_read", false, now)
+		r.applyKinds(kinds, unreadable)
 	}
 	r.mu.Lock()
 	r.lastRefresh = now
@@ -360,6 +373,131 @@ func (r *Reader) refresh(ctx context.Context) {
 			r.mu.Lock()
 			delete(r.closing, t)
 			r.mu.Unlock()
+		}
+	}
+}
+
+// keepKnown returns the listing with the children the reader already knows put back where the listing may be incomplete:
+//   - a composition that is listed but whose namespace has no tenant label at this moment is not a removal: its child keeps its state, its
+//     open windows and its rows;
+//   - a child that is not listed at all is removed only when the listing that leaves it out is confirmed by the next one, unless the
+//     child was seen deleting (a deletion timestamp): a listing that comes back empty or shorter for one read (a composition kind
+//     changing version, for instance) is not a fact until it is read twice. The first time it is kept, counted and logged.
+func (r *Reader) keepKnown(children []Child, unlabelled []string) []Child {
+	listed := map[types.UID]bool{}
+	for _, c := range children {
+		listed[types.UID(c.UID)] = true
+	}
+	lost := map[types.UID]bool{}
+	for _, uid := range unlabelled {
+		lost[types.UID(uid)] = true
+	}
+	out := append([]Child(nil), children...)
+	r.mu.Lock()
+	keptLabel, keptAbsent := 0, 0
+	for uid, st := range r.states {
+		if listed[uid] {
+			delete(r.absent, uid)
+			continue
+		}
+		st.mu.Lock()
+		known := st.child
+		st.mu.Unlock()
+		switch {
+		case lost[uid]:
+			out = append(out, known)
+			keptLabel++
+		case known.Deleting != nil:
+			delete(r.absent, uid)
+		default:
+			r.absent[uid]++
+			if r.absent[uid] < 2 {
+				out = append(out, known)
+				keptAbsent++
+			} else {
+				delete(r.absent, uid)
+			}
+		}
+	}
+	r.mu.Unlock()
+	now := r.now()
+	logLabel, sinceLabel := r.gate("children_unlabelled", keptLabel > 0, now)
+	if keptLabel > 0 {
+		r.Metrics.refreshFail("children_unlabelled")
+		if logLabel {
+			r.Log.Error(errors.New("namespace without tenant label"), "a known child is listed without its tenant label; keeping it, nothing is removed", "children", keptLabel, "since", sinceLabel.Round(time.Second).String())
+		}
+	}
+	logAbsent, sinceAbsent := r.gate("children_shrunk", keptAbsent > 0, now)
+	if keptAbsent > 0 {
+		r.Metrics.refreshFail("children_shrunk")
+		if logAbsent {
+			r.Log.Error(errors.New("listing without a known child"), "a known child is not in the listing; kept until the next listing confirms it", "children", keptAbsent, "since", sinceAbsent.Round(time.Second).String())
+		}
+	}
+	return out
+}
+
+// applyKinds replaces the Kind -> blueprint mapping with a fresh read, except where the read is empty or partial. unreadable names the
+// blueprints whose record exists but cannot be read now (for instance while it is rewritten): their Kinds stay as they were. An empty
+// read where the mapping was not empty is not a fact either (all records gone at once is a failed read): the known mapping stays.
+func (r *Reader) applyKinds(kinds map[string]KindEntry, unreadable []string) {
+	r.mu.Lock()
+	known := r.kinds
+	r.mu.Unlock()
+	next := kinds
+	partial := false
+	if len(unreadable) > 0 {
+		bad := map[string]bool{}
+		for _, n := range unreadable {
+			bad[n] = true
+		}
+		next = make(map[string]KindEntry, len(kinds))
+		for k, e := range kinds {
+			next[k] = e
+		}
+		for k, e := range known {
+			if _, ok := next[k]; !ok && bad[e.Blueprint] {
+				next[k] = e
+				partial = true
+			}
+		}
+	}
+	emptied := len(kinds) == 0 && len(unreadable) == 0 && len(known) > 0
+	if emptied {
+		next = known
+	}
+	r.mu.Lock()
+	r.kinds, r.kindsReady = next, true
+	now := r.now()
+	var since time.Duration
+	logEmpty := false
+	if emptied {
+		if r.emptySince.IsZero() {
+			r.emptySince = now
+		}
+		since = now.Sub(r.emptySince)
+		if r.emptyLogged.IsZero() || now.Sub(r.emptyLogged) >= time.Hour {
+			r.emptyLogged, logEmpty = now, true
+		}
+	} else {
+		r.emptySince, r.emptyLogged = time.Time{}, time.Time{}
+	}
+	report := strings.Join(unreadable, ",")
+	changed := report != r.unreadable
+	r.unreadable = report
+	r.mu.Unlock()
+	if emptied {
+		r.Metrics.refreshFail("records_empty")
+		if logEmpty {
+			// Logged at first and then once an hour, with the time since when, so that a state that does not end is not silent.
+			r.Log.Error(errors.New("blueprint records read as empty"), "the blueprint records are empty where they were not; keeping the known mapping", "known", len(known), "since", since.Round(time.Second).String())
+		}
+	}
+	if len(unreadable) > 0 {
+		r.Metrics.refreshFail("records_partial")
+		if changed {
+			r.Log.Error(errors.New("blueprint records not readable"), "some blueprint records cannot be read now; keeping what was known of their Kinds", "records", len(unreadable), "kept", partial)
 		}
 	}
 }
@@ -514,8 +652,19 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	child := st.child
 	st.mu.Unlock()
 	r.mu.Lock()
-	defs, kinds := r.defs, r.kinds
+	defs, kinds, ready := r.defs, r.kinds, r.kindsReady
 	r.mu.Unlock()
+	if !ready {
+		// A window is written only from a complete snapshot. Until the blueprint records have been read once, a pod that names its
+		// composition only by Kind cannot be attributed, and it must not be written as "no application": nothing is sampled, the poll
+		// is retried at its next time.
+		r.Metrics.poll("incomplete")
+		if log, since := r.gate("records_not_read", true, now); log {
+			r.Log.Error(errors.New("blueprint records not read yet"), "snapshot not taken: a window is written only from a complete snapshot", "tenant", child.Tenant, "since", since.Round(time.Second).String())
+		}
+		return
+	}
+	r.gate("records_not_read", false, now)
 
 	var snap *snapshot
 	var fail *Failure
@@ -788,4 +937,30 @@ func unit() float64 {
 		return 0.5
 	}
 	return float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
+}
+
+// logGate is a condition that lasts: it is logged when it starts and then once an hour, with the time since when. The counters count every time.
+type logGate struct{ since, last time.Time }
+
+// gate reports whether a condition that is active at now is to be logged; an inactive condition is forgotten, so its next start logs again.
+func (r *Reader) gate(key string, active bool, now time.Time) (log bool, since time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !active {
+		delete(r.gates, key)
+		return false, 0
+	}
+	if r.gates == nil {
+		r.gates = map[string]*logGate{}
+	}
+	g := r.gates[key]
+	if g == nil {
+		r.gates[key] = &logGate{since: now, last: now}
+		return true, 0
+	}
+	if now.Sub(g.last) >= time.Hour {
+		g.last = now
+		return true, now.Sub(g.since)
+	}
+	return false, now.Sub(g.since)
 }

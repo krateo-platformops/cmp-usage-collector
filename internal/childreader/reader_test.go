@@ -392,7 +392,12 @@ func TestRemovedChildEndsItsOpenRows(t *testing.T) {
 	e.r.Wait()
 	e.sink.revs = nil
 	e.parent.children = nil
-	e.minute()
+	e.minute() // one listing without the child is not yet a removal
+	if len(e.r.states) != 1 {
+		t.Fatal("a child missing from one listing was removed at once")
+	}
+	e.sink.revs = nil
+	e.minute() // the second one confirms it
 	if len(e.sink.revs) != 1 || e.sink.revs[0].EndedAt == nil || !e.sink.revs[0].EndedEstimated {
 		t.Errorf("%+v", e.sink.revs)
 	}
@@ -513,6 +518,10 @@ func TestRosterListsTheLiveTenants(t *testing.T) {
 	e.parent.children = keep
 	e.parent.mu.Unlock()
 	e.minute()
+	if first := e.sink.rosters[len(e.sink.rosters)-1]; strings.Join(first.Tenants, ",") != "alice,bob" {
+		t.Errorf("a child missing from one listing left the roster at once: %+v", first)
+	}
+	e.minute() // the second listing confirms it
 	last := e.sink.rosters[len(e.sink.rosters)-1]
 	if strings.Join(last.Tenants, ",") != "alice" {
 		t.Errorf("%+v", last)
@@ -521,6 +530,7 @@ func TestRosterListsTheLiveTenants(t *testing.T) {
 	e.parent.mu.Lock()
 	e.parent.children = nil
 	e.parent.mu.Unlock()
+	e.minute()
 	e.minute()
 	last = e.sink.rosters[len(e.sink.rosters)-1]
 	if last.Tenants == nil || len(last.Tenants) != 0 {

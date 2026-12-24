@@ -32,11 +32,11 @@ type Metrics struct {
 // NewMetrics registers the counters on reg (nil registers nothing).
 func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
-		polls:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_polls_total", Help: "Child snapshots by result: ok, or the failure class (unreachable, unauthorized, forbidden_kind, no_credential)."}, []string{"result"}),
+		polls:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_polls_total", Help: "Child snapshots by result: ok, incomplete (not taken: the blueprint records were not read yet), or the failure class (unreachable, unauthorized, forbidden_kind, no_credential)."}, []string{"result"}),
 		children:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_children", Help: "Compositions that stand for a tenant child."}),
 		defs:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_meter_definitions", Help: "Valid MeterDefinitions in use."}),
 		defsInvalid: prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_meter_definitions_invalid", Help: "MeterDefinitions skipped because they do not parse."}),
-		refreshF:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_refresh_failures_total", Help: "Failed reads of the parent (children, meterdefinitions, records)."}, []string{"what"}),
+		refreshF:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_refresh_failures_total", Help: "Failed or doubtful reads of the parent: children, meterdefinitions, records, records_empty (read empty where it was not, kept), records_partial (records not readable now, kept), children_unlabelled (a known child listed without its tenant label, kept), children_shrunk (a known child missing from one listing, kept until the next confirms)."}, []string{"what"}),
 		postF:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_post_failures_total", Help: "Failed calls to showback."}, []string{"kind"}),
 		windows:     prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_windows_written_total", Help: "Compute windows posted."}),
 		records:     prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_records_posted_total", Help: "Compute usage records posted."}),

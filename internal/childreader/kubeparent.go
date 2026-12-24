@@ -61,10 +61,10 @@ var ErrCompositionKindNotServed = errors.New("composition kind is not served by 
 // assumed: the kind is listed in each version that serves it and the answers are merged by UID,
 // preferring the version in which status.childAccess is present (an older schema version may
 // prune it).
-func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
+func (p *KubeParent) Children(ctx context.Context) ([]Child, []string, error) {
 	groups, err := p.Disc.ServerGroups()
 	if err != nil {
-		return nil, fmt.Errorf("discovery: %w", err)
+		return nil, nil, fmt.Errorf("discovery: %w", err)
 	}
 	var gvrs []schema.GroupVersionResource
 	for _, g := range groups.Groups {
@@ -75,7 +75,7 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 			l, err := p.Disc.ServerResourcesForGroupVersion(v.GroupVersion)
 			if err != nil {
 				// A version that cannot be discovered may hold children: the listing is not complete.
-				return nil, fmt.Errorf("discovery of %s: %w", v.GroupVersion, err)
+				return nil, nil, fmt.Errorf("discovery of %s: %w", v.GroupVersion, err)
 			}
 			for _, r := range l.APIResources {
 				if r.Kind == p.kind() && r.Namespaced {
@@ -88,13 +88,14 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 	if len(gvrs) == 0 {
 		// No served version found: the kind may be mid-roll (a CRD rewrite), so "no children" cannot be told from "not served". An error
 		// keeps the known children and posts no roster; an empty roster is only a kind that is served and listed with zero items.
-		return nil, ErrCompositionKindNotServed
+		return nil, nil, ErrCompositionKindNotServed
 	}
 	tenants, err := p.tenantNamespaces(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byUID := map[string]Child{}
+	unlabelled := map[string]bool{}
 	for _, gvr := range gvrs {
 		var items []unstructured.Unstructured
 		opts := metav1.ListOptions{Limit: pageSize}
@@ -114,11 +115,12 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 		if lerr != nil {
 			// A version that cannot be listed may hold children: a partial listing is a failed one (the reader keeps the known children
 			// and posts no roster).
-			return nil, fmt.Errorf("list %s (%s): %w", p.kind(), gvr.Version, lerr)
+			return nil, nil, fmt.Errorf("list %s (%s): %w", p.kind(), gvr.Version, lerr)
 		}
 		for i := range items {
 			c, ok := parseChild(&items[i], tenants)
 			if !ok {
+				unlabelled[string(items[i].GetUID())] = true
 				continue
 			}
 			if prev, seen := byUID[c.UID]; seen && (prev.Access != nil || c.Access == nil) {
@@ -132,7 +134,14 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, error) {
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UID < out[j].UID })
-	return out, nil
+	var un []string
+	for uid := range unlabelled {
+		if _, labelled := byUID[uid]; !labelled {
+			un = append(un, uid)
+		}
+	}
+	sort.Strings(un)
+	return out, un, nil
 }
 
 func (p *KubeParent) tenantNamespaces(ctx context.Context) (map[string]string, error) {
@@ -231,16 +240,16 @@ func (p *KubeParent) SetMeterStatus(ctx context.Context, name string, childrenWa
 }
 
 // KindMap implements Parent.
-func (p *KubeParent) KindMap(ctx context.Context) (map[string]KindEntry, error) {
+func (p *KubeParent) KindMap(ctx context.Context) (map[string]KindEntry, []string, error) {
 	l, err := p.CS.CoreV1().ConfigMaps(p.recordsNS()).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("list blueprint records: %w", err)
+		return nil, nil, fmt.Errorf("list blueprint records: %w", err)
 	}
 	out := map[string]KindEntry{}
 	for kind, e := range blueprintindex.BuildKindMap(l.Items) {
 		out[kind] = KindEntry{Blueprint: e.Blueprint, Adapter: e.Metering == blueprintindex.ModeAdapter}
 	}
-	return out, nil
+	return out, blueprintindex.UnreadableRecords(l.Items), nil
 }
 
 // Kubeconfig implements Parent: a get of one Secret by name (the collector holds `get` on these
