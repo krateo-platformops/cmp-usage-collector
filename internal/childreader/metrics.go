@@ -27,6 +27,7 @@ type Metrics struct {
 	metricsFB   prometheus.Counter
 	samplesW    prometheus.Counter
 	samplesSkip *prometheus.CounterVec
+	reqDefaults *prometheus.GaugeVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -46,9 +47,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		metricsFB:   prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_pod_metrics_fallback_total", Help: "Snapshots that fell back to requests because pod metrics could not be read."}),
 		samplesW:    prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_samples_posted_total", Help: "One-minute utilization sample rows posted (a monitoring series, never rated)."}),
 		samplesSkip: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_samples_skipped_total", Help: "One-minute samples not written, by reason: partial (the minute was covered by two holders of the lease, or part of it unsampled), dropped (showback unreachable past the late limit), refused (showback refused them). Never zero-filled."}, []string{"reason"}),
+		reqDefaults: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_request_defaults_children", Help: "Children by the state of the request defaults (requestDefaults on): applied (a LimitRange default is in use), none (the namespace has no LimitRange default), unreadable (the read was refused or failed: the last known defaults are kept, or none are applied and the figure is lower), several (more than one LimitRange of the namespace sets the same resource: the lowest is used, so the figure can be lower than what the parent reserved; also counted in applied)."}, []string{"state"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB)
+		reg.MustRegister(m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB, m.reqDefaults)
 	}
 	return m
 }
@@ -66,3 +68,10 @@ func (m *Metrics) gaps(n int)              { m.gapsC.Add(float64(n)) }
 func (m *Metrics) revisions(n int)         { m.revs.Add(float64(n)) }
 func (m *Metrics) extractFailed(n int)     { m.extractF.Add(float64(n)) }
 func (m *Metrics) metricsFallback()        { m.metricsFB.Inc() }
+
+func (m *Metrics) setRequestDefaults(applied, none, unreadable, several int) {
+	m.reqDefaults.WithLabelValues("applied").Set(float64(applied))
+	m.reqDefaults.WithLabelValues("none").Set(float64(none))
+	m.reqDefaults.WithLabelValues("unreadable").Set(float64(unreadable))
+	m.reqDefaults.WithLabelValues("several").Set(float64(several))
+}

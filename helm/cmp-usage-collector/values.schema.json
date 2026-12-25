@@ -708,6 +708,16 @@
         "dryRun": {
           "type": "boolean"
         },
+        "requestDefaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Count the parent's LimitRange default request for a container of a child that states none (docs/child-reader.md). Off by default: nothing is read and no right is added.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
         "secretAccess": {
           "type": "string",
           "enum": [

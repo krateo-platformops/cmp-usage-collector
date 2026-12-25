@@ -496,6 +496,7 @@ func TestEveryFieldOfARowIsInTheIDOrMerged(t *testing.T) {
 		{"Scope (in the id, when no composition)", []Row{mk(Bucket{Blueprint: "x", Scope: "ns-a/x"}, MetricCPU, ""), mk(Bucket{Blueprint: "x", Scope: "ns-b/x"}, MetricCPU, "")}, 2},
 		{"Metric (in the id)", []Row{mk(base, MetricCPU, ""), mk(base, MetricMemory, "")}, 2},
 		{"Class (in the id, volumes)", []Row{mk(base, MetricPVC, "fast"), mk(base, MetricPVC, "slow")}, 2},
+		{"Defaulted (not in the id, a tag)", []Row{mk(base, MetricCPU, ""), {Bucket: base, Metric: MetricCPU, Unit: UnitCore, Quantity: 1, Basis: BasisRequests, Defaulted: true}}, 1},
 	}
 	for _, tc := range cases {
 		recs := UsageRecords(Closed{Start: win, End: win.Add(5 * time.Minute), PieceStart: win, PieceEnd: win.Add(5 * time.Minute), Rows: tc.rows}, "org", "host-meter", "alice")
@@ -508,6 +509,9 @@ func TestEveryFieldOfARowIsInTheIDOrMerged(t *testing.T) {
 		}
 		if len(recs) != tc.want {
 			t.Errorf("%s: %d records, want %d", tc.field, len(recs), tc.want)
+		}
+		if strings.HasPrefix(tc.field, "Defaulted") && (len(recs) != 1 || recs[0].Tags[TagDefaults] != TagDefaultsLimitRange) {
+			t.Errorf("%s: the merged record lost the tag: %+v", tc.field, recs)
 		}
 	}
 }

@@ -366,6 +366,15 @@ childReader:
     namespace: krateo-blueprint-records
   # Compute and log, post nothing.
   dryRun: false
+  # Count what the parent cluster keeps free for a container that states no request. The parent writes the default of the
+  # namespace's LimitRange (defaultRequest) into ITS copy of the pod; inside the child nothing states it, so the container counts
+  # as 0 although the room is reserved. On: the reader reads the LimitRanges of the namespace each child's composition lives in
+  # (the right `get`, `list` on limitranges is added to the reader's ClusterRole, and only then) and counts the default for each
+  # container and resource that states no request. Init containers stay out. A row that has such a container carries the tag
+  # krateo.io/request-defaults=limitrange. Switch it on only with a showback release that knows this tag as one of the platform's own (it would otherwise be listed as a tag of the customer); the release notes of that showback name it. Off (default): nothing is read, no right is added, every figure is what it was. Turning it on raises
+  # the amounts from the next window on; windows already written are not changed.
+  requestDefaults:
+    enabled: false
   # Reading the credential Secret named by status.childAccess is granted per tenant, never
   # cluster-wide:
   #   kyverno: a Kyverno GeneratingPolicy generates, in each tenant namespace, a Role allowing `get`
