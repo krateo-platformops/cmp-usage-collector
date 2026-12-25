@@ -242,3 +242,57 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
           value: /readyz
+  - it: requestDefaults on adds exactly get and list on limitranges, and nothing else, to the ClusterRole
+    set:
+      childReader.enabled: true
+      childReader.requestDefaults.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [namespaces]
+              verbs: [get, list]
+            - apiGroups: ["composition.krateo.io"]
+              resources: ["selfservicekrateoes"]
+              verbs: [list, watch]
+            - apiGroups: [showback.krateo.io]
+              resources: [meterdefinitions]
+              verbs: [list, watch]
+            - apiGroups: [showback.krateo.io]
+              resources: [meterdefinitions/status]
+              verbs: [patch]
+            - apiGroups: [""]
+              resources: [limitranges]
+              verbs: [get, list]
+  - it: requestDefaults on sets the variable, off sets none
+    set:
+      childReader.enabled: true
+      childReader.requestDefaults.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_REQUEST_DEFAULTS
+            value: "true"
+  - it: requestDefaults off (the default) renders no such variable
+    set:
+      childReader.enabled: true
+    template: templates/child-reader.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_REQUEST_DEFAULTS
+            value: "true"

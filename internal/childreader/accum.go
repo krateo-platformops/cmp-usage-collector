@@ -21,6 +21,13 @@ const (
 	BasisRequests = "requests" // requested only: no pod metrics for at least one contributing pod
 )
 
+// The tag a compute row carries when some container in it had its request from the default of the namespace's LimitRange on the parent
+// (requestDefaults on). Absent otherwise.
+const (
+	TagDefaults           = "krateo.io/request-defaults"
+	TagDefaultsLimitRange = "limitrange"
+)
+
 // Bucket is the attribution of a quantity: one row per bucket, window and metric.
 type Bucket struct {
 	// CompositionID is "" for usage no composition owns.
@@ -42,6 +49,8 @@ type PodObs struct {
 	// CPU is cores and MemGiB is GiB: max(requested, used) when HasUsed, else requested.
 	CPU, MemGiB float64
 	HasUsed     bool
+	// Defaulted: at least one container of the pod stated no request and has the namespace default in CPU or MemGiB.
+	Defaulted bool
 }
 
 // PVCObs is one Bound PersistentVolumeClaim in one sample.
@@ -58,8 +67,9 @@ type pvcKey struct {
 }
 
 type bAcc struct {
-	cpu, mem float64 // value x seconds
-	allUsed  bool
+	cpu, mem  float64 // value x seconds
+	allUsed   bool
+	defaulted bool
 }
 
 type window struct {
@@ -81,6 +91,8 @@ type Row struct {
 	Class    string // storage class for storage.pvc, else ""
 	Quantity float64
 	Basis    string
+	// Defaulted: some container of the bucket had its request from the namespace default (requestDefaults on).
+	Defaulted bool
 }
 
 // Closed is one closed window, or the piece of it one process sampled.
@@ -153,6 +165,19 @@ func overlap(a0, a1, w0, w1 time.Time) float64 {
 	return a1.Sub(a0).Seconds()
 }
 
+// CoverStart is the instant from which a sample taken at t would cover: the previous sample when it is continuous with t, otherwise one
+// Poll back (the same rule as Add, without the NotBefore bound).
+func (a *Accumulator) CoverStart(t time.Time) time.Time {
+	maxGap := a.MaxGap
+	if maxGap <= 0 {
+		maxGap = 2 * a.Poll
+	}
+	if !a.prev.IsZero() && t.Sub(a.prev) > 0 && t.Sub(a.prev) <= maxGap {
+		return a.prev
+	}
+	return t.Add(-a.Poll)
+}
+
 // Add folds one sample taken at t.
 func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs) {
 	cover := a.Poll
@@ -208,6 +233,7 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs) {
 			w.totCPU += p.CPU * s
 			w.totMem += p.MemGiB * s
 			b.allUsed = b.allUsed && p.HasUsed
+			b.defaulted = b.defaulted || p.Defaulted
 		}
 		for _, v := range pvcs {
 			s := overlap(maxTime(c0, v.Start), t, ws, we)
@@ -299,8 +325,8 @@ func (a *Accumulator) close(ws, we time.Time, w *window) Closed {
 				basis = BasisMax
 			}
 			c.Rows = append(c.Rows,
-				Row{Bucket: b, Metric: MetricCPU, Unit: UnitCore, Quantity: v.cpu / win, Basis: basis},
-				Row{Bucket: b, Metric: MetricMemory, Unit: UnitGiB, Quantity: v.mem / win, Basis: basis})
+				Row{Bucket: b, Metric: MetricCPU, Unit: UnitCore, Quantity: v.cpu / win, Basis: basis, Defaulted: v.defaulted},
+				Row{Bucket: b, Metric: MetricMemory, Unit: UnitGiB, Quantity: v.mem / win, Basis: basis, Defaulted: v.defaulted})
 		}
 	}
 	for k, v := range w.pvc {

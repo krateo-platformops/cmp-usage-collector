@@ -57,6 +57,9 @@ type Config struct {
 	PlatformNamespaces []string
 	PlatformNamespace  string
 	PlatformBlueprint  string
+	// RequestDefaults turns on the parent's LimitRange defaults for a container that states no request (docs/child-reader.md,
+	// "Requests the parent adds"). Off: nothing is read and every figure is what it was.
+	RequestDefaults bool
 	// DryRun computes and logs, posts nothing.
 	DryRun bool
 	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
@@ -186,6 +189,9 @@ type childState struct {
 
 	acc     *Accumulator
 	pending []Closed
+
+	// reqDef: the parent's request defaults for this child's namespace (Config.RequestDefaults).
+	reqDef requestDefaultsState
 
 	// The one-minute sample accumulator and its closed minutes, nil/empty when SampleWindow is 0.
 	sacc     *Accumulator
@@ -360,6 +366,7 @@ func (r *Reader) refresh(ctx context.Context) {
 		r.gate("records_read", false, now)
 		r.applyKinds(kinds, unreadable)
 	}
+	r.refreshRequestDefaults(ctx, now)
 	r.mu.Lock()
 	r.lastRefresh = now
 	tenants := make([]string, 0, len(r.closing))
@@ -666,6 +673,22 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 	r.gate("records_not_read", false, now)
 
+	if r.Cfg.RequestDefaults {
+		// With the defaults on, the first read of the child's namespace decides what a container that states no request counts as: a
+		// snapshot is not taken before it has answered (an answer of "refused" counts: it is shown, see refreshRequestDefaults).
+		st.mu.Lock()
+		waiting := !st.reqDef.known && !st.reqDef.unreadable
+		st.mu.Unlock()
+		if waiting {
+			r.Metrics.poll("incomplete")
+			if log, since := r.gate("limitranges-not-read/"+child.Tenant, true, now); log {
+				r.Log.Info("snapshot not taken yet: the request defaults of the child's namespace are not read yet", "tenant", child.Tenant, "since", since.Round(time.Second).String())
+			}
+			return
+		}
+		r.gate("limitranges-not-read/"+child.Tenant, false, now)
+	}
+
 	var snap *snapshot
 	var fail *Failure
 	for attempt := 0; attempt < 2; attempt++ {
@@ -702,6 +725,17 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	st.mu.Unlock()
 
 	rs, cinfo, comps := r.resolve(child, snap, kinds)
+	if r.Cfg.RequestDefaults {
+		win := int64(r.Cfg.Window / time.Second)
+		if win <= 0 {
+			win = 300
+		}
+		st.mu.Lock()
+		// A sample covers the time since the previous one, so a change acts from the first sample that covers only the new window.
+		d := st.reqDef.defaultsFor(st.acc.CoverStart(now).Unix(), win)
+		st.mu.Unlock()
+		rs.defaults = &d
+	}
 
 	// Compute.
 	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
@@ -963,4 +997,68 @@ func (r *Reader) gate(key string, active bool, now time.Time) (log bool, since t
 		return true, now.Sub(g.since)
 	}
 	return false, now.Sub(g.since)
+}
+
+// refreshRequestDefaults reads, for every child, the LimitRange defaults of the namespace its composition lives in on the parent (where
+// the child's pods run). A read that is refused or fails keeps the last known defaults (none when there never were any), is counted in
+// child_reader_refresh_failures_total{what="limitranges"} and in child_reader_request_defaults_children{state="unreadable"}, and is
+// logged at first and then once an hour: the figure is then what it was without the defaults, never silently so.
+func (r *Reader) refreshRequestDefaults(ctx context.Context, now time.Time) {
+	if !r.Cfg.RequestDefaults {
+		return
+	}
+	lr, canRead := r.Parent.(LimitRangeReader)
+	win := int64(r.Cfg.Window / time.Second)
+	if win <= 0 {
+		win = 300
+	}
+	r.mu.Lock()
+	sts := make([]*childState, 0, len(r.states))
+	for _, st := range r.states {
+		sts = append(sts, st)
+	}
+	r.mu.Unlock()
+	applied, none, unreadable, several := 0, 0, 0, 0
+	for _, st := range sts {
+		st.mu.Lock()
+		ns, tenant := st.child.Namespace, st.child.Tenant
+		st.mu.Unlock()
+		var d RequestDefaults
+		var err error
+		switch {
+		case !canRead:
+			err = errors.New("the parent reader cannot read LimitRanges")
+		case ns == "":
+			err = errors.New("the child's composition names no namespace")
+		default:
+			d, err = lr.LimitRangeDefaults(ctx, ns)
+		}
+		st.mu.Lock()
+		if err != nil {
+			st.reqDef.refuse()
+			st.mu.Unlock()
+			unreadable++
+			r.Metrics.refreshFail("limitranges")
+			if log, since := r.gate("limitranges/"+tenant, true, now); log {
+				r.Log.Error(err, "cannot read the LimitRanges of the child's namespace; keeping the last known request defaults (none if there were none): the figure is lower by what the defaults would add", "tenant", tenant, "namespace", ns, "since", since.Round(time.Second).String())
+			}
+			continue
+		}
+		st.reqDef.adopt(d, now.Unix(), win)
+		if d.Several {
+			several++
+		}
+		have := st.reqDef.active.Any() || (st.reqDef.next != nil && st.reqDef.next.Any())
+		st.mu.Unlock()
+		r.gate("limitranges/"+tenant, false, now)
+		if log, since := r.gate("limitranges-several/"+tenant, d.Several, now); log {
+			r.Log.Info("more than one LimitRange of the child's namespace sets the same request default: the lowest is counted, so the figure can be lower than what the parent reserved (one LimitRange per namespace gives the exact figure)", "tenant", tenant, "namespace", ns, "since", since.Round(time.Second).String())
+		}
+		if have {
+			applied++
+		} else {
+			none++
+		}
+	}
+	r.Metrics.setRequestDefaults(applied, none, unreadable, several)
 }

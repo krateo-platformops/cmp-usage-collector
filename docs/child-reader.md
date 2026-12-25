@@ -98,6 +98,21 @@ When a child's composition disappears from the parent, its open ledger rows are 
 parent read that fails keeps every known child. A reader that was down while a child was removed does
 not know it: end such rows with showback's admin tools.
 
+## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
+
+The compute figure of a window is, for every running pod the child lists, the larger of what its regular containers request and what the pod metrics say they used. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.
+
+With the switch on:
+- the reader reads, per child, the LimitRanges of the namespace its composition lives in on the parent (the namespace of the composition object it already reads), every refresh (default 1 minute). A namespace without a LimitRange is an answer: nothing to add. Needs `get` and `list` on `limitranges` (cluster-wide, read-only), added to the reader's ClusterRole only with the switch on.
+- a container of a regular container list that has no entry in `resources.requests` for a resource gets the default for that resource; a request written as 0 is a stated request and stays 0; a container with a limit and no request has the limit as its request. Where several LimitRanges set the same resource, the lowest value is taken (the apiserver applies one of them, not always the same one, so the lowest is what was reserved whichever applied). **With more than one LimitRange setting the same resource in a namespace the figure can be lower than what the parent reserved; with one LimitRange per namespace it is exact.** Measured against a real apiserver: with one LimitRange per namespace the figure equalled what the server applied for every pod; with several (35 pods) it was never above it and was below it for 6 of them, by 25 to 50 percent of that pod's CPU and not at all for memory. A namespace like that is counted in `child_reader_request_defaults_children{state="several"}` (also in `applied`) and logged once, then once an hour. **Init and ephemeral containers stay out, as they always were**, whatever the parent adds to them.
+- a row that has at least one such container carries the tag `krateo.io/request-defaults=limitrange` (next to `basis`), so the amounts that moved can be found in the store. The tag is one of the platform's own: switch the option on only with a showback release that knows it as such (an older showback lists it as a tag of the customer).
+- a change of a LimitRange acts from the next window on (never inside the window being accumulated). A child whose namespace has not been read once is not sampled until it has been (so that no window starts from a lower figure by accident).
+- a read that is refused or fails keeps the last known defaults, or none if there were none, counts `child_reader_refresh_failures_total{what="limitranges"}`, shows the child in `child_reader_request_defaults_children{state="unreadable"}` and is logged at first and then once an hour: the figure is then the one without defaults, and says so.
+- limits: a pod created before the LimitRange existed (or before its values changed) got the old default on the parent while the reader applies today's; a `min`, a `max` or a ratio in a LimitRange never raises a request and is not read; a request set on the parent by a mutating policy is not seen.
+- with the switch off nothing is read, no right is added and every figure, row and tag is what it was.
+
+The rule is Kubernetes' own, checked against a real apiserver: `internal/childreader/kindcheck_test.go` (build tag `kindcheck`, `KUBECONFIG` of a kind cluster) creates LimitRanges (one, default-limit only, request and limit, cpu only, max only, pod-type, none, two in both creation orders with the larger value on either name, two with disjoint resources) and pods (bare, cpu only, memory only, both, zero, limit only, two containers), and compares the requests the apiserver stored with what `DefaultsFromLimitRanges` and `effectiveRequests` compute.
+
 ## MeterDefinition semantics
 
 | Field | Behaviour |

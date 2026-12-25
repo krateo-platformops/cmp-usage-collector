@@ -2,11 +2,13 @@ package childreader
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -186,8 +188,30 @@ func (k *KubeChild) PVCs(ctx context.Context) ([]corev1.PersistentVolumeClaim, e
 }
 
 // Compositions implements ChildAPI. A kind served in several versions is read once, at the
-// version the server lists first.
+// version the server lists first. A listing that answers NotFound reads a version that is no longer
+// served (a kind's older version is dropped on an update): the cached discovery is forgotten and the
+// listing is tried once more with a fresh one. Any other error, and a second NotFound, is the failure.
 func (k *KubeChild) Compositions(ctx context.Context) ([]unstructured.Unstructured, error) {
+	out, err := k.compositionsOnce(ctx)
+	var nf *listNotFound
+	if errors.As(err, &nf) {
+		k.forget()
+		if out, err = k.compositionsOnce(ctx); errors.As(err, &nf) {
+			return nil, classify(nf.err, nf.what)
+		}
+	}
+	return out, err
+}
+
+// listNotFound is a listing that answered NotFound: the version it read is not served (any more).
+type listNotFound struct {
+	err  error
+	what string
+}
+
+func (e *listNotFound) Error() string { return e.what + ": " + e.err.Error() }
+
+func (k *KubeChild) compositionsOnce(ctx context.Context) ([]unstructured.Unstructured, error) {
 	rs, incomplete, err := k.resources(CompositionGroup)
 	if err != nil {
 		return nil, classify(err, "discovery")
@@ -204,6 +228,9 @@ func (k *KubeChild) Compositions(ctx context.Context) ([]unstructured.Unstructur
 		seen[s.res.Kind] = true
 		items, err := k.listUnstructured(ctx, s.gv.WithResource(s.res.Name))
 		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, &listNotFound{err: err, what: "composition " + s.res.Kind}
+			}
 			return nil, classify(err, "composition "+s.res.Kind)
 		}
 		out = append(out, items...)

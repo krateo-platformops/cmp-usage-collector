@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -270,4 +271,23 @@ func (p *KubeParent) Kubeconfig(ctx context.Context, namespace string, ref Secre
 		return nil, noCred("secret %s/%s has no key %q", namespace, ref.Name, ref.Key)
 	}
 	return b, nil
+}
+
+// LimitRangeDefaults implements LimitRangeReader: the container defaultRequest of the LimitRanges of one namespace of the parent. A
+// namespace with no LimitRange is an answer (nothing to apply); a refused or failed read is an error and is never read as "none".
+func (p *KubeParent) LimitRangeDefaults(ctx context.Context, namespace string) (RequestDefaults, error) {
+	var all []corev1.LimitRange
+	opts := metav1.ListOptions{Limit: 500}
+	for {
+		l, err := p.CS.CoreV1().LimitRanges(namespace).List(ctx, opts)
+		if err != nil {
+			return RequestDefaults{}, err
+		}
+		all = append(all, l.Items...)
+		if l.Continue == "" {
+			break
+		}
+		opts.Continue = l.Continue
+	}
+	return DefaultsFromLimitRanges(all), nil
 }

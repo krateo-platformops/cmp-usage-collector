@@ -9,6 +9,7 @@ What it may do on the PARENT, and nothing else:
   - list/watch the showback MeterDefinitions (cluster-scoped), and patch their status subresource
     (the two counts the collector owns; never the conditions);
   - get/list the blueprint record ConfigMaps in childReader.index.namespace;
+  - only with childReader.requestDefaults.enabled: get/list limitranges (cluster-wide, read-only: numbers, no secrets);
   - NO Secret here. The credential Secret of each child is granted per tenant namespace, by name,
     by the generated Roles of child-reader-secret-grant.yaml. Never a cluster-wide Secret read.
 What it may do in a CHILD is what the child's own read-only identity (showback-reader) allows.
@@ -47,6 +48,11 @@ rules:
   - apiGroups: [showback.krateo.io]
     resources: [meterdefinitions/status]
     verbs: [patch]
+  {{- if $cr.requestDefaults.enabled }}
+  - apiGroups: [""]
+    resources: [limitranges]
+    verbs: [get, list]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -187,6 +193,10 @@ spec:
             {{- with $cr.platformNamespace }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
               value: {{ . | quote }}
+            {{- end }}
+            {{- if $cr.requestDefaults.enabled }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_REQUEST_DEFAULTS
+              value: "true"
             {{- end }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_BLUEPRINT
               value: {{ $cr.platformBlueprint | quote }}

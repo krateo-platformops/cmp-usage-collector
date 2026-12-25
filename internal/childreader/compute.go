@@ -40,6 +40,8 @@ type resolver struct {
 	parentID     string
 	parentVer    string
 	parentExists bool
+	// defaults is nil when requestDefaults is off (every figure is then what it always was).
+	defaults *RequestDefaults
 }
 
 // bucket returns the bucket of an object in namespace ns carrying labels, and skip when the
@@ -77,25 +79,36 @@ func (rs *resolver) bucket(ns string, labels map[string]string) (b Bucket, skip 
 // requests (init and ephemeral containers are ignored), and, when pod metrics are served and
 // hold the pod, max(requested, used).
 func podLevel(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool) (cpu, mem float64, hasUsed bool) {
+	cpu, mem, hasUsed, _ = podLevelWith(p, usage, haveMetrics, nil)
+	return cpu, mem, hasUsed
+}
+
+// podLevelWith is podLevel with the namespace's default requests (nil: off, the figure is exactly podLevel's); filled reports that a
+// default was used for some container.
+func podLevelWith(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool, d *RequestDefaults) (cpu, mem float64, hasUsed, filled bool) {
 	var reqCPU, reqMem float64
-	for _, c := range p.Spec.Containers {
-		reqCPU += c.Resources.Requests.Cpu().AsApproximateFloat64()
-		reqMem += float64(c.Resources.Requests.Memory().Value()) / (1 << 30)
+	if d != nil {
+		reqCPU, reqMem, filled = effectiveRequests(p, *d)
+	} else {
+		for _, c := range p.Spec.Containers {
+			reqCPU += c.Resources.Requests.Cpu().AsApproximateFloat64()
+			reqMem += float64(c.Resources.Requests.Memory().Value()) / (1 << 30)
+		}
 	}
 	cpu, mem = reqCPU, reqMem
 	if !haveMetrics {
-		return cpu, mem, false
+		return cpu, mem, false, filled
 	}
 	u, ok := usage[p.Namespace+"/"+p.Name]
 	if !ok {
-		return cpu, mem, false
+		return cpu, mem, false, filled
 	}
 	var usedCPU, usedMem float64
 	for _, c := range p.Spec.Containers {
 		usedCPU += u.CPU[c.Name]
 		usedMem += u.MemGiB[c.Name]
 	}
-	return max(reqCPU, usedCPU), max(reqMem, usedMem), true
+	return max(reqCPU, usedCPU), max(reqMem, usedMem), true, filled
 }
 
 func running(p *corev1.Pod) bool { return p.Status.Phase == corev1.PodRunning }
@@ -131,8 +144,8 @@ func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVol
 		if skip || !running(p) {
 			continue
 		}
-		c, m, used := podLevel(p, usage, haveMetrics)
-		obs = append(obs, PodObs{Bucket: b, Start: podStart(p), CPU: c, MemGiB: m, HasUsed: used})
+		c, m, used, filled := podLevelWith(p, usage, haveMetrics, rs.defaults)
+		obs = append(obs, PodObs{Bucket: b, Start: podStart(p), CPU: c, MemGiB: m, HasUsed: used, Defaulted: filled})
 	}
 	var po []PVCObs
 	for i := range pvcs {
@@ -239,9 +252,15 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 				out[i].Tags["basis"] = BasisRequests
 			}
 			setVersionTags(&out[i], winner(id))
+			if r.Defaulted {
+				out[i].Tags[TagDefaults] = TagDefaultsLimitRange
+			}
 			continue
 		}
 		tags := map[string]string{"basis": r.Basis}
+		if r.Defaulted {
+			tags[TagDefaults] = TagDefaultsLimitRange
+		}
 		if r.Bucket.CompositionID != "" {
 			tags["composition_id"] = r.Bucket.CompositionID
 		}
