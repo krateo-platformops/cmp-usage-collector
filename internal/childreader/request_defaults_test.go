@@ -371,3 +371,31 @@ func TestSeveralLimitRangesInANamespaceAreCounted(t *testing.T) {
 		t.Errorf("a namespace with several is still applied: %v", n)
 	}
 }
+
+// The first read is refused, the child is sampled without defaults, then a read succeeds inside the window: that window keeps the
+// figure it has been accumulating (without), the next one has the defaults from the first sample that covers only that window (one poll
+// later, so the next window's first minute is still without them: the figure can be low there, never high).
+func TestAFirstRefusedReadThatSucceedsInsideTheWindowActsFromTheNextWindow(t *testing.T) {
+	e, lp, api, _ := defaultsEnv(t, RequestDefaults{})
+	lp.set(RequestDefaults{}, errors.New("forbidden"))
+	old := t0.Add(-time.Hour)
+	api.pods = []corev1.Pod{podNoRequest("krateo-system", "bare", nil, old), pod("krateo-system", "stated", nil, "250m", "512Mi", old)}
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	e.minute()
+	lp.set(stdDefaults, nil) // answers from the second minute, inside the window 10:00-10:05
+	for i := 0; i < 11; i++ {
+		e.minute()
+	}
+	cpu := usageBy(e, MetricCPU)
+	first, second := cpu["selfservice-krateo|uid-parent|10:00"], cpu["selfservice-krateo|uid-parent|10:05"]
+	if !near(first.Quantity, 0.25) {
+		t.Errorf("the window in which the first good read came changed: %v, want 0.25 (the stated request alone)", first.Quantity)
+	}
+	if _, ok := first.Tags[TagDefaults]; ok {
+		t.Errorf("tag in the window that was accumulated without defaults: %v", first.Tags)
+	}
+	if !near(second.Quantity, 0.295) {
+		t.Errorf("the next window: %v, want 0.295 (the first poll of it still without defaults, the rest with: 0.25 for 30 s, 0.30 for 270 s)", second.Quantity)
+	}
+}

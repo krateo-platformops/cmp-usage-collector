@@ -28,7 +28,7 @@ func (d RequestDefaults) Any() bool { return d.HasCPU || d.HasMem }
 
 // DefaultsFromLimitRanges reads the container defaultRequest of the LimitRanges of one namespace. When several LimitRanges set the
 // same resource the lowest value is taken: the apiserver applies one of them and not always the same one (measured against a real
-// apiserver, hack/kindcheck: two pods created one after the other in one namespace got different ones), so the lowest is the figure
+// apiserver, internal/childreader/kindcheck_test.go: two pods created one after the other in one namespace got different ones), so the lowest is the figure
 // that was reserved whichever applied.
 func DefaultsFromLimitRanges(lrs []corev1.LimitRange) RequestDefaults {
 	var d RequestDefaults
@@ -95,12 +95,22 @@ type requestDefaultsState struct {
 	unreadable bool  // the last read failed or was refused
 }
 
-// defaultsFor returns the defaults to use for a snapshot taken at t.
+// defaultsFor returns the defaults to use for a sample whose coverage starts at t (see Accumulator.CoverStart).
 func (s *requestDefaultsState) defaultsFor(t int64, win int64) RequestDefaults {
 	if s.next != nil && t/win*win > s.nextWin {
 		s.active, s.known, s.next = *s.next, true, nil
 	}
 	return s.active
+}
+
+// refuse records a read that was refused or failed. Before any answer the child counts as "known, nothing to apply": it is sampled
+// from now on without defaults, and the first good read then acts from the next window like any other change, never inside the
+// window being accumulated (two figures for one window).
+func (s *requestDefaultsState) refuse() {
+	s.unreadable = true
+	if !s.known {
+		s.active, s.known = RequestDefaults{}, true
+	}
 }
 
 // adopt records a successful read made at t: the first read applies at once, a later one from the next window.
@@ -113,6 +123,9 @@ func (s *requestDefaultsState) adopt(d RequestDefaults, t int64, win int64) {
 	if d == s.active {
 		s.next = nil
 		return
+	}
+	if s.next != nil && *s.next == d {
+		return // the same answer again: it keeps the window in which it was first read
 	}
 	s.next, s.nextWin = &d, t/win*win
 }

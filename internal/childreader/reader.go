@@ -731,7 +731,8 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 			win = 300
 		}
 		st.mu.Lock()
-		d := st.reqDef.defaultsFor(now.Unix(), win)
+		// A sample covers the time since the previous one, so a change acts from the first sample that covers only the new window.
+		d := st.reqDef.defaultsFor(st.acc.CoverStart(now).Unix(), win)
 		st.mu.Unlock()
 		rs.defaults = &d
 	}
@@ -1034,7 +1035,7 @@ func (r *Reader) refreshRequestDefaults(ctx context.Context, now time.Time) {
 		}
 		st.mu.Lock()
 		if err != nil {
-			st.reqDef.unreadable = true
+			st.reqDef.refuse()
 			st.mu.Unlock()
 			unreadable++
 			r.Metrics.refreshFail("limitranges")

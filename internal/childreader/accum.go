@@ -165,6 +165,19 @@ func overlap(a0, a1, w0, w1 time.Time) float64 {
 	return a1.Sub(a0).Seconds()
 }
 
+// CoverStart is the instant from which a sample taken at t would cover: the previous sample when it is continuous with t, otherwise one
+// Poll back (the same rule as Add, without the NotBefore bound).
+func (a *Accumulator) CoverStart(t time.Time) time.Time {
+	maxGap := a.MaxGap
+	if maxGap <= 0 {
+		maxGap = 2 * a.Poll
+	}
+	if !a.prev.IsZero() && t.Sub(a.prev) > 0 && t.Sub(a.prev) <= maxGap {
+		return a.prev
+	}
+	return t.Add(-a.Poll)
+}
+
 // Add folds one sample taken at t.
 func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs) {
 	cover := a.Poll
