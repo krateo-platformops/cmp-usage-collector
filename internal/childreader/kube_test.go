@@ -56,7 +56,7 @@ func TestKubeParentDiscoversServedVersionsAndMergesByUID(t *testing.T) {
 		skObj("v0-3-0", "sk-stray", "stray", "u-s", access),
 	)
 	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
-	kids, err := p.Children(context.Background())
+	kids, unlabelled, err := p.Children(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +66,9 @@ func TestKubeParentDiscoversServedVersionsAndMergesByUID(t *testing.T) {
 	}
 	if len(by) != 2 {
 		t.Fatalf("a composition in a namespace without a tenant label has no tenant: %+v", kids)
+	}
+	if len(unlabelled) != 1 || unlabelled[0] != "u-s" {
+		t.Errorf("a composition without a tenant label is reported as unlabelled: %v", unlabelled)
 	}
 	if a := by["u-a"]; a.Tenant != "alice" || a.Access == nil || a.Access.SecretRef.Name != "reader" || a.Access.SecretRef.Key != "kubeconfig" || a.Access.Identity != "showback-reader" || a.Access.ObservedAt.IsZero() {
 		t.Errorf("the version that carries childAccess must win: %+v", a)
@@ -83,7 +86,7 @@ func TestKubeParentDiscoversServedVersionsAndMergesByUID(t *testing.T) {
 func TestKubeParentKindNotServedIsAnError(t *testing.T) {
 	cs := kubefake.NewSimpleClientset()
 	p := &KubeParent{CS: cs, Dyn: dynfake.NewSimpleDynamicClient(runtime.NewScheme()), Disc: cs.Discovery()}
-	kids, err := p.Children(context.Background())
+	kids, _, err := p.Children(context.Background())
 	if !errors.Is(err, ErrCompositionKindNotServed) || kids != nil {
 		t.Fatalf("%v %v", kids, err)
 	}
@@ -96,7 +99,7 @@ func TestKubeParentServedWithZeroItemsIsEmptyWithoutError(t *testing.T) {
 	g := schema.GroupVersionResource{Group: CompositionGroup, Version: "v0-3-0", Resource: "selfservicekrateos"}
 	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{g: "SelfserviceKrateoList"})
 	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
-	kids, err := p.Children(context.Background())
+	kids, _, err := p.Children(context.Background())
 	if err != nil || len(kids) != 0 {
 		t.Fatalf("%v %v", kids, err)
 	}
@@ -217,7 +220,7 @@ func TestKubeParentPartialListingIsAFailure(t *testing.T) {
 		return false, nil, nil
 	})
 	p := &KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery()}
-	if kids, err := p.Children(context.Background()); err == nil {
+	if kids, _, err := p.Children(context.Background()); err == nil {
 		t.Fatalf("one version failed to list and the listing still succeeded: %+v", kids)
 	}
 }

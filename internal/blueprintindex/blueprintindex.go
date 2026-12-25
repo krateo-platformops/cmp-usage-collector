@@ -12,6 +12,7 @@ package blueprintindex
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -109,6 +110,29 @@ type Entry struct {
 
 // KindMap maps a composition Kind to its blueprint.
 type KindMap map[string]Entry
+
+// UnreadableRecords names the blueprint records BuildKindMap leaves out because they cannot be read right now: a record that is not valid
+// (for instance one being rewritten) or whose chart.url yields no Kind. The record is there, only its content is not usable, so the Kind
+// it served is unknown, not gone. Records that clash on one Kind are not listed: that is a decision, not a missing read.
+func UnreadableRecords(cms []corev1.ConfigMap) []string {
+	var out []string
+	for i := range cms {
+		name, ok := strings.CutPrefix(cms[i].Name, RecordPrefix)
+		if !ok || !blueprintRE.MatchString(name) {
+			continue
+		}
+		rec := ParseRecord(&cms[i])
+		if !rec.Valid {
+			out = append(out, name)
+			continue
+		}
+		if _, ok := KindOf(rec.ChartURL); !ok {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
 
 // BuildKindMap derives the Kind -> blueprint mapping from the blueprint records: a valid
 // blueprint name, a usable record and a chart.url the rollout accepts. Two blueprints that yield

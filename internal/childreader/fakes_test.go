@@ -101,6 +101,9 @@ type fakeParent struct {
 	childErr error
 	defs     []MeterDefinition
 	kinds    map[string]KindEntry
+	kindsErr error
+	unread   []string          // blueprints whose record exists but cannot be read now
+	unlab    []string          // UIDs listed without a tenant label
 	secrets  map[string][]byte // "ns/name" -> kubeconfig
 	reads    int
 	patches  []statusPatch
@@ -134,20 +137,23 @@ func (p *fakeParent) patchesOf(name string) []statusPatch {
 	return out
 }
 
-func (p *fakeParent) Children(context.Context) ([]Child, error) {
+func (p *fakeParent) Children(context.Context) ([]Child, []string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]Child(nil), p.children...), p.childErr
+	return append([]Child(nil), p.children...), append([]string(nil), p.unlab...), p.childErr
 }
 func (p *fakeParent) MeterDefinitions(context.Context) ([]MeterDefinition, int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.defs, 0, nil
 }
-func (p *fakeParent) KindMap(context.Context) (map[string]KindEntry, error) {
+func (p *fakeParent) KindMap(context.Context) (map[string]KindEntry, []string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.kinds, nil
+	if p.kindsErr != nil {
+		return nil, nil, p.kindsErr
+	}
+	return p.kinds, append([]string(nil), p.unread...), nil
 }
 func (p *fakeParent) Kubeconfig(_ context.Context, ns string, ref SecretRef) ([]byte, error) {
 	p.mu.Lock()

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Rows of one window that differ only in blueprint version or registry are one record.** The quantities are summed, the version and registry are those of the version with the larger sum (the later version on a tie), and the record id is unchanged.
+  The basis is `requests` unless every part was `max`. The observed total is unchanged.
+
+- **The reader keeps what it knows when an answer from the parent is empty or partial.** A window is written only from a complete snapshot.
+  - A blueprint-record read replaces the mapping only when it is not empty and every record that exists is readable.
+  - An empty read where the mapping was not empty keeps the known mapping (`child_reader_refresh_failures_total{what="records_empty"}`), logged at first and then once an hour with the time since when.
+  - A record that exists but cannot be read now keeps the Kind it had (`what="records_partial"`); a record that is deleted is still dropped.
+  - A known child whose composition is listed without its tenant label keeps its state, open windows and rows and stays in the roster (`what="children_unlabelled"`).
+  - A child that is not listed is kept for one more listing and removed, with its rows ended, only when the next listing confirms it, at once if it was seen with a deletion timestamp (`what="children_shrunk"`).
+  - A process that has not read the blueprint records once takes no snapshot and writes nothing until it has (`child_reader_polls_total{result="incomplete"}`).
+  - Each of these is counted every time and logged as an error at first, then once an hour.
+  - Limit: a record that cannot be read at the first reading after a start is unknown, so its Kind has no application until it is readable.
+
 - **Optional encrypted connection to ClickHouse.** With an `https://` `health.clickhouse.url` the server certificate is verified against the system roots; `health.clickhouse.tls.caBundle {configMap, key}` (`CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_CA_FILE`) adds a CA to them and `health.clickhouse.tls.serverName` (`..._SERVER_NAME`) names the server when it is not the host of the URL. The check is always on (the lowest version is TLS 1.2, nothing skips it), and only the ClickHouse client uses the settings: it gets a transport of its own, `http.DefaultTransport` is untouched. The CA file is read again for every new connection, so a changed CA needs no restart, and a connection that was open when the file changed is closed (idle ones at once, a busy one when its request ends) and not reused; this client ignores `HTTP_PROXY`/`HTTPS_PROXY`; a CA file that goes bad later keeps the last good CA and is logged once. A CA file that is missing, unreadable or holds no certificate, and a CA or name with an `http://` URL, refuse the start. Off by default: with both settings empty the chart renders what it rendered before and the client is unchanged.
 
 - **A changed object never reuses the open revision's start.** A changed row (quantity, unit, class or other attribute) became a new revision starting at the poll time, but when the clock had stepped back it was clamped to the open revision's own `revision_start`. The ledger key holds that start and not the class, so the new revision replaced the open one under the same key instead of following it, and showback could then hold the old and the new class side by side. A changed row now starts at the later of the poll time and one millisecond after the open revision's start.

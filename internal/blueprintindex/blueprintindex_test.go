@@ -71,3 +71,18 @@ func TestBuildKindMap(t *testing.T) {
 		t.Errorf("unexpected entries: %+v", m)
 	}
 }
+
+func TestUnreadableRecords(t *testing.T) {
+	got := UnreadableRecords([]corev1.ConfigMap{
+		rec("web-app", map[string]string{KeyChartURL: "oci://r/web-app"}),
+		rec("rewriting", map[string]string{KeyChartURL: "oci://r/x", KeyApprovedMetering: "bogus"}), // not valid now
+		rec("no-kind", map[string]string{KeyChartURL: "http://nope"}),                               // no Kind from its chart
+		rec("dup-a", map[string]string{KeyChartURL: "oci://r/same"}),
+		rec("dup-b", map[string]string{KeyChartURL: "oci://x/same"}), // a clash is a decision, not an unreadable record
+		rec("Bad_Name", map[string]string{KeyChartURL: "oci://r/other"}),
+		{ObjectMeta: metav1.ObjectMeta{Name: "unrelated"}},
+	})
+	if len(got) != 2 || got[0] != "no-kind" || got[1] != "rewriting" {
+		t.Fatalf("%v", got)
+	}
+}

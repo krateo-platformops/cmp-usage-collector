@@ -194,6 +194,24 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 		e := c.PieceEnd
 		pe = &e
 	}
+	// The record id holds no blueprint version and no registry, so rows of one window that differ only in those fields are one record: the
+	// quantities are summed, the version and registry are those of the version with the larger sum (the later version on a tie), and the id
+	// is unchanged.
+	type vpart struct {
+		b Bucket
+		q float64
+	}
+	at := map[string]int{}
+	parts := map[string]map[string]*vpart{}
+	winner := func(id string) Bucket {
+		var best *vpart
+		for _, v := range parts[id] {
+			if best == nil || v.q > best.q || (v.q == best.q && (v.b.Version > best.b.Version || (v.b.Version == best.b.Version && v.b.Registry < best.b.Registry))) {
+				best = v
+			}
+		}
+		return best.b
+	}
 	for _, r := range c.Rows {
 		res := r.Bucket.CompositionID
 		if res == "" {
@@ -202,30 +220,60 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 		if res == "" {
 			res = ResourceUnattributed
 		}
+		if r.Metric == MetricPVC {
+			res += "/" + r.Class
+		}
+		id := showback.RecordIDForPiece(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, pieceStart(c), r.Bucket.CompositionID, "")
+		if parts[id] == nil {
+			parts[id] = map[string]*vpart{}
+		}
+		vk := r.Bucket.Version + "\x00" + r.Bucket.Registry
+		if v := parts[id][vk]; v != nil {
+			v.q += r.Quantity
+		} else {
+			parts[id][vk] = &vpart{b: r.Bucket, q: r.Quantity}
+		}
+		if i, ok := at[id]; ok {
+			out[i].Quantity += r.Quantity
+			if out[i].Tags["basis"] != r.Basis {
+				out[i].Tags["basis"] = BasisRequests
+			}
+			setVersionTags(&out[i], winner(id))
+			continue
+		}
 		tags := map[string]string{"basis": r.Basis}
 		if r.Bucket.CompositionID != "" {
 			tags["composition_id"] = r.Bucket.CompositionID
 		}
-		if r.Bucket.Version != "" {
-			tags["blueprint_version"] = r.Bucket.Version
-		}
-		if r.Bucket.Registry != "" {
-			tags["registry"] = r.Bucket.Registry
-		}
 		if r.Metric == MetricPVC {
-			res += "/" + r.Class
 			tags["storage_class"] = r.Class
 		}
-		out = append(out, showback.UsageRecord{
-			RecordID: showback.RecordIDForPiece(source, org, tenant, r.Bucket.Blueprint, res, r.Metric, c.Start, pieceStart(c), r.Bucket.CompositionID, ""),
+		rec := showback.UsageRecord{
+			RecordID: id,
 			Org:      org, Tenant: tenant, Blueprint: r.Bucket.Blueprint, ResourceID: res,
 			Metric: r.Metric, Quantity: r.Quantity, Unit: r.Unit, WindowStart: c.Start, WindowEnd: c.End,
 			Tags: tags, Source: source,
-			CompositionID: r.Bucket.CompositionID, BlueprintVersion: r.Bucket.Version,
-			PieceStart: ps, PieceEnd: pe,
-		})
+			CompositionID: r.Bucket.CompositionID,
+			PieceStart:    ps, PieceEnd: pe,
+		}
+		setVersionTags(&rec, r.Bucket)
+		at[id] = len(out)
+		out = append(out, rec)
 	}
 	return out
+}
+
+// setVersionTags sets the blueprint version and the registry mark of a record from a bucket (and clears what the bucket does not have).
+func setVersionTags(u *showback.UsageRecord, b Bucket) {
+	u.BlueprintVersion = b.Version
+	delete(u.Tags, "blueprint_version")
+	delete(u.Tags, "registry")
+	if b.Version != "" {
+		u.Tags["blueprint_version"] = b.Version
+	}
+	if b.Registry != "" {
+		u.Tags["registry"] = b.Registry
+	}
 }
 
 // StampTenure sets the Lease tenure of the holder on every record (nil: no Lease, or its tenure could not be read: records stay as they
