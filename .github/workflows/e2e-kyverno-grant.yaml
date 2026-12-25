@@ -30,5 +30,7 @@ jobs:
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           install_only: true
+      - name: The Kyverno wait helper fails where it should (hack/wait-kyverno-ready.sh --self-test)
+        run: bash hack/wait-kyverno-ready.sh --self-test
       - name: kind e2e
         run: KYVERNO_CHART=${{ matrix.kyverno_chart }} bash hack/kind/e2e-kyverno-grant.sh

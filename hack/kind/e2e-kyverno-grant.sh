@@ -88,6 +88,8 @@ step "1b. Kyverno chart $KYVERNO_CHART"
 # discovery it holds, so a CRD created after Kyverno started is not seen until Kyverno restarts.
 helm --kubeconfig "$KCFG" upgrade --install kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version "$KYVERNO_CHART" \
   -n kyverno --create-namespace --wait --timeout 8m >/dev/null 2>&1 && pass "Kyverno $KYVERNO_CHART installed" || { fail "Kyverno install"; exit 1; }
+# Installed is not serving: the policies below are applied through Kyverno's webhook (hack/wait-kyverno-ready.sh).
+bash "$ROOT/hack/wait-kyverno-ready.sh" kubectl --kubeconfig "$KCFG" && pass "Kyverno serves (controller, endpoint, policy webhook)" || { fail "Kyverno does not serve"; exit 1; }
 k get crd generatingpolicies.policies.kyverno.io -o json | jq -e '[.spec.versions[] | select(.name=="v1" and .served)] | length==1' >/dev/null \
   && pass "policies.kyverno.io/v1 GeneratingPolicy is served" || fail "GeneratingPolicy v1 not served"
 
