@@ -42,11 +42,11 @@ jobs:
           echo "USER $user"
           echo "$user" | grep -Eq '^[0-9]+(:[0-9]+)?$' || { echo "::error::Dockerfile USER '$user' is not numeric"; exit 1; }
           [ "${user%%:*}" != 0 ] || { echo "::error::Dockerfile USER is root"; exit 1; }
-      - name: changelog has no version-numbered unreleased section
+      - name: changelog sections match the releases
         # An unreleased section is exactly "## Unreleased"; a version in its header drifts once that tag exists.
         run: |
           set -euo pipefail
-          git fetch --tags --quiet || true
+          git fetch --tags --quiet # without the tags the release check would pass on nothing
           hack/changelog-check/test.sh
           hack/changelog-check/check.sh CHANGELOG.md
       - name: gofmt

@@ -14,4 +14,10 @@ expect 1 "$here/testdata/bad-untagged-unreleased.md"
 expect 1 "$here/testdata/bad-spelling.md"
 expect 0 "$here/testdata/good.md"
 expect 0 "$here/../../CHANGELOG.md"
+# A release from 0.8.0 on has a section of its own.
+git tag 0.9.0
+printf '# Changelog\n\n## Unreleased\n\n- a\n' > no-heading.md
+printf '# Changelog\n\n## Unreleased\n\n## 0.9.0\n\n- a\n' > heading.md
+expect 1 no-heading.md
+expect 0 heading.md
 exit $fail

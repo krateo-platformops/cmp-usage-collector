@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Fails when a CHANGELOG section marked unreleased carries a version number.
+# Fails when a CHANGELOG section marked unreleased carries a version number, or when a release tag has no section of its own.
 #   - "## <version> (unreleased)" is refused: an unreleased section is exactly "## Unreleased".
 #   - the message says so when that version is already a git tag (the drift this guards against).
+#   - every x.y.z tag from FIRST on needs the heading "## x.y.z": before tagging, move the Unreleased entries under it.
+#     Earlier releases are not checked.
 # Usage: check.sh [CHANGELOG.md]   (git tags are read from the current repository, if any)
 set -euo pipefail
 file=${1:-CHANGELOG.md}
@@ -24,4 +26,10 @@ while IFS= read -r line; do
   fi
   rc=1
 done < "$file"
+
+FIRST=0.8.0
+for tag in $(printf '%s\n' "$tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true); do
+  [ "$(printf '%s\n%s\n' "$FIRST" "$tag" | sort -V | head -1)" = "$FIRST" ] || continue
+  grep -qxF "## $tag" "$file" || { echo "::error::release $tag has no '## $tag' section in $file"; rc=1; }
+done
 exit $rc
