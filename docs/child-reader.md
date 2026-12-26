@@ -100,7 +100,7 @@ not know it: end such rows with showback's admin tools.
 
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 
-The compute figure of a window is, for every running pod the child lists, the larger of what its regular containers request and what the pod metrics say they used. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.
+The compute figure of a window is, for every running pod the child lists, what its regular containers request; where the child serves pod metrics (`metrics.k8s.io`; a vcluster serves none unless that is switched on), the larger of the request and what the metrics report. Compute is therefore billed at least on what the running containers request, and storage on the size of the bound volume claims. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.
 
 With the switch on:
 - the reader reads, per child, the LimitRanges of the namespace its composition lives in on the parent (the namespace of the composition object it already reads), every refresh (default 1 minute). A namespace without a LimitRange is an answer: nothing to add. Needs `get` and `list` on `limitranges` (cluster-wide, read-only), added to the reader's ClusterRole only with the switch on.
@@ -162,6 +162,6 @@ through `~/krateo/heavy.sh`).
 Everything read from a child is a claim of the tenant who administers it: a forged composition id only
 moves cost between that tenant's compositions, and nothing a child says changes a tenant. The observed
 totals catch label loss and pods that fall in no composition (the unattributed check), not a child that hides pods from the reader.
-The same pod-level `max(requested, used)` of 60 s samples misses sub-minute bursts the kubelet counter used
+Where pod metrics are served, the same pod-level `max(requested, used)` of 60 s samples misses sub-minute bursts the kubelet counter used
 to cover (accepted loss). The served version of a composition kind in the child decides `blueprint_version`
 when several are served (the first the server lists): unverified against core-provider's version policy.
