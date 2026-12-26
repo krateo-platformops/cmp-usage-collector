@@ -56,6 +56,6 @@ child is untrusted. The tenant id never comes from there; and every URL the inst
 advertises (auth URL, catalog) is rewritten onto this child's own synced Services with a pod
 selector, or refused. Redirects are not followed, bodies are capped, requests time out.
 
-**What it never writes**: a number that was not measured. A failed API, a missing field, an
+**What it never writes**: a number that it did not read. A failed API, a missing field, an
 unreachable child or a missing credential produce no record for what they cover. See
 [design.md](design.md) for the evidence and the open decisions.

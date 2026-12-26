@@ -195,7 +195,7 @@ per project.
 **Capacity needs more than `reader`, and the collector does not widen.** The two capacity calls
 are admin-only. With the reader they answer 403. The collector reports them as `forbidden`
 (`/status` `forbidden`, `cmp_usage_collector_reader_forbidden_total{call}`) and writes **no**
-capacity rows. The window still counts as complete, because every usage metric was measured.
+capacity rows. The window still counts as complete, because every usage metric was read.
 Capacity rows are priced 0, so no cost changes; see "Open decisions".
 
 **Proven:** against a fake Keystone/Nova/Cinder/Neutron that enforces exactly these rules
@@ -316,7 +316,7 @@ collector inside a window: raw rows for the window double, `FINAL` and the rated
 it once. (The host meter and the child reader post pieces instead: see "Restarts and upgrades".)
 
 **Not backfilled**: these metrics are gauges read "now". A window that was not collected while it
-was current cannot be measured afterwards; it stays absent and is counted as a gap.
+was current cannot be read afterwards; it stays absent and is counted as a gap.
 
 **Restarts and upgrades**: a window is written `grace` after it ends, so at any moment the running
 process holds the window in progress. A rollout must therefore neither stop the sampling nor lose
@@ -361,7 +361,7 @@ restart then posts its pieces and the next process posts its own, with distinct 
 
 ## (e) Failure modes
 
-Nothing that was not measured is ever written. Each case is explicit and counted
+Nothing that was not read is ever written. Each case is explicit and counted
 (`cmp_usage_collector_*` metrics, labelled by tenant, namespace and vcluster), shown in `/status`
 and logged:
 

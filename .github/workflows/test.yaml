@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           user=$(grep -E '^USER ' Dockerfile | tail -1 | awk '{print $2}')
           echo "USER $user"
-          echo "$user" | grep -Eq '^[0-9]+(:[0-9]+)?$' || { echo "::error::Dockerfile USER '$user' is not numeric"; exit 1; }
+          grep -Eq '^[0-9]+(:[0-9]+)?$' <<<"$user" || { echo "::error::Dockerfile USER '$user' is not numeric"; exit 1; }
           [ "${user%%:*}" != 0 ] || { echo "::error::Dockerfile USER is root"; exit 1; }
       - name: changelog sections match the releases
         # An unreleased section is exactly "## Unreleased"; a version in its header drifts once that tag exists.
@@ -83,20 +83,20 @@ jobs:
           c=helm/cmp-usage-collector
           sed -i 's/CHART_VERSION/0.0.0/g' $c/Chart.yaml $c/values.yaml
           refuse() { if helm template t $c "$@" >/dev/null 2>&1; then echo "::error::accepted: $*"; exit 1; fi; echo "refused: $*"; }
-          absent() { if echo "$1" | grep -q -- "$2"; then echo "::error::rendered '$2'"; exit 1; fi; }
+          absent() { if grep -q -- "$2" <<<"$1"; then echo "::error::rendered '$2'"; exit 1; fi; }
           # The collector's own ClickHouse user, required while health is on (the default).
           H="--set health.clickhouse.existingSecret=clickhouse-usage-collector-credentials"
           helm lint $c --set showback.url=http://showback.krateo-system.svc:8080 $H
           out=$(helm template t $c --set showback.url=http://showback.krateo-system.svc:8080 $H)
-          echo "$out" | grep -q 'thresholdType: above'
+          grep -q 'thresholdType: above' <<<"$out"
           # Secrets: never list or watch, anywhere. The collector's own grants are the reader store
           # (get/create/update, in its dedicated namespace) and, through Kyverno, `get` on one
           # child kubeconfig by name; nothing cluster-wide.
           absent "$(echo "$out" | grep -A3 'resources: \[secrets\]')" 'list'
           absent "$(echo "$out" | grep -A3 'resources: \[secrets\]')" 'watch'
-          echo "$out" | grep -B10 'verbs: \[get, create, update\]' | grep -q 'namespace: cmp-usage-readers'
-          echo "$out" | grep -q '^kind: GeneratingPolicy'
-          echo "$out" | grep -q 'resourceNames": \["vc-" + string(object.metadata.name)\]'
+          grep -q 'namespace: cmp-usage-readers' <<<"$(grep -B10 'verbs: \[get, create, update\]' <<<"$out")"
+          grep -q '^kind: GeneratingPolicy' <<<"$out"
+          grep -q 'resourceNames": \["vc-" + string(object.metadata.name)\]' <<<"$out"
           [ "$(echo "$out" | grep -c '^kind: ClusterRoleBinding')" = 1 ]   # discovery only, read-only, no Secret
           absent "$(helm template t $c --set showback.url=http://x $H --set rbac.secretAccess=none)" 'kind: GeneratingPolicy'
           # Kyverno 1.20 stops enforcing legacy kyverno.io policies: the chart renders none, in any mode.
@@ -111,23 +111,23 @@ jobs:
           refuse --set showback.url=http://x $H --namespace krateo-system --set reader.store.namespace=krateo-system
           absent "$(helm template t $c --set showback.url=http://x $H --set integrity.enabled=false --set alert.enabled=false)" 'metrics.k8s.io'
           # showback's write token: projected, audience showback, 3600 s, mounted read-only.
-          echo "$out" | grep -q 'audience: "showback"'
-          echo "$out" | grep -q 'expirationSeconds: 3600'
-          echo "$out" | grep -A1 'CMP_USAGE_COLLECTOR_SHOWBACK_TOKEN_FILE' | grep -q '/var/run/secrets/showback/token'
-          helm template t $c --set showback.url=http://x $H --set showback.tokenAudience=other | grep -q 'audience: "other"'
+          grep -q 'audience: "showback"' <<<"$out"
+          grep -q 'expirationSeconds: 3600' <<<"$out"
+          grep -q '/var/run/secrets/showback/token' <<<"$(grep -A1 'CMP_USAGE_COLLECTOR_SHOWBACK_TOKEN_FILE' <<<"$out")"
+          grep -q 'audience: "other"' <<<"$(helm template t $c --set showback.url=http://x $H --set showback.tokenAudience=other)"
           refuse --set showback.url=http://x $H --set showback.tokenAudience=
           refuse                                                   # no showback URL
           refuse --set showback.url=http://x $H --set collection.capacity=zero
           refuse --set showback.url=http://x $H --set bogus=1
           refuse --set showback.url=http://x $H --set record.service=openstack   # renamed record.blueprint: no alias
-          out2=$(helm template t $c --set showback.url=http://x $H --set record.blueprint=compute); echo "$out2" | grep -A1 'CMP_USAGE_COLLECTOR_BLUEPRINT' | grep -q 'value: "compute"'
+          out2=$(helm template t $c --set showback.url=http://x $H --set record.blueprint=compute); grep -q 'value: "compute"' <<<"$(grep -A1 'CMP_USAGE_COLLECTOR_BLUEPRINT' <<<"$out2")"
           refuse --set showback.url=http://x $H --set alert.threshold=0   # "above 0" fires on every evaluation
           refuse --set showback.url=http://x $H --set integrity.enabled=false   # the Alert counts the cross-check
           refuse --set showback.url=http://x $H --set-json integrity.cpuRatio=0.5
           refuse --set showback.url=http://x $H --set-json integrity.consecutiveWindows=0
           # Health: the ClickHouse credential is a Secret reference, required, never a value.
-          echo "$out" | grep -A3 'CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_PASSWORD' | grep -q 'secretKeyRef'
-          echo "$out" | grep -q "Body LIKE '%cmp.health.write_failed%'"
+          grep -q 'secretKeyRef' <<<"$(grep -A3 'CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_PASSWORD' <<<"$out")"
+          grep -q "Body LIKE '%cmp.health.write_failed%'" <<<"$out"
           absent "$(helm template t $c --set showback.url=http://x --set health.enabled=false)" 'CMP_USAGE_COLLECTOR_HEALTH_'
           refuse --set showback.url=http://x --set health.clickhouse.existingSecret=   # health on, Secret emptied (the default is the platform-provisioned one)
           refuse --set showback.url=http://x $H --set 'health.clickhouse.database=a;b'
@@ -138,7 +138,7 @@ jobs:
           absent "$out" 'host-meter'
           hm="--set showback.url=http://x $H --set hostMeter.enabled=true"
           out3=$(helm template t $c $hm)
-          echo "$out3" | grep -q 'command: \["/bin/host-meter", "sandbox"\]'
+          grep -q 'command: \["/bin/host-meter", "sandbox"\]' <<<"$out3"
           for gone in nodes/stats nodes/proxy index-writer platform-footprint platform-stale PLATFORM_ FOOTPRINT ROLLOUT INDEX_WRITER; do absent "$out3" "$gone"; done
           refuse $hm --set 'hostMeter.metrics={bogus}'
           refuse $hm --set 'hostMeter.metrics={blueprint.active}'            # removed metric
@@ -148,13 +148,13 @@ jobs:
           refuse $hm --set hostMeter.platformFootprint.enabled=true          # removed with the platform set
           refuse $hm --set hostMeter.platformBlueprint=x
           # the collector's Service selects the collector only, never the meter
-          echo "$out3" | grep -A25 '^kind: Service$' | grep -q 'app.kubernetes.io/component: collector'
+          grep -q 'app.kubernetes.io/component: collector' <<<"$(grep -A25 '^kind: Service$' <<<"$out3")"
           [ "$(echo "$out3" | grep -c 'app.kubernetes.io/component: host-meter$')" -ge 2 ]
           # collector.enabled=false: the sandbox meter alone. Nothing of the OpenStack collector renders
           # and the meter keeps its own ServiceAccount.
           ho="--set showback.url=http://x --set collector.enabled=false --set hostMeter.enabled=true"
           out4=$(helm template cmp-usage-collector $c $ho)
-          echo "$out4" | grep -A3 '^kind: ServiceAccount$' | grep -q 'name: cmp-usage-collector-host-meter$'
+          grep -q 'name: cmp-usage-collector-host-meter$' <<<"$(grep -A3 '^kind: ServiceAccount$' <<<"$out4")"
           [ "$(echo "$out4" | grep -c '^kind: ServiceAccount')" = 1 ]
           [ "$(echo "$out4" | grep -c '^kind: ClusterRoleBinding')" = 1 ]
           [ "$(echo "$out4" | grep -c '^kind: Deployment')" = 1 ]
@@ -175,13 +175,13 @@ jobs:
           absent "$out" 'child-reader'
           absent "$out3" 'child-reader'
           out7=$(helm template t $c $cr)
-          echo "$out7" | grep -q 'command: \["/bin/host-meter", "child-reader"\]'
-          echo "$out7" | grep -q 'name: t-cmp-usage-collector-child-reader$'
+          grep -q 'command: \["/bin/host-meter", "child-reader"\]' <<<"$out7"
+          grep -q 'name: t-cmp-usage-collector-child-reader$' <<<"$out7"
           # RBAC: SelfserviceKrateo and MeterDefinitions cluster-wide (list/watch), and no Secret in
           # the reader's ClusterRole; the Secret is granted per tenant namespace, by name, by Kyverno.
-          echo "$out7" | grep -q 'resources: \["selfservicekrateoes"\]'
-          echo "$out7" | grep -q 'resources: \[meterdefinitions\]'
-          echo "$out7" | grep -A60 'name: t-cmp-usage-collector-child-reader-secret-grant' | grep -q 'resourceNames": \[string(object.status.childAccess.secretRef.name)\]'
+          grep -q 'resources: \["selfservicekrateoes"\]' <<<"$out7"
+          grep -q 'resources: \[meterdefinitions\]' <<<"$out7"
+          grep -q 'resourceNames": \[string(object.status.childAccess.secretRef.name)\]' <<<"$(grep -A60 'name: t-cmp-usage-collector-child-reader-secret-grant' <<<"$out7")"
           absent "$out7" 'apiVersion: kyverno.io/'
           absent "$(helm template t $c $cr --set childReader.secretAccess=none)" 'child-reader-secret-grant'
           refuse $cr --set childReader.secretAccess=cluster                 # no cluster-wide Secret access
@@ -190,8 +190,8 @@ jobs:
           refuse $cr --set childReader.poll=soon
           refuse $cr --set childReader.networkPolicy.enabled=true           # no child API endpoints
           out8=$(helm template t $c $cr --set childReader.networkPolicy.enabled=true --set 'childReader.networkPolicy.childAPI.to[0].ipBlock.cidr=10.8.0.0/16')
-          echo "$out8" | grep -q '^kind: NetworkPolicy'
-          echo "$out8" | grep -q 'cidr: 10.8.0.0/16'
+          grep -q '^kind: NetworkPolicy' <<<"$out8"
+          grep -q 'cidr: 10.8.0.0/16' <<<"$out8"
           absent "$out7" '^kind: NetworkPolicy'
           # the reader alone, with the OpenStack collector off
           helm template cmp-usage-collector $c --set showback.url=http://x --set collector.enabled=false --set childReader.enabled=true >/dev/null
@@ -199,8 +199,8 @@ jobs:
           # render, the collector Deployment does not; with all three off nothing renders at all.
           min="--set collector.enabled=false --set hostMeter.enabled=true --set childReader.enabled=true --set showback.url=http://showback.krateo-system.svc.cluster.local:8080"
           outm=$(helm template t $c $min)
-          echo "$outm" | grep -q 'name: t-cmp-usage-collector-host-meter$'
-          echo "$outm" | grep -q 'name: t-cmp-usage-collector-child-reader$'
+          grep -q 'name: t-cmp-usage-collector-host-meter$' <<<"$outm"
+          grep -q 'name: t-cmp-usage-collector-child-reader$' <<<"$outm"
           absent "$(echo "$outm" | grep -A3 '^kind: Deployment')" 'name: t-cmp-usage-collector$'
           refuse --set showback.url=http://x --set collector.enabled=false --set hostMeter.enabled=false --set childReader.enabled=false
 
