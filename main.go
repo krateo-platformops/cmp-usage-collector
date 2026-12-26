@@ -118,6 +118,10 @@ func main() {
 	if *interval < time.Minute || *interval%time.Second != 0 {
 		fail(fmt.Errorf("interval %s", *interval), "interval must be whole seconds and at least 1m")
 	}
+	// A ticker refuses a period of zero or less (it panics), and a zero timeout ends every collection before it starts.
+	if *tick <= 0 || *perChild <= 0 {
+		fail(fmt.Errorf("tick %s per-child-timeout %s", *tick, *perChild), "tick and per-child-timeout must be positive")
+	}
 	if *readerStoreNS == "" {
 		fail(fmt.Errorf("%s_READER_STORE_NAMESPACE is empty", envVarPrefix), "the reader credential store namespace is required")
 	}
@@ -202,6 +206,7 @@ func main() {
 			Reader: collector.ReaderConfig{Username: *readerUser, DomainID: *readerDomain, Role: *readerRole,
 				OpenRCSecret: *openrc, RotationPeriod: *rotation},
 			Integrity: integCfg, IntegrityServiceName: serviceName,
+			Health: healthCfg, // nil when health is off
 		},
 		Sink:    &showback.Client{BaseURL: *showbackURL, TokenFile: *showbackTokenFile, HTTP: &http.Client{Timeout: *httpTimeout}},
 		HTTP:    &http.Client{Timeout: *httpTimeout, CheckRedirect: noRedirects},

@@ -1,0 +1,28 @@
+name: e2e-defaults
+
+# The chart's default values on a disposable kind cluster with showback and ClickHouse (hack/kind/e2e-defaults.sh): the pod is
+# Ready, health rows arrive, nothing restarts.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.19.0
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - name: kind e2e with the default values
+        run: bash hack/kind/e2e-defaults.sh

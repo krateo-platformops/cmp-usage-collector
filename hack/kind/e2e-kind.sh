@@ -448,10 +448,10 @@ n=$(CH "SELECT count() FROM cmp.health_records WHERE tenant NOT IN ('alice','bob
 [ "$n" = 0 ] && pass "every health row carries a CMP tenant (no tenant '' row)" || fail "$n health rows without a CMP tenant"
 CH "SHOW CREATE TABLE cmp.health_records" | grep -q "ReplacingMergeTree(checked_at)" && pass "table bootstrapped by the collector with the emitter's DDL (ReplacingMergeTree(checked_at))" || fail "health table DDL"
 CH "SYSTEM FLUSH LOGS" >/dev/null 2>&1
-byme=$(CH "SELECT count() FROM system.query_log WHERE type='QueryFinish' AND user='cmp_usage_collector' AND query LIKE 'INSERT INTO cmp.health_records%'")
+byme=$(CH "SELECT count() FROM system.query_log WHERE type='QueryFinish' AND user='usage_collector' AND query LIKE 'INSERT INTO cmp.health_records%'")
 bydef=$(CH "SELECT count() FROM system.query_log WHERE type='QueryFinish' AND user='default' AND query LIKE 'INSERT INTO cmp.health_records%'")
-[ "$byme" -gt 0 ] && [ "$bydef" = 0 ] && pass "health inserts ran as cmp_usage_collector ($byme), none as default" || fail "inserts: own user $byme, default $bydef"
-CH "SHOW GRANTS FOR cmp_usage_collector" | sed 's/^/   /'
+[ "$byme" -gt 0 ] && [ "$bydef" = 0 ] && pass "health inserts ran as usage_collector ($byme), none as default" || fail "inserts: own user $byme, default $bydef"
+CH "SHOW GRANTS FOR usage_collector" | sed 's/^/   /'
 raw=$(CH "SELECT count() FROM cmp.health_records WHERE tenant='alice' AND component='_service'")
 ids=$(CH "SELECT count() FROM cmp.health_records FINAL WHERE tenant='alice' AND component='_service'")
 echo "   alice _service: $raw raw rows, $ids after FINAL (one per window: retries replace)"
