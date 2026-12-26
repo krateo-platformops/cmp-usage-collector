@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+## 0.13.1
+
 - **The health loop gets its configuration.** With `health.enabled` (the default) it writes one row per tenant and component per `health.interval` (and `_service`, the worst of them) in `health.clickhouse.database`.`table`. At the defaults and 8 rows a window that is 480 rows per tenant and hour, about 45 KB uncompressed and 18 KB on disk (about 0.4 MB a day; measured on generated rows, the size depends on the reason texts). The collector's ClickHouse user needs `INSERT, CREATE TABLE` on that one table, as before. The table has no time-to-live.
 - **Clearer ends for wrong settings.** A collection `tick` or `perChildTimeout`, or a sandbox meter `tick`, of zero or less is refused at start with a message. A shutdown in the middle of a health evaluation is not counted as a failed health write.
+
+## 0.13.0
 
 - **A kind that loses a served version no longer stops the reading of that child.** After a blueprint's older version is no longer served, a listing of the child's compositions at that version answered NotFound from the discovery the reader had cached (kept up to 10 minutes), so nothing of that child was read until the cache expired. A NotFound on that listing now forgets the cached discovery and tries once more with a fresh one; any other error, and a second NotFound, fails as before (class `unreachable`, no heartbeat, nothing written as zero).
 
 - **Optional: count what the parent keeps free for a container that states no request (`childReader.requestDefaults.enabled`, off by default).** The parent cluster writes the `defaultRequest` of the LimitRange of a customer's namespace into ITS copy of a pod; inside the customer's platform the container states nothing, so it counted as 0 core and 0 GiB although that room is reserved. With the switch on the reader reads the LimitRanges of the namespace each child's composition lives in (the right `get`, `list` on `limitranges` is added to the reader's ClusterRole, and only then), and for each container and resource that states no request counts the default, as Kubernetes does: the stored `defaultRequest` (a LimitRange that sets only a default limit has it set to the same value by the API), a request written as 0 is a stated request, a container with a limit and no request has the limit, and where several LimitRanges set the same resource the lowest value is taken (the apiserver applies one of them, not always the same one; with several the figure can be lower than what the parent reserved, one LimitRange per namespace is exact, and a namespace with several is counted in `child_reader_request_defaults_children{state="several"}` and logged once an hour; checked against a real apiserver in `internal/childreader/kindcheck_test.go`, run on kind). Init containers are not counted, as before. A row that has such a container carries the tag `krateo.io/request-defaults=limitrange` next to `basis`. A changed LimitRange acts from the next window; a read that is refused or fails keeps the last known defaults (none if there never were any), is counted (`child_reader_refresh_failures_total{what="limitranges"}`, `child_reader_request_defaults_children{state="unreadable"}`) and logged at first and then once an hour, never silently. **Switch it on only with a showback release that knows the tag `krateo.io/request-defaults` as one of the platform's own tags; an older showback lists it as a tag of the customer.** **Before you upgrade:** nothing changes while the switch is off (no read, no right, same figures). Turning it on raises the compute amounts from the next window on; windows already written are not recalculated. See `docs/child-reader.md`, "Requests the parent adds".
+
+## 0.12.0
 
 - **Rows of one window that differ only in blueprint version or registry are one record.** The quantities are summed, the version and registry are those of the version with the larger sum (the later version on a tie), and the record id is unchanged.
   The basis is `requests` unless every part was `max`. The observed total is unchanged.
@@ -24,13 +30,21 @@
 
 - **Optional encrypted connection to ClickHouse.** With an `https://` `health.clickhouse.url` the server certificate is verified against the system roots; `health.clickhouse.tls.caBundle {configMap, key}` (`CMP_USAGE_COLLECTOR_HEALTH_CLICKHOUSE_CA_FILE`) adds a CA to them and `health.clickhouse.tls.serverName` (`..._SERVER_NAME`) names the server when it is not the host of the URL. The check is always on (the lowest version is TLS 1.2, nothing skips it), and only the ClickHouse client uses the settings: it gets a transport of its own, `http.DefaultTransport` is untouched. The CA file is read again for every new connection, so a changed CA needs no restart, and a connection that was open when the file changed is closed (idle ones at once, a busy one when its request ends) and not reused; this client ignores `HTTP_PROXY`/`HTTPS_PROXY`; a CA file that goes bad later keeps the last good CA and is logged once. A CA file that is missing, unreadable or holds no certificate, and a CA or name with an `http://` URL, refuse the start. Off by default: with both settings empty the chart renders what it rendered before and the client is unchanged.
 
+## 0.11.5
+
 - **A changed object never reuses the open revision's start.** A changed row (quantity, unit, class or other attribute) became a new revision starting at the poll time, but when the clock had stepped back it was clamped to the open revision's own `revision_start`. The ledger key holds that start and not the class, so the new revision replaced the open one under the same key instead of following it, and showback could then hold the old and the new class side by side. A changed row now starts at the later of the poll time and one millisecond after the open revision's start.
+
+## 0.11.4
 
 - **An unset `showback.url` is refused by the schema.** `values.yaml` no longer carries `showback.url: ""`, so a release without it fails with `/showback: missing property 'url'` instead of passing the schema as an empty string and failing later in the template. An explicitly empty value is still refused by the template. The value was always required; nothing that rendered before changes.
 
 - **A showback that does not announce a capability yet no longer crash-loops the readers.** The child reader and the sandbox meter exited when `GET /v1/capabilities` did not announce `usagePieces`, `usagePieceEpoch` (with a Lease) or `usageSamples` (with samples on), so rolling showback and the reader together restarted the pod until showback was ready. They now stay up, not ready (`/readyz` answers 503; `/healthz` keeps answering, and the chart's readiness probe now uses `/readyz`), post nothing and mark no window, ask again with a bounded, jittered backoff (2s growing to 30s), log one line when they start waiting and one when they go on, and start as soon as the capability appears. The wait runs before the sampling Lease is requested, so a waiting pod holds no Lease and never blocks a working holder. In the OpenStack collector only the sample loop and the pod's readiness wait; the billing window keeps running. New gauge `cmp_usage_collector_waiting_for_showback_capability{capability}` (1 while waiting). A showback that cannot be asked at all (down, a refusal, an unreadable token file, a malformed URL) is still retried for 30s and logged as an error, never waited for.
 
+## 0.11.3
+
 - **Observed compute no longer exceeds the attributed rows for pods that start between two polls.** The observed total used to count a pod for the whole poll interval in which it appeared, while its row counted it from its start, so any short-lived pod (a Job or CronJob pod, a restarted pod) left a small positive difference (about 0.1 % of a host) and the unattributed check warned for that window. Both sides are now folded from the same per-pod and per-PVC observation over the same span, for every tenant and namespace. A pod in no composition still counts in the observed total and in no attributed row, so the unattributed check still reports it.
+
+## 0.11.2
 
 - **A holder without an epoch is visible.** A process that becomes the sampler but cannot establish its Lease epoch (the Lease is not recorded as held by it, or its creation time cannot be read) samples without one, and the billing fence does not cover its records: it used to say so in one Info line. It now logs an error ("billing is NOT fenced for them") and raises `cmp_usage_collector_lease_tenure_unestablished_total` (the host-meter metrics endpoint); alert on the counter rising.
 
@@ -45,10 +59,16 @@
   (the records are byte-identical to before). **A sampler that holds a Lease refuses to start against a showback that does not announce `usagePieceEpoch`
   (404 or absent), so the rollout keeps the old pods; the chart's `krateo.io/requires-showback` floor is now `>= 0.13.3` (`showback.PieceEpochFloor`; a
   test keeps them equal). Roll showback first.** The OpenStack collector is not affected (it posts whole windows with fixed ids).
+
+## 0.11.1
+
 - **The showback floor is now machine-readable.** The chart declares `krateo.io/requires-showback: ">= 0.13.2"` (with a `-reason`), the annotation the
   installer's chart-floor check parses, so a pin of showback below 0.13.2 is refused before the roll instead of the collector refusing to start
   (0.13.2 is the first showback that announces `usageSamples`). `showback.SamplesFloor` is the same number the process enforces at start, named in its
   error message, and a test keeps the annotation and the constant equal.
+
+## 0.11.0
+
 - **One-minute utilization samples, beside the billing window.** The billing window is the price list's unit (one sample per
   window), so it can not be shortened without scaling every cost; a utilization page needs a finer series. A new, separate,
   non-billable feed posts to showback's `POST /v1/samples`: (1) the child reader folds the same polls into one-minute windows
@@ -60,6 +80,9 @@
   default (`samples.enabled`, `--samples`); the process refuses to start against a showback that does not announce
   `usageSamples`. Billing is untouched: tests prove the usage and observed rows are identical with samples on and off.
   **Floor with samples on: showback 0.13.2 (announces `usageSamples`) with its `samples.enabled` and `samples.retentionDays` set.**
+
+## 0.10.0
+
 - **Fix: an upgrade no longer drops the usage window that spans the restart.** The sandbox meter and the child reader were
   Deployments with `strategy: Recreate`, and a process wrote a window only `grace` after it ended and never on exit, so the
   old pod stopped with the window in progress unwritten and the new pod started with an empty accumulator: that window was
@@ -82,6 +105,8 @@
 
 - New proof of the upgrade path of the Kyverno grants: `hack/kind/e2e-upgrade-grants.sh` (workflow `e2e-upgrade-grants`) installs chart 0.8.3 (legacy ClusterPolicies) on a real Kyverno, upgrades to this chart (GeneratingPolicies) and watches the generated Roles and RoleBindings: they are replaced (new UIDs) within a fraction of a second and exist with the exact rules afterwards.
 
+## 0.9.0
+
 - **The chart's two Kyverno grants are `policies.kyverno.io/v1` GeneratingPolicies, no longer legacy `kyverno.io/v1`
   ClusterPolicies** (Kyverno 1.20 stops enforcing the legacy kinds, so the grants would silently stop being generated).
   `<release>-child-reader-secret-grant` (child reader) and `<release>-child-kubeconfig-grant` (collector) keep their names,
@@ -99,6 +124,9 @@
   is rendered.
 
 - Third-party images are at their latest stable release, each pinned by version and digest: the Go builder (golang 1.27.5, Debian trixie) and the distroless runtime base (static, Debian 13) of the controller image, and the test images of the kind end-to-end scripts and the test workflow (alpine/k8s 1.37.4, busybox 1.38.0, curl 8.24.0, python 3.15.3, pause 3.10.2, ClickHouse 26.11.25.11).
+
+## 0.8.3
+
 - **Fix: a deleted tenant's feeds no longer read as stale for ever.** After every successful listing of the children
   the child reader posts the set of live tenants (`POST /v1/roster`, `{"observed_at", "tenants": [...]}`), and
   showback stops expecting heartbeats from a tenant that is not in the latest roster (its usage history is kept).
@@ -109,12 +137,16 @@
   serves `/v1/roster`** (showback releases first); against an older showback the post is refused, logged and
   counted (`postFail` kind `roster`) and nothing else changes.
 
+## 0.8.2
+
 - **Fix: the child platform's own pods are no longer `_unattributed`.** `childReader.platformNamespaces` (new, a
   list, default `krateo-system`, `kyverno`, `kube-system`; env `CHILD_READER_PLATFORM_NAMESPACES`, flag
   `--child-platform-namespaces`) names the child namespaces whose pods are the child composition itself. Before,
   only `krateo-system` was, so the child's Kyverno and CoreDNS pods landed in `_unattributed` every window. The legacy
   single `childReader.platformNamespace` is no longer defaulted; when set it is added to the list (union). Pods
   elsewhere without `krateo.io/composition-id` stay `_unattributed`; labelled pods keep their composition.
+
+## 0.8.1
 
 - **Fix: the chart is instantiable as a composition with the CR the installer emits.** The schema root no longer
   lists `image`, `showback`, `record`, `collection` and `collector` as `required`: the generated CRD carries no
@@ -125,6 +157,8 @@
   (core-provider's generator drops a root-level CEL rule when the root also carries the conditional `allOf`, so it
   cannot be a CRD constraint). `hack/crdgen-live.sh` admits the minimal CR against the generated CRD, with a planted
   control that restores root `required` and must fail.
+
+## 0.8.0
 
 **Breaking change (values and binaries):** the host meter's tenant path is replaced by the child reader.
 Update your values before upgrading.
