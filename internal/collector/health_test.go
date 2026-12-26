@@ -250,3 +250,15 @@ func TestHealthKeystoneDown(t *testing.T) {
 		t.Fatalf("_service: %+v", row)
 	}
 }
+
+// A health loop without its configuration or its sink ends the start with an error, not with a panic.
+func TestHealthLoopWithoutConfigurationRefusesToStart(t *testing.T) {
+	for name, col := range map[string]*collector.Collector{
+		"no configuration": {},
+		"no sink":          {Cfg: collector.Config{Health: &collector.HealthConfig{Interval: time.Minute, Tick: time.Second}}},
+	} {
+		if err := col.HealthRunnable().Start(context.Background()); err == nil {
+			t.Errorf("%s: Start returned no error", name)
+		}
+	}
+}

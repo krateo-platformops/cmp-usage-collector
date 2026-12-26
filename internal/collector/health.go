@@ -81,6 +81,10 @@ type HealthLoop struct{ c *Collector }
 func (h *HealthLoop) Start(ctx context.Context) error {
 	c := h.c
 	cfg := c.Cfg.Health
+	// A wiring error must end the start with a message, not with a nil dereference.
+	if cfg == nil || c.HealthSink == nil {
+		return errors.New("health loop started without its configuration or without a sink for the rows")
+	}
 	c.Log.Info("health emission started", "interval", cfg.Interval.String(), "tick", cfg.Tick.String(), "expected", expectedString(cfg.Expected))
 	c.HealthTick(ctx)
 	t := time.NewTicker(cfg.Tick)
@@ -205,6 +209,9 @@ func (c *Collector) HealthTick(ctx context.Context) {
 		th = append(th, TenantHealth{Tenant: t, Service: comps[len(comps)-1].Status, Installs: labels, Components: comps})
 	}
 
+	if ctx.Err() != nil {
+		return // shutting down: the probes were cut short and the window is not reported as failed
+	}
 	if err := c.HealthSink.Write(ctx, rows); err != nil {
 		reason := health.ReasonCHUnreachable
 		var we *health.WriteError

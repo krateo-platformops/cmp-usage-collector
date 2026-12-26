@@ -110,6 +110,9 @@ func main() {
 	if err := validate(*showbackURL, *dryRun, *interval, *poll, *concurrency); err != nil {
 		fail(err, "invalid configuration")
 	}
+	if mode == "sandbox" && *tick <= 0 {
+		fail(fmt.Errorf("tick %s: must be positive", *tick), "invalid configuration")
+	}
 	set, err := parseMetrics(*metricSet)
 	if err != nil {
 		fail(err, "invalid configuration")
