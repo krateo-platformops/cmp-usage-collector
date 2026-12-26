@@ -88,7 +88,7 @@ spec:
             name: "?*"
 YAML
 )
-    printf '%s' "$out" | grep -qE "connection refused|no endpoints available|connection reset|i/o timeout|context deadline exceeded|EOF|service unavailable" || return 0
+    grep -qE "connection refused|no endpoints available|connection reset|i/o timeout|context deadline exceeded|EOF|service unavailable" <<<"$out" || return 0
     sleep 2
   done
   echo "Kyverno's policy webhook did not answer within 120s; last answer: $(printf '%s' "$out" | tail -2)"

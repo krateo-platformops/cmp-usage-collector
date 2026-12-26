@@ -267,7 +267,7 @@ m={"instances.count":"count","vcpu.used":"cores","ram.used":"MiB","storage.used"
 print(json.dumps([{"priceListId":"TEST-kind","blueprint":"openstack","metric":k,"unit":u+"-window",
   "unitPrice":0.0 if k.endswith(".capacity") else 1.0,"currency":"EUR","validFrom":"2026-01-01T00:00:00Z"} for k,u in m.items()]))')
 out=$(curlpod pl "curl -s -XPOST http://showback.krateo-system.svc:8080/v1/pricelists -d '$PRICES'")
-echo "$out" | grep -q '"upserted":8' && pass "price list loaded (TEST prices)" || fail "price list: $out"
+grep -q '"upserted":8' <<<"$out" && pass "price list loaded (TEST prices)" || fail "price list: $out"
 
 step "4. the collector, from its chart (interval $INTERVAL, kind-sized integrity thresholds)"
 rm -rf "$WORK/chart" && cp -r "$ROOT/helm/cmp-usage-collector" "$WORK/chart"
@@ -416,7 +416,7 @@ set -- $st
   && pass "/status reports bob: failed, child_unreachable, $3 missed window(s), credential failed" || fail "/status for bob: $st"
 hl=$(CH "SELECT component, status, reason FROM cmp.health_records WHERE tenant='bob' AND checked_at = (SELECT max(checked_at) FROM cmp.health_records WHERE tenant='bob') ORDER BY component FORMAT TSV")
 echo "$hl" | sed 's/^/   bob health: /'
-echo "$hl" | grep -q "^_service${T}Unknown${T}" && echo "$hl" | grep -q "^identity${T}Unknown${T}catalog unavailable: child API" \
+grep -q "^_service${T}Unknown${T}" <<<"$hl" && grep -q "^identity${T}Unknown${T}catalog unavailable: child API" <<<"$hl" \
   && pass "bob's child down: health rows are Unknown (catalog unavailable), not missing" || fail "bob health during the outage"
 after=$(CH "SELECT count() FROM showback.usage_records FINAL WHERE tenant='bob' AND window_start > toDateTime64('$DOWN',3,'UTC')")
 [ "$after" = 0 ] && pass "no bob record after the outage began" || fail "$after bob records after the outage"
@@ -459,11 +459,11 @@ echo "   alice _service: $raw raw rows, $ids after FINAL (one per window: retrie
 echo "-- alice breaks Neutron (503) and deploys Heat without registering it in the catalog:"
 childjob alice break-health 'kc -n openstack set env deploy/fake-openstack FAKE_FAIL=/neutron=503 >/dev/null && kc -n openstack create service clusterip heat-api --tcp=8004:8080 --dry-run=client -o yaml | kc apply -f - >/dev/null && kc -n openstack patch svc heat-api -p "{\"spec\":{\"selector\":{\"app\":\"fake-openstack\"}}}" >/dev/null && echo ok' >/dev/null \
   && pass "alice's child changed through its own API" || fail "break-health"
-for _ in $(seq 1 48); do out=$(latest alice); echo "$out" | grep -q "^network${T}Critical" && echo "$out" | grep -q "^orchestration${T}Critical" && break; sleep 5; done
+for _ in $(seq 1 48); do out=$(latest alice); grep -q "^network${T}Critical" <<<"$out" && grep -q "^orchestration${T}Critical" <<<"$out" && break; sleep 5; done
 out=$(latest alice); echo "$out" | sed 's/^/   alice: /'
-echo "$out" | grep -qx "network${T}Critical${T}http 503" && pass "broken component: network Critical (http 503)" || fail "network row"
-echo "$out" | grep -q "^orchestration${T}Critical${T}expected (child Service heat-api exists) but absent from the catalog" && pass "expected-but-absent component: orchestration Critical" || fail "orchestration row"
-echo "$out" | grep -qx "_service${T}Critical${T}worst of components" && pass "alice _service = Critical (worst of components)" || fail "alice _service"
+grep -qx "network${T}Critical${T}http 503" <<<"$out" && pass "broken component: network Critical (http 503)" || fail "network row"
+grep -q "^orchestration${T}Critical${T}expected (child Service heat-api exists) but absent from the catalog" <<<"$out" && pass "expected-but-absent component: orchestration Critical" || fail "orchestration row"
+grep -qx "_service${T}Critical${T}worst of components" <<<"$out" && pass "alice _service = Critical (worst of components)" || fail "alice _service"
 latest bob | grep -q "^_service${T}OK${T}" && pass "bob unaffected: _service OK" || fail "bob _service"
 k -n krateo-system exec deploy/clickhouse -- clickhouse-client -q "SELECT tenant, component, status, reason, checked_at FROM cmp.health_records FINAL WHERE checked_at = (SELECT max(checked_at) FROM cmp.health_records) ORDER BY tenant, component FORMAT PrettyCompactMonoBlock"
 

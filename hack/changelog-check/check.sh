@@ -19,7 +19,7 @@ while IFS= read -r line; do
     continue
   fi
   ver=$(printf '%s' "$line" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
-  if [ -n "$ver" ] && printf '%s\n' "$tags" | grep -qx "$ver"; then
+  if [ -n "$ver" ] && grep -qx "$ver" <<<"$tags"; then
     echo "::error::'$line': $ver is already a released tag; move its entries under '## $ver' and keep new ones under '## Unreleased'"
   else
     echo "::error::'$line': an unreleased section carries no version number; use '## Unreleased'"
