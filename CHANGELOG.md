@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Text of the two alerts.** The integrity and health alerts carry their text in `spec.description`. It was in `spec.message`, a field the Alert kind does not have, so it was not shown anywhere.
+
 ## 0.13.1
 
 - **The health loop gets its configuration.** With `health.enabled` (the default) it writes one row per tenant and component per `health.interval` (and `_service`, the worst of them) in `health.clickhouse.database`.`table`. At the defaults and 8 rows a window that is 480 rows per tenant and hour, about 45 KB uncompressed and 18 KB on disk (about 0.4 MB a day; measured on generated rows, the size depends on the reason texts). The collector's ClickHouse user needs `INSERT, CREATE TABLE` on that one table, as before. The table has no time-to-live.
