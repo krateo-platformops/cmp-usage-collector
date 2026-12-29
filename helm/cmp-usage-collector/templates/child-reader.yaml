@@ -11,7 +11,7 @@ What it may do on the PARENT, and nothing else:
   - get/list the blueprint record ConfigMaps in childReader.index.namespace;
   - only with childReader.requestDefaults.enabled: get/list limitranges (cluster-wide, read-only: numbers, no secrets);
   - only with childReader.platformPrograms.selectors: get/list pods and claims (and, unless useFigures is off, pod metrics) in each
-    tenant namespace, by the generated Roles of child-reader-platform-grant.yaml, never cluster-wide;
+    tenant namespace, by generated RoleBindings to one fixed ClusterRole (child-reader-platform-grant.yaml), never cluster-wide;
   - NO Secret here. The credential Secret of each child is granted per tenant namespace, by name,
     by the generated Roles of child-reader-secret-grant.yaml. Never a cluster-wide Secret read.
 What it may do in a CHILD is what the child's own read-only identity (showback-reader) allows.

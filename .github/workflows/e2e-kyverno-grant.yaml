@@ -16,13 +16,15 @@ permissions:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         kyverno_chart: ["3.9.2", "3.10.0"]   # Kyverno 1.19.2, 1.20.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the platform grant proof upgrades from the chart of an earlier tag
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: v3.19.0
@@ -34,3 +36,5 @@ jobs:
         run: bash hack/wait-kyverno-ready.sh --self-test
       - name: kind e2e
         run: KYVERNO_CHART=${{ matrix.kyverno_chart }} bash hack/kind/e2e-kyverno-grant.sh
+      - name: kind e2e of the platform programs' grant, with only its own rights
+        run: KYVERNO_CHART=${{ matrix.kyverno_chart }} bash hack/kind/e2e-platform-grant.sh

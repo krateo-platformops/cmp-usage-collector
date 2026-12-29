@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.14.2
+
+- **The right for the platform's own programs is one fixed ClusterRole** (only with `childReader.platformPrograms.selectors`, `secretAccess: kyverno`). Kyverno binds it by a RoleBinding in every namespace labelled `krateo.io/tenant=true`; until now it generated a Role and a RoleBinding per composition. The new policy reads Namespaces, not compositions. Kyverno's background controller no longer gets `get`, `list` on pods, volume claims and pod metrics across the cluster: it gets `bind` on that one ClusterRole, manages RoleBindings and reads Namespaces. The reader can read in the same namespaces as before, and in a tenant namespace that holds no composition. Upgrading removes the Roles and RoleBindings of 0.14.0 and 0.14.1; rolling back creates them again. Removing the label removes the binding. With `childReader.kyverno.aggregateToBackgroundController: false`, Kyverno's own values must grant the three rights named above.
+
 ## 0.14.1
 
 - **A compute row billed by use says when figures were missing.** Under `childReader.useFigures: "bill"` the `basis` tag is now `max` (every program had a figure), `some` (a part had them: those are billed by use, the rest on what they request) or `none` (no program had one: counted on the requests). Before, the last two were tagged `requests`, although with `some` part of the quantity was use. Quantities and record ids are unchanged, and under `off` and `report` the records are the same as in 0.14.0. showback stores the tag as it is; no showback version is required. Anything that selects rows by `basis: max` to find use now misses the `some` rows.

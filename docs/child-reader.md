@@ -118,7 +118,10 @@ The Alert reports the gap, it does not fill it.
 What runs on this cluster to provide a child's platform is not inside the child. With selectors set, the reader also reads, in the
 namespace of the child's composition, the pods a selector matches, the claims a selector matches and the claims those pods mount, and
 counts them on the child's platform line (their use figures as `useFigures` says). Nothing else of the namespace is read, nothing of
-them is stored or logged. The right is per tenant namespace and cannot be limited by label. Whatever matches is counted, also a copy
+them is stored or logged. Under `secretAccess: kyverno` the right is one fixed ClusterRole (`get`, `list` on pods and volume claims; pod
+metrics unless `useFigures` is `off`), bound by a RoleBinding in every namespace labelled `krateo.io/tenant=true`, also one that holds no
+composition yet; a generated binding follows the label. Kyverno reads Namespaces and is given `bind` on that one ClusterRole, no right on
+pods or claims of its own. The right cannot be limited by label. Whatever matches is counted, also a copy
 of one of the child's own programs if the cluster shows one there: choose selectors such a copy cannot match. `{compositionName}` in a selector stands for the
 name of the composition, and `{spec.<path>}` for that string field of its spec; a child for which they match nothing is reported. What the selectors of two compositions of one namespace both match is counted for neither and reported. This protection is covered by a unit test; it has not been shown on a cluster. A read that fails leaves
 the platform's programs out of that snapshot, counts `child_reader_refresh_failures_total{what="platform_programs"}` and logs
