@@ -10,6 +10,8 @@ What it may do on the PARENT, and nothing else:
     (the two counts the collector owns; never the conditions);
   - get/list the blueprint record ConfigMaps in childReader.index.namespace;
   - only with childReader.requestDefaults.enabled: get/list limitranges (cluster-wide, read-only: numbers, no secrets);
+  - only with childReader.platformPrograms.selectors: get/list pods and claims (and, unless useFigures is off, pod metrics) in each
+    tenant namespace, by the generated Roles of child-reader-platform-grant.yaml, never cluster-wide;
   - NO Secret here. The credential Secret of each child is granted per tenant namespace, by name,
     by the generated Roles of child-reader-secret-grant.yaml. Never a cluster-wide Secret read.
 What it may do in a CHILD is what the child's own read-only identity (showback-reader) allows.
@@ -69,6 +71,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- if $cr.index.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -99,6 +102,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -172,6 +176,10 @@ spec:
               value: {{ $cr.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
               value: {{ $cr.index.namespace | quote }}
+            {{- if not $cr.index.enabled }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+              value: "false"
+            {{- end }}
             {{- if .Values.samples.enabled }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES
               value: "true"
@@ -193,6 +201,25 @@ spec:
             {{- with $cr.platformNamespace }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
               value: {{ . | quote }}
+            {{- end }}
+            {{- with $cr.platformPrograms.selectors }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_SELECTORS
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- if eq $cr.useFigures "bill" }}
+            {{- if or (not $cr.useCeiling.cpu) (not $cr.useCeiling.memory) }}{{ fail "childReader.useFigures bill needs childReader.useCeiling.cpu and childReader.useCeiling.memory: what a container without a limit is counted as using at most" }}{{ end }}
+            {{- end }}
+            {{- with $cr.useCeiling.cpu }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_CEILING_CPU
+              value: {{ . | toString | quote }}
+            {{- end }}
+            {{- with $cr.useCeiling.memory }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_CEILING_MEMORY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if ne $cr.useFigures "off" }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_FIGURES
+              value: {{ $cr.useFigures | quote }}
             {{- end }}
             {{- if $cr.requestDefaults.enabled }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_REQUEST_DEFAULTS

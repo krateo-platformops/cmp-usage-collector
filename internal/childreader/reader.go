@@ -69,6 +69,12 @@ type Config struct {
 	// it): every usage record it posts carries it, so showback rates a piece only for the part no newer holder's piece of the same
 	// Lease covers. nil: no Lease, or the tenure could not be read.
 	Tenure *showback.Tenure
+	// PlatformSelectors: label selectors of the programs that run for a child on the parent. Empty: the parent's pods are not read.
+	PlatformSelectors []string
+	// UseCeiling: what a container without a limit can be counted as using at most. Zero: no ceiling for it.
+	UseCeiling Ceiling
+	// UseFigures: what is done with the figures of use (metrics.k8s.io): UseOff, UseReport or UseBill. Empty is UseOff.
+	UseFigures string
 }
 
 // Defaults fills the zero values.
@@ -102,6 +108,9 @@ func (c Config) Defaults() Config {
 	}
 	c.PlatformNamespaces = PlatformSet(c.PlatformNamespaces, c.PlatformNamespace)
 	c.PlatformNamespace = ""
+	if c.UseFigures == "" {
+		c.UseFigures = UseOff
+	}
 	if c.PlatformBlueprint == "" {
 		c.PlatformBlueprint = "selfservice-krateo"
 	}
@@ -185,7 +194,16 @@ type childState struct {
 
 	api      ChildAPI
 	credHash [sha256.Size]byte
-	metrics  bool // pod metrics served (probed when the credential changes)
+	// metrics: pod metrics served. Asked when the credential changes and, while the answer is no, again after metricsRecheck.
+	metrics   bool
+	metricsAt time.Time
+	// visibility: how many of the running programs of the last snapshot had a use figure (visibleAll, visibleSome, visibleNone);
+	// empty when there was no snapshot or nothing was running.
+	visibility string
+	// aboveCPU, aboveMem: by how much max(request, use) was above the requests in the last snapshot.
+	aboveCPU, aboveMem float64
+	// cutCPU, cutMem: use of the last snapshot above a limit or the ceiling.
+	cutCPU, cutMem float64
 
 	acc     *Accumulator
 	pending []Closed
@@ -708,8 +726,13 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 	if fail != nil {
 		st.mu.Lock()
-		st.polled, st.kindObjs = true, nil
+		st.polled, st.kindObjs, st.visibility, st.aboveCPU, st.aboveMem, st.cutCPU, st.cutMem = true, nil, "", 0, 0, 0, 0
 		st.mu.Unlock()
+		r.setVisibility()
+		if refused(fail.Class) {
+			// The alert of the chart counts this line: the child refuses the reader, so nothing is recorded for this time.
+			r.Log.Error(errors.New("read refused"), ReadRefusedMarker+": the child refuses the reader; nothing is recorded for this time", "tenant", child.Tenant, "class", fail.Class, "detail", fail.Detail)
+		}
 		r.Metrics.poll(fail.Class)
 		r.Log.Info("child snapshot failed; no heartbeat, nothing is read as zero", "tenant", child.Tenant, "class", fail.Class, "detail", fail.Detail)
 		r.heartbeat(ctx, child.Tenant, fail.Class, fail.Detail, now)
@@ -725,6 +748,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	st.mu.Unlock()
 
 	rs, cinfo, comps := r.resolve(child, snap, kinds)
+	rs.ceiling = r.Cfg.UseCeiling
 	if r.Cfg.RequestDefaults {
 		win := int64(r.Cfg.Window / time.Second)
 		if win <= 0 {
@@ -738,7 +762,23 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 
 	// Compute.
-	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
+	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, nil, false)
+	// The platform's own programs on the parent, on the child's platform line. They are no program of the child's: they do not enter
+	// its visibility.
+	line := Bucket{CompositionID: child.UID, Blueprint: r.Cfg.PlatformBlueprint, Version: versionOf(child.APIVersion)}
+	progObs, progUsed, progPVCs := programSample(line, r.programs(ctx, child), r.Cfg.UseCeiling)
+	pvcs = append(pvcs, progPVCs...)
+	if r.Cfg.UseFigures != UseOff {
+		// Both readings of the same snapshot: what is billed, and what use would add to it.
+		used, _ := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
+		allReq := append(append([]PodObs{}, obs...), progObs...)
+		allUsed := append(append([]PodObs{}, used...), progUsed...)
+		r.noteUse(st, child.Tenant, used, allReq, allUsed)
+		if r.Cfg.UseFigures == UseBill {
+			obs, progObs = used, progUsed
+		}
+	}
+	obs = append(obs, progObs...)
 	st.mu.Lock()
 	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
@@ -797,9 +837,12 @@ func (r *Reader) session(ctx context.Context, st *childState, child Child) (Chil
 		}
 		return nil, &Failure{Class: showback.StatusMissingAccess, Detail: "the credential does not open a client"}
 	}
-	served := api.MetricsServed(ctx)
+	served := false
+	if r.Cfg.UseFigures != UseOff {
+		served = api.MetricsServed(ctx)
+	}
 	st.mu.Lock()
-	st.api, st.credHash, st.metrics = api, h, served
+	st.api, st.credHash, st.metrics, st.metricsAt = api, h, served, r.now()
 	st.mu.Unlock()
 	r.Log.Info("child credential in use", "tenant", child.Tenant, "podMetrics", served)
 	return api, nil
@@ -834,15 +877,17 @@ func (r *Reader) read(ctx context.Context, api ChildAPI, st *childState, defs []
 		}
 		s.objs[k] = items
 	}
-	st.mu.Lock()
-	served := st.metrics
-	st.mu.Unlock()
-	if served {
+	if r.Cfg.UseFigures != UseOff && r.metricsServed(ctx, api, st) {
 		// A pod-metrics read that fails costs the basis, not the snapshot: requests still bill.
 		if u, err := api.PodMetrics(ctx); err == nil {
 			s.usage, s.haveMetrics = u, true
 		} else {
 			r.Metrics.metricsFallback()
+			if errors.Is(err, ErrMetricsNotServed) {
+				st.mu.Lock()
+				st.metrics, st.metricsAt = false, r.now()
+				st.mu.Unlock()
+			}
 		}
 	}
 	return s, nil
@@ -1061,4 +1106,59 @@ func (r *Reader) refreshRequestDefaults(ctx context.Context, now time.Time) {
 		}
 	}
 	r.Metrics.setRequestDefaults(applied, none, unreadable, several)
+}
+
+// programs reads the platform programs of a child's namespace. What cannot be counted (a read that fails, programs that more than
+// one child's selectors match) is left out of this snapshot, never the child's own programs, and said on every snapshot: the window
+// is then too low, and the chart's alert counts the line.
+func (r *Reader) programs(ctx context.Context, child Child) Programs {
+	if len(r.Cfg.PlatformSelectors) == 0 || child.Namespace == "" {
+		return Programs{}
+	}
+	p, err := r.readPrograms(ctx, child)
+	if err != nil {
+		r.Metrics.refreshFail("platform_programs")
+		r.Log.Error(err, ProgramsMissingMarker+": the platform programs of the child cannot be read and are left out", "tenant", child.Tenant)
+		return Programs{}
+	}
+	if p.Shared > 0 {
+		r.Metrics.refreshFail("platform_programs_shared")
+		r.Log.Error(errors.New("matched for more than one child"), ProgramsMissingMarker+": programs matched for more than one platform of a namespace are counted for none", "tenant", child.Tenant, "objects", p.Shared)
+	}
+	if p.Shared == 0 && len(p.Pods) == 0 && len(p.PVCs) == 0 {
+		r.Metrics.refreshFail("platform_programs_none")
+		r.Log.Error(errors.New("no program or claim matched"), ProgramsMissingMarker+": the platform program selectors match nothing for this child", "tenant", child.Tenant)
+	}
+	return p
+}
+
+func (r *Reader) readPrograms(ctx context.Context, child Child) (Programs, error) {
+	l, ok := r.Parent.(ProgramLister)
+	if !ok {
+		return Programs{}, errors.New("the parent reader cannot read platform programs")
+	}
+	own, err := FillSelectors(r.Cfg.PlatformSelectors, child.Name, child.Fields)
+	if err != nil {
+		return Programs{}, err
+	}
+	sets := [][]string{own}
+	r.mu.Lock()
+	var others []Child
+	for _, st := range r.states {
+		st.mu.Lock()
+		if st.child.Namespace == child.Namespace && st.child.UID != child.UID {
+			others = append(others, st.child)
+		}
+		st.mu.Unlock()
+	}
+	r.mu.Unlock()
+	sort.Slice(others, func(i, j int) bool { return others[i].UID < others[j].UID })
+	for _, o := range others {
+		sel, err := FillSelectors(r.Cfg.PlatformSelectors, o.Name, o.Fields)
+		if err != nil {
+			continue // that child reads none of its programs, so nothing of it can be counted twice
+		}
+		sets = append(sets, sel)
+	}
+	return l.PlatformPrograms(ctx, child.Namespace, sets, r.Cfg.UseFigures != UseOff)
 }

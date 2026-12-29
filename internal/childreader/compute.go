@@ -40,6 +40,7 @@ type resolver struct {
 	parentID     string
 	parentVer    string
 	parentExists bool
+	ceiling      Ceiling
 	// defaults is nil when requestDefaults is off (every figure is then what it always was).
 	defaults *RequestDefaults
 }
@@ -79,13 +80,16 @@ func (rs *resolver) bucket(ns string, labels map[string]string) (b Bucket, skip 
 // requests (init and ephemeral containers are ignored), and, when pod metrics are served and
 // hold the pod, max(requested, used).
 func podLevel(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool) (cpu, mem float64, hasUsed bool) {
-	cpu, mem, hasUsed, _ = podLevelWith(p, usage, haveMetrics, nil)
+	cpu, mem, hasUsed, _, _, _ = podLevelWith(p, usage, haveMetrics, nil, Ceiling{})
 	return cpu, mem, hasUsed
 }
 
+// Ceiling is the most a container without a limit is counted as using: cores and GiB. Zero: none.
+type Ceiling struct{ CPU, MemGiB float64 }
+
 // podLevelWith is podLevel with the namespace's default requests (nil: off, the figure is exactly podLevel's); filled reports that a
 // default was used for some container.
-func podLevelWith(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool, d *RequestDefaults) (cpu, mem float64, hasUsed, filled bool) {
+func podLevelWith(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool, d *RequestDefaults, ceiling Ceiling) (cpu, mem float64, hasUsed, filled bool, cutCPU, cutMem float64) {
 	var reqCPU, reqMem float64
 	if d != nil {
 		reqCPU, reqMem, filled = effectiveRequests(p, *d)
@@ -97,18 +101,36 @@ func podLevelWith(p *corev1.Pod, usage map[string]PodUsage, haveMetrics bool, d 
 	}
 	cpu, mem = reqCPU, reqMem
 	if !haveMetrics {
-		return cpu, mem, false, filled
+		return cpu, mem, false, filled, 0, 0
 	}
 	u, ok := usage[p.Namespace+"/"+p.Name]
 	if !ok {
-		return cpu, mem, false, filled
+		return cpu, mem, false, filled, 0, 0
 	}
 	var usedCPU, usedMem float64
 	for _, c := range p.Spec.Containers {
-		usedCPU += u.CPU[c.Name]
-		usedMem += u.MemGiB[c.Name]
+		// A container is counted as using at most its limit, or without one the platform's ceiling: the figure comes from the
+		// child, and a wrong high one is the customer's bill.
+		cpuMax, memMax := ceiling.CPU, ceiling.MemGiB
+		if q, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
+			cpuMax = q.AsApproximateFloat64()
+		}
+		if q, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+			memMax = q.AsApproximateFloat64() / (1 << 30)
+		}
+		cc, cm := u.CPU[c.Name], u.MemGiB[c.Name]
+		if cpuMax > 0 && cc > cpuMax {
+			cutCPU += cc - cpuMax
+			cc = cpuMax
+		}
+		if memMax > 0 && cm > memMax {
+			cutMem += cm - memMax
+			cm = memMax
+		}
+		usedCPU += cc
+		usedMem += cm
 	}
-	return max(reqCPU, usedCPU), max(reqMem, usedMem), true, filled
+	return max(reqCPU, usedCPU), max(reqMem, usedMem), true, filled, cutCPU, cutMem
 }
 
 func running(p *corev1.Pod) bool { return p.Status.Phase == corev1.PodRunning }
@@ -144,8 +166,8 @@ func classifySample(rs *resolver, pods []corev1.Pod, pvcs []corev1.PersistentVol
 		if skip || !running(p) {
 			continue
 		}
-		c, m, used, filled := podLevelWith(p, usage, haveMetrics, rs.defaults)
-		obs = append(obs, PodObs{Bucket: b, Start: podStart(p), CPU: c, MemGiB: m, HasUsed: used, Defaulted: filled})
+		c, m, used, filled, cutCPU, cutMem := podLevelWith(p, usage, haveMetrics, rs.defaults, rs.ceiling)
+		obs = append(obs, PodObs{Bucket: b, Start: podStart(p), CPU: c, MemGiB: m, HasUsed: used, Defaulted: filled, CutCPU: cutCPU, CutMemGiB: cutMem})
 	}
 	var po []PVCObs
 	for i := range pvcs {

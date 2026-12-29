@@ -591,6 +591,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
             "namespace": {
               "type": "string",
               "minLength": 1
@@ -699,6 +702,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
             "namespace": {
               "type": "string",
               "minLength": 1
@@ -707,6 +713,77 @@
         },
         "dryRun": {
           "type": "boolean"
+        },
+        "platformPrograms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "selectors": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "useCeiling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "memory": {
+              "type": "string"
+            }
+          }
+        },
+        "useFigures": {
+          "type": "string",
+          "enum": [
+            "off",
+            "report",
+            "bill"
+          ]
+        },
+        "figuresAlert": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "alert": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         },
         "requestDefaults": {
           "type": "object",

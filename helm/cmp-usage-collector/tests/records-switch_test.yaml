@@ -1,0 +1,117 @@
+suite: the switch for reading the blueprint records
+templates:
+  - templates/child-reader.yaml
+  - templates/host-meter.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  collector.enabled: false
+  hostMeter.enabled: true
+  childReader.enabled: true
+  showback.url: http://showback.krateo-system.svc.cluster.local:8080
+tests:
+  - it: childReader index.enabled true creates the right and reads the records
+    template: templates/child-reader.yaml
+    set:
+      childReader.index.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-child-reader-records
+          namespace: krateo-blueprint-records
+          any: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-child-reader-records
+          namespace: krateo-blueprint-records
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+  - it: childReader index.enabled false creates no right and says not to read
+    template: templates/child-reader.yaml
+    set:
+      childReader.index.enabled: false
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-child-reader-records
+          namespace: krateo-blueprint-records
+          any: true
+        not: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-child-reader-records
+          namespace: krateo-blueprint-records
+          any: true
+        not: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+  - it: hostMeter index.enabled true creates the right and reads the records
+    template: templates/host-meter.yaml
+    set:
+      hostMeter.index.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-host-meter-index
+          namespace: krateo-blueprint-records
+          any: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-host-meter-index
+          namespace: krateo-blueprint-records
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+  - it: hostMeter index.enabled false creates no right and says not to read
+    template: templates/host-meter.yaml
+    set:
+      hostMeter.index.enabled: false
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-host-meter-index
+          namespace: krateo-blueprint-records
+          any: true
+        not: true
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-host-meter-index
+          namespace: krateo-blueprint-records
+          any: true
+        not: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment

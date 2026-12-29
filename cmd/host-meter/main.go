@@ -74,6 +74,7 @@ func main() {
 	dryRun := fs.Bool("dry-run", env.Bool(e("HOST_METER_DRY_RUN"), false), "Compute and log, post nothing.")
 	httpTimeout := fs.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each showback request.")
 	indexNS := fs.String("index-namespace", env.String(e("HOST_METER_INDEX_NAMESPACE"), blueprintindex.Namespace), "Namespace of the blueprint records.")
+	index := fs.Bool("index", env.Bool(e("HOST_METER_INDEX_ENABLED"), true), "Read the blueprint records. Off: they are never read and every composition Kind is _unattributed.")
 	// child reader
 	poll := fs.Duration("poll", env.Duration(e("CHILD_READER_POLL"), time.Minute), "Period of one child's snapshot.")
 	jitter := fs.Duration("jitter", env.Duration(e("CHILD_READER_JITTER"), 10*time.Second), "Random delay added to each child's period.")
@@ -84,6 +85,10 @@ func main() {
 	platformNS := fs.String("child-platform-namespace", env.String(e("CHILD_READER_PLATFORM_NAMESPACE"), ""), "Legacy single child namespace; added to --child-platform-namespaces when set.")
 	platformNSList := fs.String("child-platform-namespaces", env.String(e("CHILD_READER_PLATFORM_NAMESPACES"), strings.Join(childreader.DefaultPlatformNamespaces, ",")), "Comma-separated child namespaces whose pods are the child composition itself.")
 	requestDefaults := fs.Bool("child-reader-request-defaults", env.Bool(e("CHILD_READER_REQUEST_DEFAULTS"), false), "Child reader: count the parent's LimitRange default request for a container that states none (needs get/list limitranges on the parent). Off: figures are unchanged.")
+	useFigures := fs.String("child-reader-use-figures", env.String(e("CHILD_READER_USE_FIGURES"), childreader.UseOff), "Child reader: figures of use (metrics.k8s.io). off: requests only, not asked for; report: read and shown, requests billed; bill: the larger of request and use.")
+	ceilCPU := fs.String("child-reader-use-ceiling-cpu", env.String(e("CHILD_READER_USE_CEILING_CPU"), ""), "Child reader: the most CPU a container without a limit is counted as using (a quantity). Required with use figures billed.")
+	ceilMem := fs.String("child-reader-use-ceiling-memory", env.String(e("CHILD_READER_USE_CEILING_MEMORY"), ""), "Child reader: the most memory a container without a limit is counted as using (a quantity). Required with use figures billed.")
+	platformSel := fs.String("child-reader-platform-selectors", env.String(e("CHILD_READER_PLATFORM_SELECTORS"), ""), "Child reader: JSON list of label selectors of the programs that run for a child on this cluster, in its composition's namespace; counted on the child's platform line. Empty: none are read.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
 	// sandbox
 	metricSet := fs.String("metrics", env.String(e("HOST_METER_METRICS"), strings.Join(sandboxMetrics, ",")), "Emitted metrics of the sandbox meter, comma-separated; emit only metrics that have a price row.")
@@ -112,6 +117,17 @@ func main() {
 	}
 	if mode == "sandbox" && *tick <= 0 {
 		fail(fmt.Errorf("tick %s: must be positive", *tick), "invalid configuration")
+	}
+	if *useFigures != childreader.UseOff && *useFigures != childreader.UseReport && *useFigures != childreader.UseBill {
+		fail(fmt.Errorf("child-reader-use-figures %q: off, report or bill", *useFigures), "invalid configuration")
+	}
+	ceiling, err := childreader.ParseCeiling(*ceilCPU, *ceilMem, *useFigures == childreader.UseBill)
+	if err != nil {
+		fail(err, "invalid configuration")
+	}
+	selectors, err := childreader.ParseSelectors(*platformSel)
+	if err != nil {
+		fail(err, "invalid configuration")
 	}
 	set, err := parseMetrics(*metricSet)
 	if err != nil {
@@ -147,6 +163,9 @@ func main() {
 		return
 	}
 
+	if !*index {
+		log.Info("the blueprint records are not read (index off): every composition Kind is _unattributed", "mode", mode)
+	}
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
 	run := func(ctx context.Context, since time.Time, tenure *showback.Tenure) {
 		switch mode {
@@ -161,8 +180,8 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults},
-				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures, PlatformSelectors: selectors, UseCeiling: ceiling},
+				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index, SpecFields: childreader.SpecFields(selectors)},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
 				Log:     log.WithName("child-reader"),
@@ -177,7 +196,7 @@ func main() {
 			}
 			r := &sandbox.Runner{
 				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since, Tenure: tenure},
-				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS},
+				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS, IndexOff: !*index},
 				Sink:    sink,
 				Log:     log.WithName("sandbox"),
 				Metrics: sandbox.NewMetrics(reg),

@@ -1,0 +1,49 @@
+{{- /*
+The platform Alert on usage that is not recorded: a child that refuses the reader (alert-provider, HyperDX log alert). The reader writes one error line
+with the marker "cmp.usage.read_refused" for every snapshot the child refuses (a right removed, a credential no longer
+accepted). Nothing is recorded for that child meanwhile. Platform programs left out of a snapshot write their own marker.
+The Alert reports the gap, it repairs nothing.
+*/ -}}
+{{- if and .Values.childReader.enabled .Values.childReader.alert.enabled (.Capabilities.APIVersions.Has "observability.krateo.io/v1alpha1") }}
+{{- $a := .Values.childReader.alert }}
+{{- $t := int $a.threshold }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-read-refused
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+spec:
+  displayName: "Usage of a child platform is not recorded"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND (Body LIKE '%cmp.usage.read_refused%' OR Body LIKE '%cmp.usage.platform_programs_missing%')
+  interval: {{ $a.interval }}
+  threshold: {{ $t }}
+  thresholdType: above
+  description: {{ printf "Usage was not recorded %d or more times in %s. cmp.usage.read_refused: a child platform refused the usage reader and nothing is recorded for it (class forbidden_kind: a right is missing; unauthorized: the credential is not accepted). cmp.usage.platform_programs_missing: the platform's own programs of a child were left out, so its figures are too low (a failed read, selectors that match nothing, or programs that two platforms of one namespace both select). The log line names the tenant." $t $a.interval | quote }}
+{{- end }}
+{{- if and .Values.childReader.enabled (ne .Values.childReader.useFigures "off") .Values.childReader.figuresAlert.enabled (.Capabilities.APIVersions.Has "observability.krateo.io/v1alpha1") }}
+{{- $a := .Values.childReader.figuresAlert }}
+{{- $t := int $a.threshold }}
+---
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-figures-missing
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+spec:
+  displayName: "Running programs without a use figure"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND Body LIKE '%cmp.usage.figures_missing%'
+  interval: {{ $a.interval }}
+  threshold: {{ $t }}
+  thresholdType: above
+  description: {{ printf "In %d or more snapshots in %s a running program of a child platform had no use figure and was counted on its requests. The reader's log line names the tenant and how many had one." $t $a.interval | quote }}
+{{- end }}

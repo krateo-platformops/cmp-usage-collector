@@ -38,11 +38,11 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
 ## What it does every poll (60 s per child, plus jitter, at most `concurrency` at once)
 
 1. Paged `LIST` of pods, PVCs, the composition CRs (every kind served in `composition.krateo.io`) and
-   every kind a MeterDefinition names; `metrics.k8s.io` PodMetrics when the child serves them (probed
-   when the credential changes). A kind the child does not serve is zero objects.
+   every kind a MeterDefinition names; `metrics.k8s.io` PodMetrics when the child serves them (asked
+   when the credential changes, then about every minute while the answer is no). A kind the child does not serve is zero objects.
 2. **Compute rows** (source `host-meter`, per 5-minute window per composition). Per running pod the
    level is the sum of its regular containers' requests (init and ephemeral containers are ignored),
-   and `max(requested, used)` when pod metrics are served; the row's `basis` tag is `max` only when
+   and `max(requested, used)` under `useFigures: bill` when pod metrics are served; the row's `basis` tag is `max` only when
    every contributing pod had metrics, else `requests`. The window quantity is the time-weighted average
    over the whole window of what was sampled: a pod seen 4 of 5 minutes contributes 4/5. A span nobody
    sampled is never filled in, and a window with no sample after its end is dropped and counted
@@ -98,9 +98,34 @@ When a child's composition disappears from the parent, its open ledger rows are 
 parent read that fails keeps every known child. A reader that was down while a child was removed does
 not know it: end such rows with showback's admin tools.
 
+## When a figure or a reading is missing
+
+Figures of use are read only as `childReader.useFigures` says: `off` (default) asks no child for them and bills requests; `report`
+reads and shows them and bills requests; `bill` bills the larger of request and use per running program. In `bill` a container is counted as
+using at most its limit, and one without a limit at most `childReader.useCeiling`; the request stays the floor. What is cut is
+logged per tenant and shown in `child_reader_use_cut`.
+
+A child that serves no pod metrics is asked again about every minute. `child_reader_use_figures_children{visible="all"|"some"|"none"}`
+counts the children by how many of their running programs had a use figure; a program without one is counted on its requests.
+
+A child that refuses the reader (`forbidden_kind`, `unauthorized`: a right was removed, or the credential is not accepted) is not
+read, and nothing is recorded for that time. Each refused snapshot logs `cmp.usage.read_refused`; the chart's Alert counts the line.
+The Alert reports the gap, it does not fill it.
+
+## The platform's own programs (`childReader.platformPrograms.selectors`, empty by default)
+
+What runs on this cluster to provide a child's platform is not inside the child. With selectors set, the reader also reads, in the
+namespace of the child's composition, the pods a selector matches, the claims a selector matches and the claims those pods mount, and
+counts them on the child's platform line (their use figures as `useFigures` says). Nothing else of the namespace is read, nothing of
+them is stored or logged. The right is per tenant namespace and cannot be limited by label. Whatever matches is counted, also a copy
+of one of the child's own programs if the cluster shows one there: choose selectors such a copy cannot match. `{compositionName}` in a selector stands for the
+name of the composition, and `{spec.<path>}` for that string field of its spec; a child for which they match nothing is reported. What the selectors of two compositions of one namespace both match is counted for neither and reported. This protection is covered by a unit test; it has not been shown on a cluster. A read that fails leaves
+the platform's programs out of that snapshot, counts `child_reader_refresh_failures_total{what="platform_programs"}` and logs
+`cmp.usage.platform_programs_missing`, which the Alert counts.
+
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 
-The compute figure of a window is, for every running pod the child lists, what its regular containers request; where the child serves pod metrics (`metrics.k8s.io`; a vcluster serves none unless that is switched on), the larger of the request and what the metrics report. Compute is therefore billed at least on what the running containers request, and storage on the size of the bound volume claims. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.
+The compute figure of a window is, for every running pod the child lists, what its regular containers request; under `useFigures: bill`, where the child serves pod metrics (`metrics.k8s.io`; a vcluster serves none unless that is switched on), the larger of the request and what the metrics report. Compute is therefore billed at least on what the running containers request, and storage on the size of the bound volume claims. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.
 
 With the switch on:
 - the reader reads, per child, the LimitRanges of the namespace its composition lives in on the parent (the namespace of the composition object it already reads), every refresh (default 1 minute). A namespace without a LimitRange is an answer: nothing to add. Needs `get` and `list` on `limitranges` (cluster-wide, read-only), added to the reader's ClusterRole only with the switch on.

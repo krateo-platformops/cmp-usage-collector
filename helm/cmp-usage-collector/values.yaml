@@ -317,6 +317,9 @@ hostMeter:
   # Compute and log, post nothing.
   dryRun: false
   index:
+    # false: the records are never read and no right on them is created (the namespace need not exist). Every run is then
+    # billed as _unattributed, a run of an adapter-metered blueprint included: it is counted TWICE, by the adapter and here.
+    enabled: true
     # Where the blueprint records live (approved digest and metering mode per blueprint).
     namespace: krateo-blueprint-records
   resources:
@@ -361,11 +364,51 @@ childReader:
     - kyverno
     - kube-system
   platformBlueprint: selfservice-krateo
-  # Where the blueprint records live (composition Kind -> blueprint, and the metering mode).
+  # Where the blueprint records live (composition Kind -> blueprint, and the metering mode). enabled false: they are never
+  # read and no right on them is created (the namespace need not exist); every composition Kind is then _unattributed, and
+  # none is known to be metered by an adapter: what an adapter meters in a child is then counted TWICE, by the adapter and
+  # by this reader. Switch it off only where there are no records.
   index:
+    enabled: true
     namespace: krateo-blueprint-records
   # Compute and log, post nothing.
   dryRun: false
+  # The Alert on usage that is not recorded: a child that refuses the reader (the line cmp.usage.read_refused, one per refused
+  # snapshot: nothing is recorded for such a child until it lets the reader in again) and platform programs left out of a
+  # snapshot (cmp.usage.platform_programs_missing: the child's figures are then too low). Rendered only where the cluster serves the Alert kind
+  # (observability.krateo.io/v1alpha1, alert-provider). Its namespace and ServiceName are alert.namespace and alert.serviceName.
+  alert:
+    enabled: true
+    interval: 15m
+    threshold: 5
+  # Figures of use (the standard metrics.k8s.io inside each child). Keep the quotes: a bare off is read as false and refused.
+  #   "off"    (default) requests only; no child is asked for them, so nothing a child serves there changes a figure.
+  #   "report" they are read and shown (child_reader_use_figures_children, child_reader_use_above_requests); requests are billed.
+  #   "bill"   the larger of request and use, per running program; never less than the request. A container is counted as using
+  #            at most its limit, and one without a limit at most useCeiling; bill needs both quantities of useCeiling.
+  useFigures: "off"
+  # What a container WITHOUT a limit is counted as using at most, in "report" and "bill": quantities per container, for example
+  # cpu "2" and memory "4Gi". The figures come from inside the child, so without a ceiling a wrong one is billed to it.
+  useCeiling:
+    cpu: ""
+    memory: ""
+  # The Alert on running programs without a use figure (the line cmp.usage.figures_missing), where useFigures is report or bill
+  # and the cluster serves the Alert kind.
+  figuresAlert:
+    enabled: true
+    interval: 1h
+    threshold: 30
+  # Programs that run for a child on THIS cluster, in the namespace of the child's composition (for example what provides the
+  # child's platform), and their disks: found by label selectors, counted on the child's platform line. Empty (default): nothing of
+  # that namespace is read. Choose selectors that the programs a customer runs can never match: whatever matches is counted here,
+  # also when it is a copy of one of the child's own programs, which is already counted there. {compositionName} in a selector is
+  # replaced by the name of the child's composition and {spec.<path>} by that string field of its spec (use the one the programs' labels
+  # really carry); use it wherever one namespace can hold two platforms: what the selectors of
+  # more than one composition of a namespace match is counted for NONE of them and reported. A selector that selects everything
+  # is refused. Under secretAccess kyverno the right to list them is generated per tenant namespace; it cannot be limited by label, the
+  # reading is. Example: ["app=example,component=control", "release={compositionName}"]
+  platformPrograms:
+    selectors: []
   # Count what the parent cluster keeps free for a container that states no request. The parent writes the default of the
   # namespace's LimitRange (defaultRequest) into ITS copy of the pod; inside the child nothing states it, so the container counts
   # as 0 although the room is reserved. On: the reader reads the LimitRanges of the namespace each child's composition lives in

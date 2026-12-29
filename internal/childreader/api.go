@@ -99,6 +99,8 @@ type Child struct {
 	Kind       string
 	Created    time.Time
 	Deleting   *time.Time
+	// Fields holds the spec fields that the platform program selectors name, and nothing else of the spec.
+	Fields map[string]string
 	// Access is nil when the composition publishes no usable status.childAccess.
 	Access *ChildAccess
 }

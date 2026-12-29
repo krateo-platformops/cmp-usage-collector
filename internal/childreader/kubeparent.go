@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,6 +39,10 @@ type KubeParent struct {
 	Kind string
 	// RecordsNamespace holds the blueprint records (default blueprintindex.Namespace).
 	RecordsNamespace string
+	// RecordsOff: the records are not read at all (no right, no namespace needed); no Kind is then known.
+	RecordsOff bool
+	// SpecFields are the composition spec fields kept on a Child (see SpecFields).
+	SpecFields []string
 }
 
 func (p *KubeParent) kind() string {
@@ -127,6 +132,7 @@ func (p *KubeParent) Children(ctx context.Context) ([]Child, []string, error) {
 			if prev, seen := byUID[c.UID]; seen && (prev.Access != nil || c.Access == nil) {
 				continue
 			}
+			c.Fields = specValues(&items[i], p.SpecFields)
 			byUID[c.UID] = c
 		}
 	}
@@ -157,6 +163,20 @@ func (p *KubeParent) tenantNamespaces(ctx context.Context) (map[string]string, e
 		}
 	}
 	return out, nil
+}
+
+// specValues reads the named string fields of a composition's spec.
+func specValues(u *unstructured.Unstructured, paths []string) map[string]string {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, path := range paths {
+		if v, ok, err := unstructured.NestedString(u.Object, append([]string{"spec"}, strings.Split(path, ".")...)...); ok && err == nil {
+			out[path] = v
+		}
+	}
+	return out
 }
 
 // parseChild reads one composition. ok is false when its namespace carries no tenant label: such
@@ -242,6 +262,9 @@ func (p *KubeParent) SetMeterStatus(ctx context.Context, name string, childrenWa
 
 // KindMap implements Parent.
 func (p *KubeParent) KindMap(ctx context.Context) (map[string]KindEntry, []string, error) {
+	if p.RecordsOff {
+		return map[string]KindEntry{}, nil, nil
+	}
 	l, err := p.CS.CoreV1().ConfigMaps(p.recordsNS()).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, nil, fmt.Errorf("list blueprint records: %w", err)

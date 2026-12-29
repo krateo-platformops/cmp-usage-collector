@@ -265,15 +265,16 @@ func (k *KubeChild) Objects(ctx context.Context, group, kind string) ([]unstruct
 var metricsGVR = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
 
 // MetricsServed implements ChildAPI: the pods resource is served in metrics.k8s.io/v1beta1 and
-// the identity can list it.
+// the identity can list it. It asks the server every time, never the discovery cache: a child that
+// starts to serve pod metrics is seen at the next ask.
 func (k *KubeChild) MetricsServed(ctx context.Context) bool {
-	rs, _, err := k.resources(metricsGVR.Group)
+	l, err := k.disc.ServerResourcesForGroupVersion(metricsGVR.GroupVersion().String())
 	if err != nil {
 		return false
 	}
 	found := false
-	for _, s := range rs {
-		found = found || (s.gv.Version == metricsGVR.Version && s.res.Name == metricsGVR.Resource)
+	for _, r := range l.APIResources {
+		found = found || r.Name == metricsGVR.Resource
 	}
 	if !found {
 		return false
@@ -291,6 +292,11 @@ func (k *KubeChild) PodMetrics(ctx context.Context) (map[string]PodUsage, error)
 		}
 		return nil, ErrMetricsNotServed
 	}
+	return usageOf(items), nil
+}
+
+// usageOf reads PodMetrics objects, keyed "<namespace>/<pod>".
+func usageOf(items []unstructured.Unstructured) map[string]PodUsage {
 	out := make(map[string]PodUsage, len(items))
 	for i := range items {
 		cs, _, _ := unstructured.NestedSlice(items[i].Object, "containers")
@@ -312,5 +318,5 @@ func (k *KubeChild) PodMetrics(ctx context.Context) (map[string]PodUsage, error)
 		}
 		out[items[i].GetNamespace()+"/"+items[i].GetName()] = u
 	}
-	return out, nil
+	return out
 }

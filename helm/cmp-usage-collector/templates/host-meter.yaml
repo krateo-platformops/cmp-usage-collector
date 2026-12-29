@@ -48,6 +48,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $fn }}-host-meter
     namespace: {{ .Release.Namespace }}
+{{- if $hm.index.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -78,6 +79,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $fn }}-host-meter
     namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -155,6 +157,10 @@ spec:
               value: {{ $hm.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
               value: {{ $hm.index.namespace | quote }}
+            {{- if not $hm.index.enabled }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+              value: "false"
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_DEBUG

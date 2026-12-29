@@ -373,6 +373,8 @@ func (r *Runner) post(ctx context.Context, tenant string, closed []childreader.C
 type Kube struct {
 	Reader         client.Reader
 	IndexNamespace string
+	// IndexOff: the records are not read at all; every run is then billed as _unattributed.
+	IndexOff bool
 }
 
 // Runs lists the sandbox run namespaces (label krateo.io/sandbox-run-id). One without a tenant
@@ -394,6 +396,9 @@ func (k *Kube) Runs(ctx context.Context) (map[string]Run, error) {
 // Records reads the blueprint records, uncached on every call: the attribution of a run is never
 // decided on a stale approved.digest.
 func (k *Kube) Records(ctx context.Context) (map[string]blueprintindex.Record, error) {
+	if k.IndexOff {
+		return map[string]blueprintindex.Record{}, nil
+	}
 	ns := k.IndexNamespace
 	if ns == "" {
 		ns = blueprintindex.Namespace
