@@ -714,6 +714,20 @@
         "dryRun": {
           "type": "boolean"
         },
+        "platformPrograms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "selectors": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
         "useFigures": {
           "type": "string",
           "enum": [

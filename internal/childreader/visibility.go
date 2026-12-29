@@ -74,10 +74,10 @@ func visibilityOf(obs []PodObs) (string, int) {
 	return visibleSome, with
 }
 
-// noteUse keeps what a snapshot showed of use: how many running programs had a figure, and what the figures add to the requests.
-// billed is on requests only, used is the same programs with the figures.
-func (r *Reader) noteUse(st *childState, tenant string, billed, used []PodObs) {
-	v, with := visibilityOf(used)
+// noteUse keeps what a snapshot showed of use: how many of the child's running programs had a figure (own), and what the figures add
+// to the requests of everything counted for the child (billed on requests only, used the same with the figures).
+func (r *Reader) noteUse(st *childState, tenant string, own, billed, used []PodObs) {
+	v, with := visibilityOf(own)
 	var cpu, mem float64
 	for _, o := range used {
 		cpu += o.CPU
@@ -92,10 +92,10 @@ func (r *Reader) noteUse(st *childState, tenant string, billed, used []PodObs) {
 	st.visibility, st.aboveCPU, st.aboveMem = v, cpu, mem
 	st.mu.Unlock()
 	if v != was && v != "" {
-		r.Log.Info("use figures of the running programs", "tenant", tenant, "visible", v, "withFigure", with, "running", len(used))
+		r.Log.Info("use figures of the running programs", "tenant", tenant, "visible", v, "withFigure", with, "running", len(own))
 	}
 	if v == visibleSome || v == visibleNone {
-		r.Log.Info(FiguresMissingMarker+": a running program has no use figure and is counted on its requests", "tenant", tenant, "visible", v, "withFigure", with, "running", len(used))
+		r.Log.Info(FiguresMissingMarker+": a running program has no use figure and is counted on its requests", "tenant", tenant, "visible", v, "withFigure", with, "running", len(own))
 	}
 	r.setVisibility()
 }

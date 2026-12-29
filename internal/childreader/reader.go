@@ -69,6 +69,8 @@ type Config struct {
 	// it): every usage record it posts carries it, so showback rates a piece only for the part no newer holder's piece of the same
 	// Lease covers. nil: no Lease, or the tenure could not be read.
 	Tenure *showback.Tenure
+	// PlatformSelectors: label selectors of the programs that run for a child on the parent. Empty: the parent's pods are not read.
+	PlatformSelectors []string
 	// UseFigures: what is done with the figures of use (metrics.k8s.io): UseOff, UseReport or UseBill. Empty is UseOff.
 	UseFigures string
 }
@@ -756,14 +758,22 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 
 	// Compute.
 	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, nil, false)
+	// The platform's own programs on the parent, on the child's platform line. They are no program of the child's: they do not enter
+	// its visibility.
+	line := Bucket{CompositionID: child.UID, Blueprint: r.Cfg.PlatformBlueprint, Version: versionOf(child.APIVersion)}
+	progObs, progUsed, progPVCs := programSample(line, r.programs(ctx, child))
+	pvcs = append(pvcs, progPVCs...)
 	if r.Cfg.UseFigures != UseOff {
 		// Both readings of the same snapshot: what is billed, and what use would add to it.
 		used, _ := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
-		r.noteUse(st, child.Tenant, obs, used)
+		allReq := append(append([]PodObs{}, obs...), progObs...)
+		allUsed := append(append([]PodObs{}, used...), progUsed...)
+		r.noteUse(st, child.Tenant, used, allReq, allUsed)
 		if r.Cfg.UseFigures == UseBill {
-			obs = used
+			obs, progObs = used, progUsed
 		}
 	}
+	obs = append(obs, progObs...)
 	st.mu.Lock()
 	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
@@ -1091,4 +1101,26 @@ func (r *Reader) refreshRequestDefaults(ctx context.Context, now time.Time) {
 		}
 	}
 	r.Metrics.setRequestDefaults(applied, none, unreadable, several)
+}
+
+// programs reads the platform programs of a child's namespace. A read that fails leaves them out of this snapshot, never the
+// child's own programs; it is counted and logged.
+func (r *Reader) programs(ctx context.Context, child Child) Programs {
+	if len(r.Cfg.PlatformSelectors) == 0 || child.Namespace == "" {
+		return Programs{}
+	}
+	var p Programs
+	err := errors.New("the parent reader cannot read platform programs")
+	if l, ok := r.Parent.(ProgramLister); ok {
+		p, err = l.PlatformPrograms(ctx, child.Namespace, r.Cfg.PlatformSelectors, r.Cfg.UseFigures != UseOff)
+	}
+	log, since := r.gate("platform_programs/"+child.Tenant, err != nil, r.now())
+	if err != nil {
+		r.Metrics.refreshFail("platform_programs")
+		if log {
+			r.Log.Error(err, "cannot read the platform programs of the child; they are left out while this lasts", "tenant", child.Tenant, "since", since.Round(time.Second).String())
+		}
+		return Programs{}
+	}
+	return p
 }

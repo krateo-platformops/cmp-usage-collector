@@ -390,6 +390,14 @@ childReader:
     enabled: true
     interval: 1h
     threshold: 30
+  # Programs that run for a child on THIS cluster, in the namespace of the child's composition (for example what provides the
+  # child's platform), and their disks: found by label selectors, counted on the child's platform line. Empty (default): nothing of
+  # that namespace is read. Choose selectors that the programs a customer runs can never match: whatever matches is counted here,
+  # also when it is a copy of one of the child's own programs, which is already counted there. A selector that selects everything is
+  # refused. Under secretAccess kyverno the right to list them is generated per tenant namespace; it cannot be limited by label, the
+  # reading is. Example: ["app=example,component=control", "release in (example)"]
+  platformPrograms:
+    selectors: []
   # Count what the parent cluster keeps free for a container that states no request. The parent writes the default of the
   # namespace's LimitRange (defaultRequest) into ITS copy of the pod; inside the child nothing states it, so the container counts
   # as 0 although the room is reserved. On: the reader reads the LimitRanges of the namespace each child's composition lives in

@@ -1,0 +1,95 @@
+{{- /*
+Only with childReader.platformPrograms.selectors. For every composition in a namespace labelled krateo.io/tenant=true, Kyverno
+generates in that namespace a Role and RoleBinding for the child reader: get/list pods and persistentvolumeclaims and, unless
+childReader.useFigures is off, pods of metrics.k8s.io. Namespaced only, the reader's ServiceAccount only; no Secret, no write.
+*/ -}}
+{{- if and .Values.childReader.enabled .Values.childReader.platformPrograms.selectors (eq .Values.childReader.secretAccess "kyverno") }}
+{{- $fn := include "cmp-usage-collector.fullname" . }}
+{{- $sa := printf "%s-child-reader" $fn }}
+{{- $c := .Values.childReader.composition }}
+{{- $labels := include "cmp-usage-collector.selectorLabels" . | fromYaml | toJson }}
+{{- $rules := list (dict "apiGroups" (list "") "resources" (list "pods" "persistentvolumeclaims") "verbs" (list "get" "list")) }}
+{{- if ne .Values.childReader.useFigures "off" }}
+{{- $rules = append $rules (dict "apiGroups" (list "metrics.k8s.io") "resources" (list "pods") "verbs" (list "get" "list")) }}
+{{- end }}
+apiVersion: policies.kyverno.io/v1
+kind: GeneratingPolicy
+metadata:
+  name: {{ $fn }}-child-reader-platform-grant
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+  annotations:
+    policies.kyverno.io/title: cmp-usage-collector platform programs grant
+    policies.kyverno.io/description: >-
+      Lets the parent's child reader list the pods and volume claims of a tenant namespace.
+spec:
+  evaluation:
+    synchronize:
+      enabled: true
+    generateExisting:
+      enabled: true
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        krateo.io/tenant: "true"
+    resourceRules:
+      - apiGroups: [{{ $c.group | quote }}]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: [{{ $c.resource | quote }}]
+  variables:
+    - name: ns
+      expression: string(object.metadata.namespace)
+    - name: grantName
+      expression: {{ printf "%q + string(object.metadata.name)" (printf "%s-child-reader-platform-" $fn) | squote }}
+    - name: downstream
+      expression: >-
+        [
+          {
+            "apiVersion": dyn("rbac.authorization.k8s.io/v1"),
+            "kind": dyn("Role"),
+            "metadata": dyn({"name": variables.grantName, "namespace": variables.ns, "labels": {{ $labels }}}),
+            "rules": dyn({{ toJson $rules }})
+          },
+          {
+            "apiVersion": dyn("rbac.authorization.k8s.io/v1"),
+            "kind": dyn("RoleBinding"),
+            "metadata": dyn({"name": variables.grantName, "namespace": variables.ns, "labels": {{ $labels }}}),
+            "roleRef": dyn({"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": variables.grantName}),
+            "subjects": dyn([{"kind": "ServiceAccount", "name": {{ $sa | quote }}, "namespace": {{ .Release.Namespace | quote }}}])
+          }
+        ]
+  generate:
+    - expression: generator.Apply(variables.ns, variables.downstream)
+{{- if .Values.childReader.kyverno.aggregateToBackgroundController }}
+---
+# Kyverno's background controller can only generate a right it holds itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-child-reader-platform-kyverno-background
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    rbac.kyverno.io/aggregate-to-background-controller: "true"
+rules:
+  - apiGroups: [{{ $c.group | quote }}]
+    resources: [{{ $c.resource | quote }}]
+    verbs: [get, list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete]
+  {{- toYaml $rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-child-reader-platform-kyverno-reports
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    rbac.kyverno.io/aggregate-to-reports-controller: "true"
+rules:
+  - apiGroups: [{{ $c.group | quote }}]
+    resources: [{{ $c.resource | quote }}]
+    verbs: [get, list, watch]
+{{- end }}
+{{- end }}

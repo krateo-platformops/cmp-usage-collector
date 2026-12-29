@@ -292,6 +292,11 @@ func (k *KubeChild) PodMetrics(ctx context.Context) (map[string]PodUsage, error)
 		}
 		return nil, ErrMetricsNotServed
 	}
+	return usageOf(items), nil
+}
+
+// usageOf reads PodMetrics objects, keyed "<namespace>/<pod>".
+func usageOf(items []unstructured.Unstructured) map[string]PodUsage {
 	out := make(map[string]PodUsage, len(items))
 	for i := range items {
 		cs, _, _ := unstructured.NestedSlice(items[i].Object, "containers")
@@ -313,5 +318,5 @@ func (k *KubeChild) PodMetrics(ctx context.Context) (map[string]PodUsage, error)
 		}
 		out[items[i].GetNamespace()+"/"+items[i].GetName()] = u
 	}
-	return out, nil
+	return out
 }

@@ -1,0 +1,44 @@
+suite: the platform's own programs
+templates:
+  - templates/child-reader-platform-grant.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  childReader.enabled: true
+  showback.url: http://showback.krateo-system.svc.cluster.local:8080
+tests:
+  - it: no selector, no right
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: with a selector, pods and claims only while use figures are off
+    set:
+      childReader.platformPrograms.selectors: ["app=x"]
+    asserts:
+      - hasDocuments:
+          count: 3
+      - matchRegex:
+          path: spec.variables[2].expression
+          pattern: persistentvolumeclaims
+        documentIndex: 0
+      - notMatchRegex:
+          path: spec.variables[2].expression
+          pattern: metrics\.k8s\.io
+        documentIndex: 0
+  - it: with use figures read, pod metrics too
+    set:
+      childReader.platformPrograms.selectors: ["app=x"]
+      childReader.useFigures: report
+    asserts:
+      - matchRegex:
+          path: spec.variables[2].expression
+          pattern: metrics\.k8s\.io
+        documentIndex: 0
+  - it: bound by hand, nothing generated
+    set:
+      childReader.platformPrograms.selectors: ["app=x"]
+      childReader.secretAccess: none
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -111,6 +111,15 @@ A child that refuses the reader (`forbidden_kind`, `unauthorized`: a right was r
 read, and nothing is recorded for that time. Each refused snapshot logs `cmp.usage.read_refused`; the chart's Alert counts the line.
 The Alert reports the gap, it does not fill it.
 
+## The platform's own programs (`childReader.platformPrograms.selectors`, empty by default)
+
+What runs on this cluster to provide a child's platform is not inside the child. With selectors set, the reader also reads, in the
+namespace of the child's composition, the pods a selector matches, the claims a selector matches and the claims those pods mount, and
+counts them on the child's platform line (their use figures as `useFigures` says). Nothing else of the namespace is read, nothing of
+them is stored or logged. The right is per tenant namespace and cannot be limited by label. Whatever matches is counted, also a copy
+of one of the child's own programs if the cluster shows one there: choose selectors such a copy cannot match. A read that fails leaves
+the platform's programs out of that snapshot and counts `child_reader_refresh_failures_total{what="platform_programs"}`.
+
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 
 The compute figure of a window is, for every running pod the child lists, what its regular containers request; under `useFigures: bill`, where the child serves pod metrics (`metrics.k8s.io`; a vcluster serves none unless that is switched on), the larger of the request and what the metrics report. Compute is therefore billed at least on what the running containers request, and storage on the size of the bound volume claims. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.
