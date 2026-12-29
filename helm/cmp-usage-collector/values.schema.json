@@ -728,6 +728,21 @@
             }
           }
         },
+        "useCeiling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "memory": {
+              "type": "string"
+            }
+          }
+        },
         "useFigures": {
           "type": "string",
           "enum": [

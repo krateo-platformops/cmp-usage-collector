@@ -30,6 +30,7 @@ type Metrics struct {
 	reqDefaults *prometheus.GaugeVec
 	visible     *prometheus.GaugeVec
 	above       *prometheus.GaugeVec
+	cut         *prometheus.GaugeVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -52,9 +53,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		reqDefaults: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_request_defaults_children", Help: "Children by the state of the request defaults (requestDefaults on): applied (a LimitRange default is in use), none (the namespace has no LimitRange default), unreadable (the read was refused or failed: the last known defaults are kept, or none are applied and the figure is lower), several (more than one LimitRange of the namespace sets the same resource: the lowest is used, so the figure can be lower than what the parent reserved; also counted in applied)."}, []string{"state"}),
 		visible:     prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_use_figures_children", Help: "Children by how many of their running programs had a use figure in the last snapshot: all, some, none. Without a figure a program is counted on its requests. A child with nothing running, or whose snapshot failed, is in none of the three."}, []string{"visible"}),
 		above:       prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_use_above_requests", Help: "By how much the larger of request and use was above the request alone in the last snapshot, per tenant (useFigures report or bill): resource cpu in cores, memory in GiB."}, []string{"tenant", "resource"}),
+		cut:         prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_use_cut", Help: "Use of the last snapshot that was not counted because it was above a container's limit or the ceiling, per tenant: resource cpu in cores, memory in GiB."}, []string{"tenant", "resource"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.above, m.visible, m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB, m.reqDefaults)
+		reg.MustRegister(m.cut, m.above, m.visible, m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB, m.reqDefaults)
 	}
 	return m
 }
@@ -86,10 +88,12 @@ func (m *Metrics) setVisible(n map[string]int) {
 	}
 }
 
-func (m *Metrics) setAbove(byTenant map[string][2]float64) {
-	m.above.Reset()
-	for tenant, v := range byTenant {
-		m.above.WithLabelValues(tenant, "cpu").Set(v[0])
-		m.above.WithLabelValues(tenant, "memory").Set(v[1])
+func (m *Metrics) setAbove(above, cut map[string][2]float64) {
+	for vec, byTenant := range map[*prometheus.GaugeVec]map[string][2]float64{m.above: above, m.cut: cut} {
+		vec.Reset()
+		for tenant, v := range byTenant {
+			vec.WithLabelValues(tenant, "cpu").Set(v[0])
+			vec.WithLabelValues(tenant, "memory").Set(v[1])
+		}
 	}
 }

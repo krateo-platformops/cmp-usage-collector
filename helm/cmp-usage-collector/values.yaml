@@ -384,8 +384,14 @@ childReader:
   # Figures of use (the standard metrics.k8s.io inside each child). Keep the quotes: a bare off is read as false and refused.
   #   "off"    (default) requests only; no child is asked for them, so nothing a child serves there changes a figure.
   #   "report" they are read and shown (child_reader_use_figures_children, child_reader_use_above_requests); requests are billed.
-  #   "bill"   the larger of request and use, per running program; never less than the request.
+  #   "bill"   the larger of request and use, per running program; never less than the request. A container is counted as using
+  #            at most its limit, and one without a limit at most useCeiling; bill needs both quantities of useCeiling.
   useFigures: "off"
+  # What a container WITHOUT a limit is counted as using at most, in "report" and "bill": quantities per container, for example
+  # cpu "2" and memory "4Gi". The figures come from inside the child, so without a ceiling a wrong one is billed to it.
+  useCeiling:
+    cpu: ""
+    memory: ""
   # The Alert on running programs without a use figure (the line cmp.usage.figures_missing), where useFigures is report or bill
   # and the cluster serves the Alert kind.
   figuresAlert:

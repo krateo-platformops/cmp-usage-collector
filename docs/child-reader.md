@@ -101,8 +101,9 @@ not know it: end such rows with showback's admin tools.
 ## When a figure or a reading is missing
 
 Figures of use are read only as `childReader.useFigures` says: `off` (default) asks no child for them and bills requests; `report`
-reads and shows them and bills requests; `bill` bills the larger of request and use per running program. `bill` trusts what the
-child's `metrics.k8s.io` answers: the request is a floor, there is no ceiling.
+reads and shows them and bills requests; `bill` bills the larger of request and use per running program. In `bill` a container is counted as
+using at most its limit, and one without a limit at most `childReader.useCeiling`; the request stays the floor. What is cut is
+logged per tenant and shown in `child_reader_use_cut`.
 
 A child that serves no pod metrics is asked again about every minute. `child_reader_use_figures_children{visible="all"|"some"|"none"}`
 counts the children by how many of their running programs had a use figure; a program without one is counted on its requests.

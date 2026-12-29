@@ -78,10 +78,15 @@ func visibilityOf(obs []PodObs) (string, int) {
 // to the requests of everything counted for the child (billed on requests only, used the same with the figures).
 func (r *Reader) noteUse(st *childState, tenant string, own, billed, used []PodObs) {
 	v, with := visibilityOf(own)
-	var cpu, mem float64
+	var cpu, mem, cutCPU, cutMem float64
 	for _, o := range used {
 		cpu += o.CPU
 		mem += o.MemGiB
+		cutCPU += o.CutCPU
+		cutMem += o.CutMemGiB
+	}
+	if cutCPU > 0 || cutMem > 0 {
+		r.Log.Info("use above a container's limit or the ceiling is not counted", "tenant", tenant, "cpuCores", cutCPU, "memoryGiB", cutMem)
 	}
 	for _, o := range billed {
 		cpu -= o.CPU
@@ -89,7 +94,7 @@ func (r *Reader) noteUse(st *childState, tenant string, own, billed, used []PodO
 	}
 	st.mu.Lock()
 	was := st.visibility
-	st.visibility, st.aboveCPU, st.aboveMem = v, cpu, mem
+	st.visibility, st.aboveCPU, st.aboveMem, st.cutCPU, st.cutMem = v, cpu, mem, cutCPU, cutMem
 	st.mu.Unlock()
 	if v != was && v != "" {
 		r.Log.Info("use figures of the running programs", "tenant", tenant, "visible", v, "withFigure", with, "running", len(own))
@@ -107,16 +112,18 @@ func (r *Reader) setVisibility() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := map[string]int{visibleAll: 0, visibleSome: 0, visibleNone: 0}
-	above := map[string][2]float64{}
+	above, cut := map[string][2]float64{}, map[string][2]float64{}
 	for _, st := range r.states {
 		st.mu.Lock()
 		if st.visibility != "" {
 			n[st.visibility]++
 			a := above[st.child.Tenant]
 			above[st.child.Tenant] = [2]float64{a[0] + st.aboveCPU, a[1] + st.aboveMem}
+			c := cut[st.child.Tenant]
+			cut[st.child.Tenant] = [2]float64{c[0] + st.cutCPU, c[1] + st.cutMem}
 		}
 		st.mu.Unlock()
 	}
 	r.Metrics.setVisible(n)
-	r.Metrics.setAbove(above)
+	r.Metrics.setAbove(above, cut)
 }

@@ -86,6 +86,8 @@ func main() {
 	platformNSList := fs.String("child-platform-namespaces", env.String(e("CHILD_READER_PLATFORM_NAMESPACES"), strings.Join(childreader.DefaultPlatformNamespaces, ",")), "Comma-separated child namespaces whose pods are the child composition itself.")
 	requestDefaults := fs.Bool("child-reader-request-defaults", env.Bool(e("CHILD_READER_REQUEST_DEFAULTS"), false), "Child reader: count the parent's LimitRange default request for a container that states none (needs get/list limitranges on the parent). Off: figures are unchanged.")
 	useFigures := fs.String("child-reader-use-figures", env.String(e("CHILD_READER_USE_FIGURES"), childreader.UseOff), "Child reader: figures of use (metrics.k8s.io). off: requests only, not asked for; report: read and shown, requests billed; bill: the larger of request and use.")
+	ceilCPU := fs.String("child-reader-use-ceiling-cpu", env.String(e("CHILD_READER_USE_CEILING_CPU"), ""), "Child reader: the most CPU a container without a limit is counted as using (a quantity). Required with use figures billed.")
+	ceilMem := fs.String("child-reader-use-ceiling-memory", env.String(e("CHILD_READER_USE_CEILING_MEMORY"), ""), "Child reader: the most memory a container without a limit is counted as using (a quantity). Required with use figures billed.")
 	platformSel := fs.String("child-reader-platform-selectors", env.String(e("CHILD_READER_PLATFORM_SELECTORS"), ""), "Child reader: JSON list of label selectors of the programs that run for a child on this cluster, in its composition's namespace; counted on the child's platform line. Empty: none are read.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
 	// sandbox
@@ -118,6 +120,10 @@ func main() {
 	}
 	if *useFigures != childreader.UseOff && *useFigures != childreader.UseReport && *useFigures != childreader.UseBill {
 		fail(fmt.Errorf("child-reader-use-figures %q: off, report or bill", *useFigures), "invalid configuration")
+	}
+	ceiling, err := childreader.ParseCeiling(*ceilCPU, *ceilMem, *useFigures == childreader.UseBill)
+	if err != nil {
+		fail(err, "invalid configuration")
 	}
 	selectors, err := childreader.ParseSelectors(*platformSel)
 	if err != nil {
@@ -174,7 +180,7 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures, PlatformSelectors: selectors},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures, PlatformSelectors: selectors, UseCeiling: ceiling},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,

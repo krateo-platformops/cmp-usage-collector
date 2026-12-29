@@ -33,6 +33,8 @@ tests:
   - it: bill is passed on
     set:
       childReader.useFigures: bill
+      childReader.useCeiling.cpu: "2"
+      childReader.useCeiling.memory: 4Gi
     documentSelector:
       path: kind
       value: Deployment
@@ -50,5 +52,16 @@ tests:
   - it: a bare off, read as false, is refused
     set:
       childReader.useFigures: false
+    asserts:
+      - failedTemplate: {}
+  - it: bill without a ceiling is refused
+    set:
+      childReader.useFigures: bill
+    asserts:
+      - failedTemplate: {}
+  - it: bill with half a ceiling is refused
+    set:
+      childReader.useFigures: bill
+      childReader.useCeiling.cpu: "2"
     asserts:
       - failedTemplate: {}

@@ -142,6 +142,7 @@ none of it. `record.org`, `showback.url` and `hostMeter.source` are shared. The 
 | `childReader.alert.enabled` / `interval` / `threshold` | – | `true` / `15m` / `5` | the Alert `<release>-read-refused` on `cmp.usage.read_refused` log lines; rendered only where the cluster serves the Alert kind |
 | `childReader.platformPrograms.selectors` | `CHILD_READER_PLATFORM_SELECTORS` (JSON list) | `[]` | label selectors of the programs that run for a child on this cluster, in its composition namespace; counted on the child's platform line |
 | `childReader.useFigures` | `CHILD_READER_USE_FIGURES` | `"off"` | figures of use: `off` (requests only, not asked for), `report` (read and shown, requests billed), `bill` (larger of request and use) |
+| `childReader.useCeiling.cpu` / `memory` | `CHILD_READER_USE_CEILING_CPU` / `_MEMORY` | `""` | the most a container without a limit is counted as using; required for `bill` |
 | `childReader.figuresAlert.enabled` / `interval` / `threshold` | – | `true` / `1h` / `30` | the Alert `<release>-figures-missing`; only where `useFigures` is not `off` |
 | `childReader.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
 | `childReader.secretAccess` | | `kyverno` | `kyverno`: a GeneratingPolicy generates, per tenant namespace, a Role with `get` on the Secret the composition names (`resourceNames`) and its RoleBinding. `none`: nothing is granted. No cluster-wide option. |

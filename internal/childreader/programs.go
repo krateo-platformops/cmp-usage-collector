@@ -196,8 +196,8 @@ func (p *KubeParent) selected(ctx context.Context, namespace string, selectors [
 
 // programSample turns the platform programs into the accumulator's inputs, all on the child's platform line. billed is on requests,
 // used the same programs with their use figures.
-func programSample(line Bucket, p Programs) (billed, used []PodObs, pvcs []PVCObs) {
-	rs := &resolver{platformNS: map[string]bool{}, parentID: line.CompositionID, platformBP: line.Blueprint, parentVer: line.Version}
+func programSample(line Bucket, p Programs, ceiling Ceiling) (billed, used []PodObs, pvcs []PVCObs) {
+	rs := &resolver{ceiling: ceiling, platformNS: map[string]bool{}, parentID: line.CompositionID, platformBP: line.Blueprint, parentVer: line.Version}
 	for i := range p.Pods {
 		rs.platformNS[p.Pods[i].Namespace] = true
 	}

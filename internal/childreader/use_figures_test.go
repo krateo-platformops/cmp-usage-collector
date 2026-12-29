@@ -12,6 +12,7 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -22,11 +23,14 @@ type figureServer struct {
 	asked atomic.Int64
 }
 
-func newFigureServer(t *testing.T, mode string) *figureServer {
+func newFigureServer(t *testing.T, mode, limit string) *figureServer {
 	t.Helper()
 	f := &figureServer{}
 	stop := make(chan struct{})
 	p := pod("apps", "p", nil, "100m", "1Gi", t0.Add(-time.Hour))
+	if limit != "" {
+		p.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(limit)}
+	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body any
 		switch {
@@ -71,6 +75,7 @@ func useWindow(t *testing.T, f *figureServer, use string) (quantity float64, bas
 	t.Helper()
 	e = newEnv(t)
 	e.r.Cfg.UseFigures = use
+	e.r.Cfg.UseCeiling = Ceiling{CPU: 2, MemGiB: 4}
 	e.addChild("uid-1", "alice")
 	e.parent.secrets["tenant-alice/uid-1-reader"] = []byte(fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters: [{name: c, cluster: {server: %q}}]\nusers: [{name: u, user: {token: x}}]\ncontexts: [{name: c, context: {cluster: c, user: u}}]\n", f.URL))
 	e.r.Open = KubeOpener{Timeout: 300 * time.Millisecond}
@@ -101,13 +106,17 @@ func TestUseFiguresSwitch(t *testing.T) {
 		{UseBill, "0", 0.1, BasisMax, 0},
 		// a figure service that hangs costs the basis, never the request
 		{UseBill, "hang", 0.1, BasisRequests, 0},
-		// a figure service answering far too much: billed as answered, nothing in the reader limits it
-		{UseBill, "100000", 100000, BasisMax, 99999.9},
+		// a figure service answering far too much: without a limit the container counts at most the platform's ceiling
+		{UseBill, "100000", 2, BasisMax, 1.9},
+		{UseReport, "100000", 0.1, BasisRequests, 1.9},
+		// exactly the ceiling is counted whole, a little more is cut to it
+		{UseBill, "2000m", 2, BasisMax, 1.9},
+		{UseBill, "2001m", 2, BasisMax, 1.9},
 		{UseOff, "100000", 0.1, BasisRequests, 0},
 		{UseOff, "hang", 0.1, BasisRequests, 0},
 	} {
 		t.Run(c.use+" "+c.figure, func(t *testing.T) {
-			f := newFigureServer(t, c.figure)
+			f := newFigureServer(t, c.figure, "")
 			q, basis, e := useWindow(t, f, c.use)
 			if !near(q, c.quantity) || basis != c.basis {
 				t.Errorf("billed %v on %q, want %v on %q", q, basis, c.quantity, c.basis)
@@ -131,4 +140,39 @@ func gauge2(t *testing.T, e *env, tenant, resource string) float64 {
 		t.Fatal(err)
 	}
 	return m.GetGauge().GetValue()
+}
+
+func TestACeilingPerContainer(t *testing.T) {
+	for name, c := range map[string]struct {
+		figure, limit string
+		billed, cut   float64
+	}{
+		"with a limit, the limit":                {"100000", "1", 1, 99999},
+		"with a limit above the ceiling":         {"100000", "3", 3, 99997},
+		"without one, the ceiling":               {"100000", "", 2, 99998},
+		"exactly the ceiling is not cut":         {"2000m", "", 2, 0},
+		"a limit below the figure and a request": {"700m", "100m", 0.1, 0.6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q, _, e := useWindow(t, newFigureServer(t, c.figure, c.limit), UseBill)
+			var m dto.Metric
+			if err := e.r.Metrics.cut.WithLabelValues("alice", "cpu").Write(&m); err != nil {
+				t.Fatal(err)
+			}
+			if !near(q, c.billed) || !near(m.GetGauge().GetValue(), c.cut) {
+				t.Errorf("billed %v cut %v, want %v %v", q, m.GetGauge().GetValue(), c.billed, c.cut)
+			}
+		})
+	}
+}
+
+func TestBillingUseNeedsTheCeiling(t *testing.T) {
+	for in, ok := range map[[2]string]bool{{"2", "4Gi"}: true, {"", ""}: false, {"2", ""}: false, {"0", "4Gi"}: false, {"x", "4Gi"}: false} {
+		if _, err := ParseCeiling(in[0], in[1], true); (err == nil) != ok {
+			t.Errorf("%v: %v", in, err)
+		}
+	}
+	if c, err := ParseCeiling("", "", false); err != nil || c != (Ceiling{}) {
+		t.Errorf("not required: %v %v", c, err)
+	}
 }

@@ -131,7 +131,7 @@ func TestPodLevelWithoutDefaultsIsPodLevel(t *testing.T) {
 	usage := map[string]PodUsage{"a/p": {CPU: map[string]float64{"main": 0.9}, MemGiB: map[string]float64{"main": 0.1}}}
 	for _, pp := range []*corev1.Pod{&p, &p2} {
 		c1, m1, u1 := podLevel(pp, usage, true)
-		c2, m2, u2, f := podLevelWith(pp, usage, true, nil)
+		c2, m2, u2, f, _, _ := podLevelWith(pp, usage, true, nil, Ceiling{})
 		if c1 != c2 || m1 != m2 || u1 != u2 || f {
 			t.Errorf("%s: podLevel %v %v %v, podLevelWith(nil) %v %v %v filled=%v", pp.Name, c1, m1, u1, c2, m2, u2, f)
 		}

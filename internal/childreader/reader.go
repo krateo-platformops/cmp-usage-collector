@@ -71,6 +71,8 @@ type Config struct {
 	Tenure *showback.Tenure
 	// PlatformSelectors: label selectors of the programs that run for a child on the parent. Empty: the parent's pods are not read.
 	PlatformSelectors []string
+	// UseCeiling: what a container without a limit can be counted as using at most. Zero: no ceiling for it.
+	UseCeiling Ceiling
 	// UseFigures: what is done with the figures of use (metrics.k8s.io): UseOff, UseReport or UseBill. Empty is UseOff.
 	UseFigures string
 }
@@ -200,6 +202,8 @@ type childState struct {
 	visibility string
 	// aboveCPU, aboveMem: by how much max(request, use) was above the requests in the last snapshot.
 	aboveCPU, aboveMem float64
+	// cutCPU, cutMem: use of the last snapshot above a limit or the ceiling.
+	cutCPU, cutMem float64
 
 	acc     *Accumulator
 	pending []Closed
@@ -722,7 +726,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 	if fail != nil {
 		st.mu.Lock()
-		st.polled, st.kindObjs, st.visibility, st.aboveCPU, st.aboveMem = true, nil, "", 0, 0
+		st.polled, st.kindObjs, st.visibility, st.aboveCPU, st.aboveMem, st.cutCPU, st.cutMem = true, nil, "", 0, 0, 0, 0
 		st.mu.Unlock()
 		r.setVisibility()
 		if refused(fail.Class) {
@@ -744,6 +748,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	st.mu.Unlock()
 
 	rs, cinfo, comps := r.resolve(child, snap, kinds)
+	rs.ceiling = r.Cfg.UseCeiling
 	if r.Cfg.RequestDefaults {
 		win := int64(r.Cfg.Window / time.Second)
 		if win <= 0 {
@@ -761,7 +766,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	// The platform's own programs on the parent, on the child's platform line. They are no program of the child's: they do not enter
 	// its visibility.
 	line := Bucket{CompositionID: child.UID, Blueprint: r.Cfg.PlatformBlueprint, Version: versionOf(child.APIVersion)}
-	progObs, progUsed, progPVCs := programSample(line, r.programs(ctx, child))
+	progObs, progUsed, progPVCs := programSample(line, r.programs(ctx, child), r.Cfg.UseCeiling)
 	pvcs = append(pvcs, progPVCs...)
 	if r.Cfg.UseFigures != UseOff {
 		// Both readings of the same snapshot: what is billed, and what use would add to it.

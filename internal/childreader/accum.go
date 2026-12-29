@@ -49,6 +49,8 @@ type PodObs struct {
 	// CPU is cores and MemGiB is GiB: max(requested, used) when HasUsed, else requested.
 	CPU, MemGiB float64
 	HasUsed     bool
+	// CutCPU, CutMemGiB: use above a limit or the ceiling, not counted.
+	CutCPU, CutMemGiB float64
 	// Defaulted: at least one container of the pod stated no request and has the namespace default in CPU or MemGiB.
 	Defaulted bool
 }
