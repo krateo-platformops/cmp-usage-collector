@@ -165,19 +165,20 @@ pgrant() { # useFigures
     && k apply -f "$WORK/platform.yaml" >/dev/null; }
 READER=system:serviceaccount:krateo-system:t-cmp-usage-collector-child-reader
 can() { k auth can-i "$1" "$2" --as="$READER" -n "$3" 2>/dev/null; }
+# The test cluster serves no metrics.k8s.io, and `kubectl auth can-i` then asks about a resource that does not exist and always
+# answers no: ask the API server with the group spelled out.
+metrics_allowed() { # yes|no
+  [ "$(printf '{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","spec":{"user":"%s","resourceAttributes":{"namespace":"t-a","verb":"list","group":"metrics.k8s.io","resource":"pods"}}}' "$READER" \
+    | k create -f - -o jsonpath='{.status.allowed}' 2>/dev/null)" = "$([ "$1" = yes ] && echo true || echo false)" ]; }
 PR=t-cmp-usage-collector-child-reader-platform-pre
 [ "$(can list pods t-a)" = no ] && pass "control: the reader cannot list pods of the tenant namespace before the policy" || fail "control: the reader already lists pods"
 pgrant off && wait_for 90 exists t-a rolebinding "$PR" && pass "platform programs: Role and RoleBinding for an existing composition" || fail "platform programs: no grant"
 [ "$(can list pods t-a)" = yes ] && [ "$(can list persistentvolumeclaims t-a)" = yes ] && pass "platform programs: pods and claims can be listed in the tenant namespace" || fail "platform programs: not listable"
 [ "$(can list pods plain)" = no ] && [ "$(can list pods kube-system)" = no ] && pass "platform programs: not in a namespace that is no tenant's" || fail "platform programs: listable outside tenants"
-[ "$(can list secrets t-a)" = no ] && [ "$(can delete pods t-a)" = no ] && [ "$(can list pods.metrics.k8s.io t-a)" = no ] && pass "platform programs: no Secrets, no writing, and no use figures while they are off" || fail "platform programs: broader than declared"
-has_metrics() { [ "$(can list pods.metrics.k8s.io t-a)" = "$1" ]; }
-touch_pre() { k -n t-a annotate selfservicekrateoes.composition.krateo.io pre test.example/rev="$1" --overwrite >/dev/null; }
-# A changed policy reaches the grant of an existing composition when that composition next changes.
-pgrant report && sleep 45
-has_metrics yes && echo "NOTE  an existing grant gained pod metrics before its composition changed" || echo "NOTE  an existing grant has no pod metrics until its composition changes"
-touch_pre on; wait_for 120 has_metrics yes && pass "platform programs: switching use figures on reaches an existing grant once its composition changes" || fail "platform programs: the existing grant did not gain pod metrics"
-pgrant off && sleep 45; touch_pre off; wait_for 120 has_metrics no && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted"
+[ "$(can list secrets t-a)" = no ] && [ "$(can delete pods t-a)" = no ] && metrics_allowed no && pass "platform programs: no Secrets, no writing, and no use figures while they are off" || fail "platform programs: broader than declared"
+pgrant report && wait_for 120 metrics_allowed yes \
+  && pass "platform programs: switching use figures on reaches the existing grant" || fail "platform programs: the existing grant did not gain pod metrics"
+pgrant off && wait_for 120 metrics_allowed no && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted"
 
 step "8. a CRD version flip with no Kyverno restart (a blueprint bump adds a served version, then unserves the old one)"
 # Both policies are Ready on v1-0-0 here. Add v1-0-1 (storage moves to it), then set v1-0-0 served=false,
