@@ -372,6 +372,13 @@ childReader:
     namespace: krateo-blueprint-records
   # Compute and log, post nothing.
   dryRun: false
+  # The Alert on a child that refuses the reader (the line cmp.usage.read_refused, one per refused snapshot): nothing is
+  # recorded for such a child until it lets the reader in again. Rendered only where the cluster serves the Alert kind
+  # (observability.krateo.io/v1alpha1, alert-provider). Its namespace and ServiceName are alert.namespace and alert.serviceName.
+  alert:
+    enabled: true
+    interval: 15m
+    threshold: 5
   # Count what the parent cluster keeps free for a container that states no request. The parent writes the default of the
   # namespace's LimitRange (defaultRequest) into ITS copy of the pod; inside the child nothing states it, so the container counts
   # as 0 although the room is reserved. On: the reader reads the LimitRanges of the namespace each child's composition lives in

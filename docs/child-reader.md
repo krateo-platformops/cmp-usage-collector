@@ -103,6 +103,10 @@ not know it: end such rows with showback's admin tools.
 A child that serves no pod metrics is asked again about every minute. `child_reader_use_figures_children{visible="all"|"some"|"none"}`
 counts the children by how many of their running programs had a use figure; a program without one is counted on its requests.
 
+A child that refuses the reader (`forbidden_kind`, `unauthorized`: a right was removed, or the credential is not accepted) is not
+read, and nothing is recorded for that time. Each refused snapshot logs `cmp.usage.read_refused`; the chart's Alert counts the line.
+The Alert reports the gap, it does not fill it.
+
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 
 The compute figure of a window is, for every running pod the child lists, what its regular containers request; where the child serves pod metrics (`metrics.k8s.io`; a vcluster serves none unless that is switched on), the larger of the request and what the metrics report. Compute is therefore billed at least on what the running containers request, and storage on the size of the bound volume claims. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.

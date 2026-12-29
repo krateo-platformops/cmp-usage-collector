@@ -714,6 +714,23 @@
         "dryRun": {
           "type": "boolean"
         },
+        "alert": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "requestDefaults": {
           "type": "object",
           "additionalProperties": false,

@@ -716,6 +716,10 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 		st.polled, st.kindObjs, st.visibility = true, nil, ""
 		st.mu.Unlock()
 		r.setVisibility()
+		if refused(fail.Class) {
+			// The alert of the chart counts this line: the child refuses the reader, so nothing is recorded for this time.
+			r.Log.Error(errors.New("read refused"), ReadRefusedMarker+": the child refuses the reader; nothing is recorded for this time", "tenant", child.Tenant, "class", fail.Class, "detail", fail.Detail)
+		}
 		r.Metrics.poll(fail.Class)
 		r.Log.Info("child snapshot failed; no heartbeat, nothing is read as zero", "tenant", child.Tenant, "class", fail.Class, "detail", fail.Detail)
 		r.heartbeat(ctx, child.Tenant, fail.Class, fail.Detail, now)

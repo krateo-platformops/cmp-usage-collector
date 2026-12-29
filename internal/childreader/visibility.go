@@ -3,10 +3,15 @@ package childreader
 import (
 	"context"
 	"time"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 )
 
 // metricsRecheck is how long a child that did not serve pod metrics is left before it is asked again.
 const metricsRecheck = time.Minute
+
+// ReadRefusedMarker starts the log line of a snapshot the child refused; the chart's alert matches it.
+const ReadRefusedMarker = "cmp.usage.read_refused"
 
 // How many of a child's running programs had a use figure.
 const (
@@ -14,6 +19,11 @@ const (
 	visibleSome = "some"
 	visibleNone = "none"
 )
+
+// refused: the child answered and said no. An unreachable child is not a refusal.
+func refused(class string) bool {
+	return class == showback.StatusForbiddenKind || class == showback.StatusUnauthorized
+}
 
 // metricsServed is the last answer, asked again when it was no and is older than metricsRecheck.
 func (r *Reader) metricsServed(ctx context.Context, api ChildAPI, st *childState) bool {

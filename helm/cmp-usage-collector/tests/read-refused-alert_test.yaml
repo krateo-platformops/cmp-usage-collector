@@ -1,0 +1,42 @@
+suite: the alert on a child that refuses the reader
+templates:
+  - templates/child-reader-alert.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  childReader.enabled: true
+  showback.url: http://showback.krateo-system.svc.cluster.local:8080
+tests:
+  - it: on where the Alert kind is served
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: spec.where
+          pattern: cmp\.usage\.read_refused
+  - it: switched off
+    set:
+      childReader.alert.enabled: false
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: not rendered where the Alert kind is not served
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: not rendered without the child reader
+    set:
+      childReader.enabled: false
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 0

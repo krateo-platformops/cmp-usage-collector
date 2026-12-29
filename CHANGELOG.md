@@ -4,6 +4,7 @@
 
 - **Pod metrics are asked for again.** A child that did not serve pod metrics was asked again only when its credential changed. It is now asked about every minute. Where it starts to serve them, a program is counted on the larger of request and use from then on, as before; windows already written are not recalculated.
 - **How many programs had a use figure** is shown: `child_reader_use_figures_children{visible="all"|"some"|"none"}` and a log line when a child changes.
+- **A child that refuses the reader is reported.** Each refused snapshot (`forbidden_kind`, `unauthorized`) logs `cmp.usage.read_refused`, and a new Alert counts the line (`childReader.alert`, on by default, rendered only where the cluster serves the Alert kind). Nothing is recorded for that time, as before.
 - **The blueprint records can be left unread** (`childReader.index.enabled`, `hostMeter.index.enabled`, both `true` by default). `false` creates no Role or RoleBinding in the records' namespace, which then need not exist, and every composition Kind is `_unattributed`.
 
 - **Text of the two alerts.** The integrity and health alerts carry their text in `spec.description`. It was in `spec.message`, a field the Alert kind does not have, so it was not shown anywhere.

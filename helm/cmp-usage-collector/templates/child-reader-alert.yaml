@@ -1,0 +1,26 @@
+{{- /*
+The platform Alert on a child that refuses the reader (alert-provider, HyperDX log alert). The reader writes one error line
+with the marker "cmp.usage.read_refused" for every snapshot the child refuses (a right removed, a credential no longer
+accepted). Nothing is recorded for that child meanwhile: the Alert reports it, it repairs nothing.
+*/ -}}
+{{- if and .Values.childReader.enabled .Values.childReader.alert.enabled (.Capabilities.APIVersions.Has "observability.krateo.io/v1alpha1") }}
+{{- $a := .Values.childReader.alert }}
+{{- $t := int $a.threshold }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-read-refused
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+spec:
+  displayName: "A child platform refuses the usage reader"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND Body LIKE '%cmp.usage.read_refused%'
+  interval: {{ $a.interval }}
+  threshold: {{ $t }}
+  thresholdType: above
+  description: {{ printf "A child platform refused the usage reader %d or more times in %s: nothing is recorded for it while this lasts. The reader's log line names the tenant and the class (forbidden_kind: a right is missing; unauthorized: the credential is not accepted)." $t $a.interval | quote }}
+{{- end }}
