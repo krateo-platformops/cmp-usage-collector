@@ -12,29 +12,51 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
-  - it: with a selector, pods and claims only while use figures are off
+  - it: with a selector, one ClusterRole with pods and claims only while use figures are off
     set:
       childReader.platformPrograms.selectors: ["app=x"]
     asserts:
       - hasDocuments:
-          count: 3
-      - matchRegex:
-          path: spec.variables[2].expression
-          pattern: persistentvolumeclaims
-        documentIndex: 0
-      - notMatchRegex:
-          path: spec.variables[2].expression
-          pattern: metrics\.k8s\.io
+          count: 4
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [pods, persistentvolumeclaims]
+              verbs: [get, list]
         documentIndex: 0
   - it: with use figures read, pod metrics too
     set:
       childReader.platformPrograms.selectors: ["app=x"]
       childReader.useFigures: report
     asserts:
-      - matchRegex:
-          path: spec.variables[2].expression
-          pattern: metrics\.k8s\.io
+      - contains:
+          path: rules
+          content:
+            apiGroups: [metrics.k8s.io]
+            resources: [pods]
+            verbs: [get, list]
         documentIndex: 0
+  - it: the policy reads namespaces only, and Kyverno gets bind on the one ClusterRole
+    set:
+      childReader.platformPrograms.selectors: ["app=x"]
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value: ["namespaces"]
+        documentIndex: 1
+      - matchRegex:
+          path: spec.matchConditions[0].expression
+          pattern: krateo\.io/tenant
+        documentIndex: 1
+      - equal:
+          path: rules[2]
+          value:
+            apiGroups: [rbac.authorization.k8s.io]
+            resources: [clusterroles]
+            resourceNames: [t-cmp-usage-collector-child-reader-platform]
+            verbs: [bind]
+        documentIndex: 2
   - it: bound by hand, nothing generated
     set:
       childReader.platformPrograms.selectors: ["app=x"]

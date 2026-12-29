@@ -104,8 +104,8 @@ func TestUseFiguresSwitch(t *testing.T) {
 		{UseBill, "10m", 0.1, BasisMax, 0},
 		// a figure service answering zero never takes anything off the request
 		{UseBill, "0", 0.1, BasisMax, 0},
-		// a figure service that hangs costs the basis, never the request
-		{UseBill, "hang", 0.1, BasisRequests, 0},
+		// a figure service that hangs: nothing has a figure and the row says so, never less than the request
+		{UseBill, "hang", 0.1, BasisNone, 0},
 		// a figure service answering far too much: without a limit the container counts at most the platform's ceiling
 		{UseBill, "100000", 2, BasisMax, 1.9},
 		{UseReport, "100000", 0.1, BasisRequests, 1.9},

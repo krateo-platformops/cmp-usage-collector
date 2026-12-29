@@ -270,9 +270,7 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 		}
 		if i, ok := at[id]; ok {
 			out[i].Quantity += r.Quantity
-			if out[i].Tags["basis"] != r.Basis {
-				out[i].Tags["basis"] = BasisRequests
-			}
+			out[i].Tags["basis"] = mergeBasis(out[i].Tags["basis"], r.Basis)
 			setVersionTags(&out[i], winner(id))
 			if r.Defaulted {
 				out[i].Tags[TagDefaults] = TagDefaultsLimitRange
@@ -358,4 +356,16 @@ func versionOf(apiVersion string) string {
 		return apiVersion[i+1:]
 	}
 	return apiVersion
+}
+
+// mergeBasis is the basis of a record summed from two rows. "requests" says use is not billed and stays; otherwise rows that differ were
+// billed by use with figures for a part only.
+func mergeBasis(a, b string) string {
+	switch {
+	case a == b:
+		return a
+	case a == BasisRequests || b == BasisRequests:
+		return BasisRequests
+	}
+	return BasisSome
 }

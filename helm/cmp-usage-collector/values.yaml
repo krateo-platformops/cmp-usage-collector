@@ -405,7 +405,7 @@ childReader:
   # replaced by the name of the child's composition and {spec.<path>} by that string field of its spec (use the one the programs' labels
   # really carry); use it wherever one namespace can hold two platforms: what the selectors of
   # more than one composition of a namespace match is counted for NONE of them and reported. A selector that selects everything
-  # is refused. Under secretAccess kyverno the right to list them is generated per tenant namespace; it cannot be limited by label, the
+  # is refused. Under secretAccess kyverno the right to list them is one fixed ClusterRole, bound in each namespace labelled krateo.io/tenant=true; it cannot be limited by label, the
   # reading is. Example: ["app=example,component=control", "release={compositionName}"]
   platformPrograms:
     selectors: []

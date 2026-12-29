@@ -42,8 +42,9 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    when the credential changes, then about every minute while the answer is no). A kind the child does not serve is zero objects.
 2. **Compute rows** (source `host-meter`, per 5-minute window per composition). Per running pod the
    level is the sum of its regular containers' requests (init and ephemeral containers are ignored),
-   and `max(requested, used)` under `useFigures: bill` when pod metrics are served; the row's `basis` tag is `max` only when
-   every contributing pod had metrics, else `requests`. The window quantity is the time-weighted average
+   and `max(requested, used)` under `useFigures: bill` when pod metrics are served; the row's `basis` tag is `max` when
+   every contributing pod had metrics. Under `bill` it is `some` when only a part had them (in any sample of the window) and `none` when
+   none had; under `off` and `report`, and on disk rows, it is `requests`. The window quantity is the time-weighted average
    over the whole window of what was sampled: a pod seen 4 of 5 minutes contributes 4/5. A span nobody
    sampled is never filled in, and a window with no sample after its end is dropped and counted
    (`child_reader_window_gaps_total`), never zero-filled.
@@ -117,7 +118,10 @@ The Alert reports the gap, it does not fill it.
 What runs on this cluster to provide a child's platform is not inside the child. With selectors set, the reader also reads, in the
 namespace of the child's composition, the pods a selector matches, the claims a selector matches and the claims those pods mount, and
 counts them on the child's platform line (their use figures as `useFigures` says). Nothing else of the namespace is read, nothing of
-them is stored or logged. The right is per tenant namespace and cannot be limited by label. Whatever matches is counted, also a copy
+them is stored or logged. Under `secretAccess: kyverno` the right is one fixed ClusterRole (`get`, `list` on pods and volume claims; pod
+metrics unless `useFigures` is `off`), bound by a RoleBinding in every namespace labelled `krateo.io/tenant=true`, also one that holds no
+composition yet; a generated binding follows the label. Kyverno reads Namespaces and is given `bind` on that one ClusterRole, no right on
+pods or claims of its own. The right cannot be limited by label. Whatever matches is counted, also a copy
 of one of the child's own programs if the cluster shows one there: choose selectors such a copy cannot match. `{compositionName}` in a selector stands for the
 name of the composition, and `{spec.<path>}` for that string field of its spec; a child for which they match nothing is reported. What the selectors of two compositions of one namespace both match is counted for neither and reported. This protection is covered by a unit test; it has not been shown on a cluster. A read that fails leaves
 the platform's programs out of that snapshot, counts `child_reader_refresh_failures_total{what="platform_programs"}` and logs

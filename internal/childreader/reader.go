@@ -775,7 +775,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 		allUsed := append(append([]PodObs{}, used...), progUsed...)
 		r.noteUse(st, child.Tenant, used, allReq, allUsed)
 		if r.Cfg.UseFigures == UseBill {
-			obs, progObs = used, progUsed
+			obs, progObs = billedByUse(used), billedByUse(progUsed)
 		}
 	}
 	obs = append(obs, progObs...)
@@ -1161,4 +1161,12 @@ func (r *Reader) readPrograms(ctx context.Context, child Child) (Programs, error
 		sets = append(sets, sel)
 	}
 	return l.PlatformPrograms(ctx, child.Namespace, sets, r.Cfg.UseFigures != UseOff)
+}
+
+// billedByUse marks the pods of a reading whose use is billed, so that a row says when some or none of them had a figure.
+func billedByUse(obs []PodObs) []PodObs {
+	for i := range obs {
+		obs[i].ByUse = true
+	}
+	return obs
 }

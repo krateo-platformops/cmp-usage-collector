@@ -1,21 +1,34 @@
 {{- /*
-Only with childReader.platformPrograms.selectors. For every composition in a namespace labelled krateo.io/tenant=true, Kyverno
-generates in that namespace a Role and RoleBinding for the child reader: get/list pods and persistentvolumeclaims and, unless
-childReader.useFigures is off, pods of metrics.k8s.io. Namespaced only, the reader's ServiceAccount only; no Secret, no write.
+Only with childReader.platformPrograms.selectors. ONE fixed ClusterRole says what the child reader may read for the platform's own
+programs: get/list pods and persistentvolumeclaims and, unless childReader.useFigures is off, pods of metrics.k8s.io. Kyverno binds it
+by a RoleBinding, to the reader's ServiceAccount, in every namespace labelled krateo.io/tenant=true. Never a ClusterRoleBinding. The
+policy reads Namespaces only: no composition. Kyverno itself is given no right on pods or claims, only `bind` on this one ClusterRole.
 */ -}}
 {{- if and .Values.childReader.enabled .Values.childReader.platformPrograms.selectors (eq .Values.childReader.secretAccess "kyverno") }}
 {{- $fn := include "cmp-usage-collector.fullname" . }}
 {{- $sa := printf "%s-child-reader" $fn }}
-{{- $c := .Values.childReader.composition }}
+{{- $role := printf "%s-child-reader-platform" $fn }}
 {{- $labels := include "cmp-usage-collector.selectorLabels" . | fromYaml | toJson }}
-{{- $rules := list (dict "apiGroups" (list "") "resources" (list "pods" "persistentvolumeclaims") "verbs" (list "get" "list")) }}
-{{- if ne .Values.childReader.useFigures "off" }}
-{{- $rules = append $rules (dict "apiGroups" (list "metrics.k8s.io") "resources" (list "pods") "verbs" (list "get" "list")) }}
-{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $role }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, persistentvolumeclaims]
+    verbs: [get, list]
+  {{- if ne .Values.childReader.useFigures "off" }}
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+  {{- end }}
+---
 apiVersion: policies.kyverno.io/v1
 kind: GeneratingPolicy
 metadata:
-  name: {{ $fn }}-child-reader-platform-grant
+  name: {{ $fn }}-child-reader-platform-binding
   labels:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
   annotations:
@@ -29,33 +42,27 @@ spec:
     generateExisting:
       enabled: true
   matchConstraints:
-    namespaceSelector:
-      matchLabels:
-        krateo.io/tenant: "true"
     resourceRules:
-      - apiGroups: [{{ $c.group | quote }}]
-        apiVersions: ["*"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: [{{ $c.resource | quote }}]
+        resources: ["namespaces"]
+  # A condition, not an objectSelector: with a selector the binding stays when the label is taken away.
+  matchConditions:
+    - name: tenant-namespace
+      expression: >-
+        has(object.metadata.labels) && "krateo.io/tenant" in object.metadata.labels && object.metadata.labels["krateo.io/tenant"] == "true"
   variables:
     - name: ns
-      expression: string(object.metadata.namespace)
-    - name: grantName
-      expression: {{ printf "%q + string(object.metadata.name)" (printf "%s-child-reader-platform-" $fn) | squote }}
+      expression: string(object.metadata.name)
     - name: downstream
       expression: >-
         [
           {
             "apiVersion": dyn("rbac.authorization.k8s.io/v1"),
-            "kind": dyn("Role"),
-            "metadata": dyn({"name": variables.grantName, "namespace": variables.ns, "labels": {{ $labels }}}),
-            "rules": dyn({{ toJson $rules }})
-          },
-          {
-            "apiVersion": dyn("rbac.authorization.k8s.io/v1"),
             "kind": dyn("RoleBinding"),
-            "metadata": dyn({"name": variables.grantName, "namespace": variables.ns, "labels": {{ $labels }}}),
-            "roleRef": dyn({"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": variables.grantName}),
+            "metadata": dyn({"name": {{ $role | quote }}, "namespace": variables.ns, "labels": {{ $labels }}}),
+            "roleRef": dyn({"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": {{ $role | quote }}}),
             "subjects": dyn([{"kind": "ServiceAccount", "name": {{ $sa | quote }}, "namespace": {{ .Release.Namespace | quote }}}])
           }
         ]
@@ -63,7 +70,7 @@ spec:
     - expression: generator.Apply(variables.ns, variables.downstream)
 {{- if .Values.childReader.kyverno.aggregateToBackgroundController }}
 ---
-# Kyverno's background controller can only generate a right it holds itself.
+# RBAC lets a subject create a binding to a role whose rights it does not hold only with `bind` on that role.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -72,13 +79,16 @@ metadata:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
     rbac.kyverno.io/aggregate-to-background-controller: "true"
 rules:
-  - apiGroups: [{{ $c.group | quote }}]
-    resources: [{{ $c.resource | quote }}]
+  - apiGroups: [""]
+    resources: [namespaces]
     verbs: [get, list, watch]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [roles, rolebindings]
+    resources: [rolebindings]
     verbs: [get, list, watch, create, update, patch, delete]
-  {{- toYaml $rules | nindent 2 }}
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [{{ $role | quote }}]
+    verbs: [bind]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -88,8 +98,8 @@ metadata:
     {{- include "cmp-usage-collector.labels" . | nindent 4 }}
     rbac.kyverno.io/aggregate-to-reports-controller: "true"
 rules:
-  - apiGroups: [{{ $c.group | quote }}]
-    resources: [{{ $c.resource | quote }}]
+  - apiGroups: [""]
+    resources: [namespaces]
     verbs: [get, list, watch]
 {{- end }}
 {{- end }}
