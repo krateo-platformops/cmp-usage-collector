@@ -13,6 +13,17 @@ const metricsRecheck = time.Minute
 // ReadRefusedMarker starts the log line of a snapshot the child refused; the chart's alert matches it.
 const ReadRefusedMarker = "cmp.usage.read_refused"
 
+// What is done with the figures of use. UseOff: requests only, and no child is asked for them. UseReport: they are read and shown,
+// requests are billed. UseBill: the larger of request and use is billed, never less than the request.
+const (
+	UseOff    = "off"
+	UseReport = "report"
+	UseBill   = "bill"
+)
+
+// FiguresMissingMarker starts the log line of a snapshot in which some running program had no use figure; an alert matches it.
+const FiguresMissingMarker = "cmp.usage.figures_missing"
+
 // How many of a child's running programs had a use figure.
 const (
 	visibleAll  = "all"
@@ -63,29 +74,49 @@ func visibilityOf(obs []PodObs) (string, int) {
 	return visibleSome, with
 }
 
-// noteVisibility keeps the state of a child, logs a change of it, and publishes the count of children per state.
-func (r *Reader) noteVisibility(st *childState, tenant string, obs []PodObs) {
-	v, with := visibilityOf(obs)
+// noteUse keeps what a snapshot showed of use: how many running programs had a figure, and what the figures add to the requests.
+// billed is on requests only, used is the same programs with the figures.
+func (r *Reader) noteUse(st *childState, tenant string, billed, used []PodObs) {
+	v, with := visibilityOf(used)
+	var cpu, mem float64
+	for _, o := range used {
+		cpu += o.CPU
+		mem += o.MemGiB
+	}
+	for _, o := range billed {
+		cpu -= o.CPU
+		mem -= o.MemGiB
+	}
 	st.mu.Lock()
 	was := st.visibility
-	st.visibility = v
+	st.visibility, st.aboveCPU, st.aboveMem = v, cpu, mem
 	st.mu.Unlock()
 	if v != was && v != "" {
-		r.Log.Info("use figures of the running programs", "tenant", tenant, "visible", v, "withFigure", with, "running", len(obs))
+		r.Log.Info("use figures of the running programs", "tenant", tenant, "visible", v, "withFigure", with, "running", len(used))
+	}
+	if v == visibleSome || v == visibleNone {
+		r.Log.Info(FiguresMissingMarker+": a running program has no use figure and is counted on its requests", "tenant", tenant, "visible", v, "withFigure", with, "running", len(used))
 	}
 	r.setVisibility()
 }
 
 func (r *Reader) setVisibility() {
+	if r.Cfg.UseFigures == UseOff {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := map[string]int{visibleAll: 0, visibleSome: 0, visibleNone: 0}
+	above := map[string][2]float64{}
 	for _, st := range r.states {
 		st.mu.Lock()
 		if st.visibility != "" {
 			n[st.visibility]++
+			a := above[st.child.Tenant]
+			above[st.child.Tenant] = [2]float64{a[0] + st.aboveCPU, a[1] + st.aboveMem}
 		}
 		st.mu.Unlock()
 	}
 	r.Metrics.setVisible(n)
+	r.Metrics.setAbove(above)
 }

@@ -85,6 +85,7 @@ func main() {
 	platformNS := fs.String("child-platform-namespace", env.String(e("CHILD_READER_PLATFORM_NAMESPACE"), ""), "Legacy single child namespace; added to --child-platform-namespaces when set.")
 	platformNSList := fs.String("child-platform-namespaces", env.String(e("CHILD_READER_PLATFORM_NAMESPACES"), strings.Join(childreader.DefaultPlatformNamespaces, ",")), "Comma-separated child namespaces whose pods are the child composition itself.")
 	requestDefaults := fs.Bool("child-reader-request-defaults", env.Bool(e("CHILD_READER_REQUEST_DEFAULTS"), false), "Child reader: count the parent's LimitRange default request for a container that states none (needs get/list limitranges on the parent). Off: figures are unchanged.")
+	useFigures := fs.String("child-reader-use-figures", env.String(e("CHILD_READER_USE_FIGURES"), childreader.UseOff), "Child reader: figures of use (metrics.k8s.io). off: requests only, not asked for; report: read and shown, requests billed; bill: the larger of request and use.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
 	// sandbox
 	metricSet := fs.String("metrics", env.String(e("HOST_METER_METRICS"), strings.Join(sandboxMetrics, ",")), "Emitted metrics of the sandbox meter, comma-separated; emit only metrics that have a price row.")
@@ -113,6 +114,9 @@ func main() {
 	}
 	if mode == "sandbox" && *tick <= 0 {
 		fail(fmt.Errorf("tick %s: must be positive", *tick), "invalid configuration")
+	}
+	if *useFigures != childreader.UseOff && *useFigures != childreader.UseReport && *useFigures != childreader.UseBill {
+		fail(fmt.Errorf("child-reader-use-figures %q: off, report or bill", *useFigures), "invalid configuration")
 	}
 	set, err := parseMetrics(*metricSet)
 	if err != nil {
@@ -165,7 +169,7 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures},
 				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,

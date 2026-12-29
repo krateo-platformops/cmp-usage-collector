@@ -200,6 +200,10 @@ spec:
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_NAMESPACE
               value: {{ . | quote }}
             {{- end }}
+            {{- if ne $cr.useFigures "off" }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_FIGURES
+              value: {{ $cr.useFigures | quote }}
+            {{- end }}
             {{- if $cr.requestDefaults.enabled }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_REQUEST_DEFAULTS
               value: "true"

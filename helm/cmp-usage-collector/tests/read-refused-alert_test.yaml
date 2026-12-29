@@ -40,3 +40,12 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+  - it: the figures alert is rendered beside it once use figures are read
+    set:
+      childReader.useFigures: report
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 2

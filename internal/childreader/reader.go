@@ -69,6 +69,8 @@ type Config struct {
 	// it): every usage record it posts carries it, so showback rates a piece only for the part no newer holder's piece of the same
 	// Lease covers. nil: no Lease, or the tenure could not be read.
 	Tenure *showback.Tenure
+	// UseFigures: what is done with the figures of use (metrics.k8s.io): UseOff, UseReport or UseBill. Empty is UseOff.
+	UseFigures string
 }
 
 // Defaults fills the zero values.
@@ -102,6 +104,9 @@ func (c Config) Defaults() Config {
 	}
 	c.PlatformNamespaces = PlatformSet(c.PlatformNamespaces, c.PlatformNamespace)
 	c.PlatformNamespace = ""
+	if c.UseFigures == "" {
+		c.UseFigures = UseOff
+	}
 	if c.PlatformBlueprint == "" {
 		c.PlatformBlueprint = "selfservice-krateo"
 	}
@@ -191,6 +196,8 @@ type childState struct {
 	// visibility: how many of the running programs of the last snapshot had a use figure (visibleAll, visibleSome, visibleNone);
 	// empty when there was no snapshot or nothing was running.
 	visibility string
+	// aboveCPU, aboveMem: by how much max(request, use) was above the requests in the last snapshot.
+	aboveCPU, aboveMem float64
 
 	acc     *Accumulator
 	pending []Closed
@@ -713,7 +720,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 	if fail != nil {
 		st.mu.Lock()
-		st.polled, st.kindObjs, st.visibility = true, nil, ""
+		st.polled, st.kindObjs, st.visibility, st.aboveCPU, st.aboveMem = true, nil, "", 0, 0
 		st.mu.Unlock()
 		r.setVisibility()
 		if refused(fail.Class) {
@@ -748,7 +755,15 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 
 	// Compute.
-	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
+	obs, pvcs := classifySample(rs, snap.pods, snap.pvcs, nil, false)
+	if r.Cfg.UseFigures != UseOff {
+		// Both readings of the same snapshot: what is billed, and what use would add to it.
+		used, _ := classifySample(rs, snap.pods, snap.pvcs, snap.usage, snap.haveMetrics)
+		r.noteUse(st, child.Tenant, obs, used)
+		if r.Cfg.UseFigures == UseBill {
+			obs = used
+		}
+	}
 	st.mu.Lock()
 	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
@@ -763,7 +778,6 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 		r.Metrics.gaps(gaps)
 		r.Log.Error(errors.New("window not sampled after its end"), "window not written, never zero-filled", "tenant", child.Tenant, "windows", gaps)
 	}
-	r.noteVisibility(st, child.Tenant, obs)
 	r.flush(ctx, st, child.Tenant, now)
 	r.flushSamples(ctx, st, child.Tenant, now)
 
@@ -808,7 +822,10 @@ func (r *Reader) session(ctx context.Context, st *childState, child Child) (Chil
 		}
 		return nil, &Failure{Class: showback.StatusMissingAccess, Detail: "the credential does not open a client"}
 	}
-	served := api.MetricsServed(ctx)
+	served := false
+	if r.Cfg.UseFigures != UseOff {
+		served = api.MetricsServed(ctx)
+	}
 	st.mu.Lock()
 	st.api, st.credHash, st.metrics, st.metricsAt = api, h, served, r.now()
 	st.mu.Unlock()
@@ -845,7 +862,7 @@ func (r *Reader) read(ctx context.Context, api ChildAPI, st *childState, defs []
 		}
 		s.objs[k] = items
 	}
-	if r.metricsServed(ctx, api, st) {
+	if r.Cfg.UseFigures != UseOff && r.metricsServed(ctx, api, st) {
 		// A pod-metrics read that fails costs the basis, not the snapshot: requests still bill.
 		if u, err := api.PodMetrics(ctx); err == nil {
 			s.usage, s.haveMetrics = u, true

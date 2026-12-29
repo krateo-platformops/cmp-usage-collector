@@ -714,6 +714,31 @@
         "dryRun": {
           "type": "boolean"
         },
+        "useFigures": {
+          "type": "string",
+          "enum": [
+            "off",
+            "report",
+            "bill"
+          ]
+        },
+        "figuresAlert": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "alert": {
           "type": "object",
           "additionalProperties": false,

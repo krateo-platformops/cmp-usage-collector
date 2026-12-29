@@ -140,6 +140,8 @@ none of it. `record.org`, `showback.url` and `hostMeter.source` are shared. The 
 | `childReader.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
 | `childReader.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created, so their namespace need not exist. Every composition Kind is `_unattributed`, and none is known to be metered by an adapter. |
 | `childReader.alert.enabled` / `interval` / `threshold` | – | `true` / `15m` / `5` | the Alert `<release>-read-refused` on `cmp.usage.read_refused` log lines; rendered only where the cluster serves the Alert kind |
+| `childReader.useFigures` | `CHILD_READER_USE_FIGURES` | `"off"` | figures of use: `off` (requests only, not asked for), `report` (read and shown, requests billed), `bill` (larger of request and use) |
+| `childReader.figuresAlert.enabled` / `interval` / `threshold` | – | `true` / `1h` / `30` | the Alert `<release>-figures-missing`; only where `useFigures` is not `off` |
 | `childReader.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
 | `childReader.secretAccess` | | `kyverno` | `kyverno`: a GeneratingPolicy generates, per tenant namespace, a Role with `get` on the Secret the composition names (`resourceNames`) and its RoleBinding. `none`: nothing is granted. No cluster-wide option. |
 | `childReader.kyverno.aggregateToBackgroundController` | | `true` | Aggregate what the generation needs into Kyverno's background controller. |

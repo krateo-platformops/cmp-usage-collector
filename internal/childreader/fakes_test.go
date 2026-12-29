@@ -274,7 +274,7 @@ func newEnv(t *testing.T) *env {
 	e.open = &fakeOpener{apis: map[string]*fakeAPI{}}
 	e.sink = &fakeSink{open: map[string][]showback.ResourceRevision{}}
 	e.r = &Reader{
-		Cfg:    Config{Org: "org", Poll: time.Minute, Refresh: time.Minute, Concurrency: 4, Window: 5 * time.Minute, Grace: 30 * time.Second, MaxLate: 10 * time.Minute},
+		Cfg:    Config{Org: "org", Poll: time.Minute, Refresh: time.Minute, Concurrency: 4, Window: 5 * time.Minute, Grace: 30 * time.Second, MaxLate: 10 * time.Minute, UseFigures: UseBill},
 		Parent: e.parent, Open: e.open, Sink: e.sink, Log: logr.Discard(), Metrics: NewMetrics(nil),
 		Now: func() time.Time { return e.now },
 	}

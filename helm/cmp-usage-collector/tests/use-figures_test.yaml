@@ -1,0 +1,54 @@
+suite: the switch for use figures
+templates:
+  - templates/child-reader.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  childReader.enabled: true
+  showback.url: http://showback.krateo-system.svc.cluster.local:8080
+tests:
+  - it: off by default, nothing is passed
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_FIGURES
+          any: true
+  - it: report is passed on
+    set:
+      childReader.useFigures: report
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_FIGURES
+            value: report
+  - it: bill is passed on
+    set:
+      childReader.useFigures: bill
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_USE_FIGURES
+            value: bill
+  - it: an unknown value is refused
+    set:
+      childReader.useFigures: billing
+    asserts:
+      - failedTemplate: {}
+  - it: a bare off, read as false, is refused
+    set:
+      childReader.useFigures: false
+    asserts:
+      - failedTemplate: {}

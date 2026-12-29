@@ -379,6 +379,17 @@ childReader:
     enabled: true
     interval: 15m
     threshold: 5
+  # Figures of use (the standard metrics.k8s.io inside each child). Keep the quotes: a bare off is read as false and refused.
+  #   "off"    (default) requests only; no child is asked for them, so nothing a child serves there changes a figure.
+  #   "report" they are read and shown (child_reader_use_figures_children, child_reader_use_above_requests); requests are billed.
+  #   "bill"   the larger of request and use, per running program; never less than the request.
+  useFigures: "off"
+  # The Alert on running programs without a use figure (the line cmp.usage.figures_missing), where useFigures is report or bill
+  # and the cluster serves the Alert kind.
+  figuresAlert:
+    enabled: true
+    interval: 1h
+    threshold: 30
   # Count what the parent cluster keeps free for a container that states no request. The parent writes the default of the
   # namespace's LimitRange (defaultRequest) into ITS copy of the pod; inside the child nothing states it, so the container counts
   # as 0 although the room is reserved. On: the reader reads the LimitRanges of the namespace each child's composition lives in
