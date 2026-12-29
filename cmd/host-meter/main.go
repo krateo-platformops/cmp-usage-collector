@@ -74,6 +74,7 @@ func main() {
 	dryRun := fs.Bool("dry-run", env.Bool(e("HOST_METER_DRY_RUN"), false), "Compute and log, post nothing.")
 	httpTimeout := fs.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each showback request.")
 	indexNS := fs.String("index-namespace", env.String(e("HOST_METER_INDEX_NAMESPACE"), blueprintindex.Namespace), "Namespace of the blueprint records.")
+	index := fs.Bool("index", env.Bool(e("HOST_METER_INDEX_ENABLED"), true), "Read the blueprint records. Off: they are never read and every composition Kind is _unattributed.")
 	// child reader
 	poll := fs.Duration("poll", env.Duration(e("CHILD_READER_POLL"), time.Minute), "Period of one child's snapshot.")
 	jitter := fs.Duration("jitter", env.Duration(e("CHILD_READER_JITTER"), 10*time.Second), "Random delay added to each child's period.")
@@ -147,6 +148,9 @@ func main() {
 		return
 	}
 
+	if !*index {
+		log.Info("the blueprint records are not read (index off): every composition Kind is _unattributed", "mode", mode)
+	}
 	// run is one tenure as the sampler: everything it holds is posted before it returns (SIGTERM, or the lease lost).
 	run := func(ctx context.Context, since time.Time, tenure *showback.Tenure) {
 		switch mode {
@@ -162,7 +166,7 @@ func main() {
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
 					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults},
-				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS},
+				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
 				Log:     log.WithName("child-reader"),
@@ -177,7 +181,7 @@ func main() {
 			}
 			r := &sandbox.Runner{
 				Cfg:     sandbox.Config{Org: *org, Source: *source, Interval: *interval, Poll: *tick, Grace: *grace, MaxLate: *maxLate, Metrics: set, DryRun: *dryRun, Since: since, Tenure: tenure},
-				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS},
+				Cluster: &sandbox.Kube{Reader: kc, IndexNamespace: *indexNS, IndexOff: !*index},
 				Sink:    sink,
 				Log:     log.WithName("sandbox"),
 				Metrics: sandbox.NewMetrics(reg),

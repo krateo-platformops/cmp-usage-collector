@@ -119,6 +119,7 @@ the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
 | `hostMeter.metrics` | `HOST_METER_METRICS` | all three | Emitted metrics: `compute.cpu`, `compute.memory`, `storage.pvc`. |
 | `hostMeter.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
 | `hostMeter.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
+| `hostMeter.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created; every run is `_unattributed`. |
 
 ## Child reader
 
@@ -137,6 +138,7 @@ none of it. `record.org`, `showback.url` and `hostMeter.source` are shared. The 
 | `childReader.composition.group`, `.kind`, `.resource` | `CHILD_READER_COMPOSITION_KIND` | `composition.krateo.io`, `SelfserviceKrateo`, `selfservicekrateoes` | The parent composition that publishes `status.childAccess`; `resource` is its RBAC plural. Versions are discovered. |
 | `childReader.platformNamespaces`, `.platformNamespace`, `.platformBlueprint` | `CHILD_READER_PLATFORM_NAMESPACES` (comma-separated), `_NAMESPACE`, `_BLUEPRINT` | `[krateo-system, kyverno, kube-system]`, unset, `selfservice-krateo` | The child namespaces whose pods are the child composition itself (the child platform's own), and their blueprint. The legacy single `platformNamespace`, when set, is added to the list (union, never a replacement); to drop a default, set `platformNamespaces` explicitly. The list is non-empty, unique DNS-1123 labels. |
 | `childReader.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
+| `childReader.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created, so their namespace need not exist. Every composition Kind is `_unattributed`, and none is known to be metered by an adapter. |
 | `childReader.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
 | `childReader.secretAccess` | | `kyverno` | `kyverno`: a GeneratingPolicy generates, per tenant namespace, a Role with `get` on the Secret the composition names (`resourceNames`) and its RoleBinding. `none`: nothing is granted. No cluster-wide option. |
 | `childReader.kyverno.aggregateToBackgroundController` | | `true` | Aggregate what the generation needs into Kyverno's background controller. |

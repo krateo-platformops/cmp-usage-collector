@@ -317,6 +317,9 @@ hostMeter:
   # Compute and log, post nothing.
   dryRun: false
   index:
+    # false: the records are never read and no right on them is created (the namespace need not exist). Every run is then
+    # billed as _unattributed.
+    enabled: true
     # Where the blueprint records live (approved digest and metering mode per blueprint).
     namespace: krateo-blueprint-records
   resources:
@@ -361,8 +364,11 @@ childReader:
     - kyverno
     - kube-system
   platformBlueprint: selfservice-krateo
-  # Where the blueprint records live (composition Kind -> blueprint, and the metering mode).
+  # Where the blueprint records live (composition Kind -> blueprint, and the metering mode). enabled false: they are never
+  # read and no right on them is created (the namespace need not exist); every composition Kind is then _unattributed, and
+  # none is known to be metered by an adapter.
   index:
+    enabled: true
     namespace: krateo-blueprint-records
   # Compute and log, post nothing.
   dryRun: false

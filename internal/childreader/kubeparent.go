@@ -38,6 +38,8 @@ type KubeParent struct {
 	Kind string
 	// RecordsNamespace holds the blueprint records (default blueprintindex.Namespace).
 	RecordsNamespace string
+	// RecordsOff: the records are not read at all (no right, no namespace needed); no Kind is then known.
+	RecordsOff bool
 }
 
 func (p *KubeParent) kind() string {
@@ -242,6 +244,9 @@ func (p *KubeParent) SetMeterStatus(ctx context.Context, name string, childrenWa
 
 // KindMap implements Parent.
 func (p *KubeParent) KindMap(ctx context.Context) (map[string]KindEntry, []string, error) {
+	if p.RecordsOff {
+		return map[string]KindEntry{}, nil, nil
+	}
 	l, err := p.CS.CoreV1().ConfigMaps(p.recordsNS()).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, nil, fmt.Errorf("list blueprint records: %w", err)

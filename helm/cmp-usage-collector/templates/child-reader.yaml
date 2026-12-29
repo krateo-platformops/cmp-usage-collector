@@ -69,6 +69,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- if $cr.index.enabled }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -99,6 +100,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -172,6 +174,10 @@ spec:
               value: {{ $cr.dryRun | quote }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_NAMESPACE
               value: {{ $cr.index.namespace | quote }}
+            {{- if not $cr.index.enabled }}
+            - name: CMP_USAGE_COLLECTOR_HOST_METER_INDEX_ENABLED
+              value: "false"
+            {{- end }}
             {{- if .Values.samples.enabled }}
             - name: CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES
               value: "true"

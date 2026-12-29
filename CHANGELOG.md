@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The blueprint records can be left unread** (`childReader.index.enabled`, `hostMeter.index.enabled`, both `true` by default). `false` creates no Role or RoleBinding in the records' namespace, which then need not exist, and every composition Kind is `_unattributed`.
+
 - **Text of the two alerts.** The integrity and health alerts carry their text in `spec.description`. It was in `spec.message`, a field the Alert kind does not have, so it was not shown anywhere.
 
 ## 0.13.1

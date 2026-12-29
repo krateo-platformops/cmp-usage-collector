@@ -591,6 +591,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
             "namespace": {
               "type": "string",
               "minLength": 1
@@ -699,6 +702,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
             "namespace": {
               "type": "string",
               "minLength": 1
