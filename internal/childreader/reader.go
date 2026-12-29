@@ -1103,17 +1103,14 @@ func (r *Reader) refreshRequestDefaults(ctx context.Context, now time.Time) {
 	r.Metrics.setRequestDefaults(applied, none, unreadable, several)
 }
 
-// programs reads the platform programs of a child's namespace. A read that fails leaves them out of this snapshot, never the
-// child's own programs; it is counted and logged.
+// programs reads the platform programs of a child's namespace. What cannot be counted (a read that fails, programs that more than
+// one child's selectors match) is left out of this snapshot, never the child's own programs, and said on every snapshot: the window
+// is then too low, and the chart's alert counts the line.
 func (r *Reader) programs(ctx context.Context, child Child) Programs {
 	if len(r.Cfg.PlatformSelectors) == 0 || child.Namespace == "" {
 		return Programs{}
 	}
-	var p Programs
-	err := errors.New("the parent reader cannot read platform programs")
-	if l, ok := r.Parent.(ProgramLister); ok {
-		p, err = l.PlatformPrograms(ctx, child.Namespace, r.Cfg.PlatformSelectors, r.Cfg.UseFigures != UseOff)
-	}
+	p, err := r.readPrograms(ctx, child)
 	log, since := r.gate("platform_programs/"+child.Tenant, err != nil, r.now())
 	if err != nil {
 		r.Metrics.refreshFail("platform_programs")
@@ -1122,5 +1119,40 @@ func (r *Reader) programs(ctx context.Context, child Child) Programs {
 		}
 		return Programs{}
 	}
+	if p.Shared > 0 {
+		r.Metrics.refreshFail("platform_programs_shared")
+		r.Log.Error(errors.New("matched for more than one child"), ProgramsMissingMarker+": programs matched for more than one platform of a namespace are counted for none", "tenant", child.Tenant, "objects", p.Shared)
+	}
 	return p
+}
+
+func (r *Reader) readPrograms(ctx context.Context, child Child) (Programs, error) {
+	l, ok := r.Parent.(ProgramLister)
+	if !ok {
+		return Programs{}, errors.New("the parent reader cannot read platform programs")
+	}
+	own, err := FillSelectors(r.Cfg.PlatformSelectors, child.Name)
+	if err != nil {
+		return Programs{}, err
+	}
+	sets := [][]string{own}
+	r.mu.Lock()
+	var others []string
+	for _, st := range r.states {
+		st.mu.Lock()
+		if st.child.Namespace == child.Namespace && st.child.UID != child.UID {
+			others = append(others, st.child.Name)
+		}
+		st.mu.Unlock()
+	}
+	r.mu.Unlock()
+	sort.Strings(others)
+	for _, name := range others {
+		sel, err := FillSelectors(r.Cfg.PlatformSelectors, name)
+		if err != nil {
+			continue // that child reads none of its programs, so nothing of it can be counted twice
+		}
+		sets = append(sets, sel)
+	}
+	return l.PlatformPrograms(ctx, child.Namespace, sets, r.Cfg.UseFigures != UseOff)
 }

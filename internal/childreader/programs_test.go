@@ -3,8 +3,12 @@ package childreader
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-logr/logr/funcr"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -23,7 +27,7 @@ type programsParent struct {
 	asked []string
 }
 
-func (p *programsParent) PlatformPrograms(_ context.Context, ns string, _ []string, _ bool) (Programs, error) {
+func (p *programsParent) PlatformPrograms(_ context.Context, ns string, _ [][]string, _ bool) (Programs, error) {
 	p.asked = append(p.asked, ns)
 	return p.p, p.err
 }
@@ -84,7 +88,7 @@ func TestKubeParentReadsOnlySelectedProgramsAndTheirClaims(t *testing.T) {
 		prog("a", map[string]string{"app": "x"}, "mounted"), prog("b", map[string]string{"app": "y"}, ""), prog("other", map[string]string{"app": "z"}, "private"),
 		claim("mounted", nil), claim("labelled", map[string]string{"app": "y"}), claim("private", map[string]string{"app": "z"}))
 	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{metricsGVR: "PodMetricsList"})
-	got, err := (&KubeParent{CS: cs, Dyn: dyn}).PlatformPrograms(context.Background(), "ns", []string{"app=x", "app in (x,y)"}, false)
+	got, err := (&KubeParent{CS: cs, Dyn: dyn}).PlatformPrograms(context.Background(), "ns", [][]string{{"app=x", "app in (x,y)"}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,9 +108,77 @@ func TestKubeParentReadsOnlySelectedProgramsAndTheirClaims(t *testing.T) {
 }
 
 func TestParseSelectors(t *testing.T) {
-	for in, ok := range map[string]bool{"": true, "[]": true, `["app=x","a in (b,c),!d"]`: true, `[""]`: false, `["  "]`: false, `["=="]`: false, `app=x`: false} {
+	for in, ok := range map[string]bool{"": true, "[]": true, `["app=x","a in (b,c),!d"]`: true, `[""]`: false, `["  "]`: false, `["=="]`: false, `app=x`: false, `["release={compositionName}"]`: true, `["release={other}"]`: false} {
 		if _, err := ParseSelectors(in); (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
 		}
 	}
+}
+
+// Two platforms of one customer in one namespace, each with a control program and a disk labelled with its composition's name.
+func TestTwoPlatformsInOneNamespace(t *testing.T) {
+	prog := func(release, cpu string) []runtime.Object {
+		l := map[string]string{"app": "x", "release": release}
+		p := pod("tenant-alice", "control-"+release, l, cpu, "1Gi", t0.Add(-time.Hour))
+		return []runtime.Object{&p}
+	}
+	for name, c := range map[string]struct {
+		selector   string
+		one, two   float64
+		errorSaid  bool
+	}{
+		"with the placeholder each counts its own":     {"app=x,release={compositionName}", 2, 3, false},
+		"without it neither counts the shared programs": {"app=x", 0, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.addChild("uid-1", "alice")
+			e.addChild("uid-2", "alice")
+			e.parent.children[0].Name, e.parent.children[1].Name = "one", "two"
+			cs := kubefake.NewSimpleClientset(append(prog("one", "2"), prog("two", "3")...)...)
+			e.r.Parent = &realPrograms{fakeParent: e.parent, KubeParent: &KubeParent{CS: cs, Dyn: dynfake.NewSimpleDynamicClient(runtime.NewScheme())}}
+			e.r.Cfg.PlatformSelectors = []string{c.selector}
+			e.r.Cfg.UseFigures = UseOff
+			var mu sync.Mutex
+			var lines []string
+			e.r.Log = funcr.New(func(_, args string) { mu.Lock(); lines = append(lines, args); mu.Unlock() }, funcr.Options{})
+			runWindow(e)
+			got := map[string]float64{}
+			for _, u := range usageBy(e, MetricCPU) {
+				if u.WindowStart.Equal(t0) {
+					got[u.CompositionID] += u.Quantity
+				}
+			}
+			if !near(got["uid-1"], c.one) || !near(got["uid-2"], c.two) {
+				t.Errorf("one %v two %v, want %v %v", got["uid-1"], got["uid-2"], c.one, c.two)
+			}
+			all := strings.Join(lines, "\n")
+			if strings.Contains(all, ProgramsMissingMarker) != c.errorSaid {
+				t.Errorf("error said %v, want %v", !c.errorSaid, c.errorSaid)
+			}
+			if strings.Contains(all, "control-") {
+				t.Errorf("a program's name was logged")
+			}
+		})
+	}
+}
+
+// realPrograms is the fake parent with the real reading of platform programs.
+type realPrograms struct {
+	*fakeParent
+	*KubeParent
+}
+
+func (p *realPrograms) Children(ctx context.Context) ([]Child, []string, error) { return p.fakeParent.Children(ctx) }
+func (p *realPrograms) MeterDefinitions(ctx context.Context) ([]MeterDefinition, int, error) {
+	return p.fakeParent.MeterDefinitions(ctx)
+}
+func (p *realPrograms) KindMap(ctx context.Context) (map[string]KindEntry, []string, error) {
+	return p.fakeParent.KindMap(ctx)
+}
+func (p *realPrograms) Kubeconfig(ctx context.Context, ns string, ref SecretRef) ([]byte, error) {
+	return p.fakeParent.Kubeconfig(ctx, ns, ref)
+}
+func (p *realPrograms) SetMeterStatus(ctx context.Context, name string, w, o int) error {
+	return p.fakeParent.SetMeterStatus(ctx, name, w, o)
 }

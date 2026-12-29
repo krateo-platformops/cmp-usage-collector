@@ -373,8 +373,9 @@ childReader:
     namespace: krateo-blueprint-records
   # Compute and log, post nothing.
   dryRun: false
-  # The Alert on a child that refuses the reader (the line cmp.usage.read_refused, one per refused snapshot): nothing is
-  # recorded for such a child until it lets the reader in again. Rendered only where the cluster serves the Alert kind
+  # The Alert on usage that is not recorded: a child that refuses the reader (the line cmp.usage.read_refused, one per refused
+  # snapshot: nothing is recorded for such a child until it lets the reader in again) and platform programs left out of a
+  # snapshot (cmp.usage.platform_programs_missing: the child's figures are then too low). Rendered only where the cluster serves the Alert kind
   # (observability.krateo.io/v1alpha1, alert-provider). Its namespace and ServiceName are alert.namespace and alert.serviceName.
   alert:
     enabled: true
@@ -394,9 +395,11 @@ childReader:
   # Programs that run for a child on THIS cluster, in the namespace of the child's composition (for example what provides the
   # child's platform), and their disks: found by label selectors, counted on the child's platform line. Empty (default): nothing of
   # that namespace is read. Choose selectors that the programs a customer runs can never match: whatever matches is counted here,
-  # also when it is a copy of one of the child's own programs, which is already counted there. A selector that selects everything is
-  # refused. Under secretAccess kyverno the right to list them is generated per tenant namespace; it cannot be limited by label, the
-  # reading is. Example: ["app=example,component=control", "release in (example)"]
+  # also when it is a copy of one of the child's own programs, which is already counted there. {compositionName} in a selector is
+  # replaced by the name of the child's composition; use it wherever one namespace can hold two platforms: what the selectors of
+  # more than one composition of a namespace match is counted for NONE of them and reported. A selector that selects everything
+  # is refused. Under secretAccess kyverno the right to list them is generated per tenant namespace; it cannot be limited by label, the
+  # reading is. Example: ["app=example,component=control", "release={compositionName}"]
   platformPrograms:
     selectors: []
   # Count what the parent cluster keeps free for a container that states no request. The parent writes the default of the
