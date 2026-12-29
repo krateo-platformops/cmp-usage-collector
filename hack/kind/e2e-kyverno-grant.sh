@@ -176,9 +176,12 @@ pgrant off && wait_for 90 exists t-a rolebinding "$PR" && pass "platform program
 [ "$(can list pods t-a)" = yes ] && [ "$(can list persistentvolumeclaims t-a)" = yes ] && pass "platform programs: pods and claims can be listed in the tenant namespace" || fail "platform programs: not listable"
 [ "$(can list pods plain)" = no ] && [ "$(can list pods kube-system)" = no ] && pass "platform programs: not in a namespace that is no tenant's" || fail "platform programs: listable outside tenants"
 [ "$(can list secrets t-a)" = no ] && [ "$(can delete pods t-a)" = no ] && metrics_allowed no && pass "platform programs: no Secrets, no writing, and no use figures while they are off" || fail "platform programs: broader than declared"
-pgrant report && wait_for 120 metrics_allowed yes \
+took() { local from=$SECONDS; wait_for 120 "$@" || return 1; echo "NOTE  after $((SECONDS - from)) s: $*"; }
+pgrant report && took metrics_allowed yes \
   && pass "platform programs: switching use figures on reaches the existing grant" || fail "platform programs: the existing grant did not gain pod metrics"
-pgrant off && wait_for 120 metrics_allowed no && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted"
+# Only a right that has arrived can be taken back.
+metrics_allowed yes && pgrant off && took metrics_allowed no \
+  && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted, or had never arrived"
 
 step "8. a CRD version flip with no Kyverno restart (a blueprint bump adds a served version, then unserves the old one)"
 # Both policies are Ready on v1-0-0 here. Add v1-0-1 (storage moves to it), then set v1-0-0 served=false,
