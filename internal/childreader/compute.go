@@ -40,7 +40,7 @@ type resolver struct {
 	parentID     string
 	parentVer    string
 	parentExists bool
-	ceiling Ceiling
+	ceiling      Ceiling
 	// defaults is nil when requestDefaults is off (every figure is then what it always was).
 	defaults *RequestDefaults
 }

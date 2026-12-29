@@ -124,11 +124,11 @@ func TestTwoPlatformsInOneNamespace(t *testing.T) {
 		return []runtime.Object{&p}
 	}
 	for name, c := range map[string]struct {
-		selector   string
-		one, two   float64
-		errorSaid  bool
+		selector  string
+		one, two  float64
+		errorSaid bool
 	}{
-		"with the placeholder each counts its own":     {"app=x,release={compositionName}", 2, 3, false},
+		"with the placeholder each counts its own":      {"app=x,release={compositionName}", 2, 3, false},
 		"without it neither counts the shared programs": {"app=x", 0, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -170,7 +170,9 @@ type realPrograms struct {
 	*KubeParent
 }
 
-func (p *realPrograms) Children(ctx context.Context) ([]Child, []string, error) { return p.fakeParent.Children(ctx) }
+func (p *realPrograms) Children(ctx context.Context) ([]Child, []string, error) {
+	return p.fakeParent.Children(ctx)
+}
 func (p *realPrograms) MeterDefinitions(ctx context.Context) ([]MeterDefinition, int, error) {
 	return p.fakeParent.MeterDefinitions(ctx)
 }

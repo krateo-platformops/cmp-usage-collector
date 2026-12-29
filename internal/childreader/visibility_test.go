@@ -72,8 +72,6 @@ func TestUseFigureVisibilityPerChild(t *testing.T) {
 	}
 }
 
-
-
 func TestMetricsAreAskedPastTheDiscoveryCache(t *testing.T) {
 	cs := kubefake.NewSimpleClientset()
 	comps := &metav1.APIResourceList{GroupVersion: "composition.krateo.io/v1", APIResources: []metav1.APIResource{{Name: "webapps", Kind: "WebApp", Verbs: []string{"list"}}}}
