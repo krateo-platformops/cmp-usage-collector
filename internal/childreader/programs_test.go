@@ -182,3 +182,22 @@ func (p *realPrograms) Kubeconfig(ctx context.Context, ns string, ref SecretRef)
 func (p *realPrograms) SetMeterStatus(ctx context.Context, name string, w, o int) error {
 	return p.fakeParent.SetMeterStatus(ctx, name, w, o)
 }
+
+func TestEveryMissedReadOfPlatformProgramsIsSaid(t *testing.T) {
+	e := newEnv(t)
+	e.addChild("uid-1", "alice")
+	e.r.Parent = &programsParent{fakeParent: e.parent, err: errors.New("boom")}
+	e.r.Cfg.PlatformSelectors = []string{"app=x"}
+	var lines []string
+	e.r.Log = funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{})
+	runWindow(e)
+	n := 0
+	for _, l := range lines {
+		if strings.Contains(l, ProgramsMissingMarker) {
+			n++
+		}
+	}
+	if n != 7 { // one per snapshot of the window's run, none held back
+		t.Errorf("%d lines", n)
+	}
+}

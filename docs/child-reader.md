@@ -119,8 +119,8 @@ counts them on the child's platform line (their use figures as `useFigures` says
 them is stored or logged. The right is per tenant namespace and cannot be limited by label. Whatever matches is counted, also a copy
 of one of the child's own programs if the cluster shows one there: choose selectors such a copy cannot match. `{compositionName}` in a selector stands for the
 name of the composition; what the selectors of two compositions of one namespace both match is counted for neither and reported. A read that fails leaves
-the platform's programs out of that snapshot and counts
-`child_reader_refresh_failures_total{what="platform_programs"}`.
+the platform's programs out of that snapshot, counts `child_reader_refresh_failures_total{what="platform_programs"}` and logs
+`cmp.usage.platform_programs_missing`, which the Alert counts.
 
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 

@@ -1111,12 +1111,9 @@ func (r *Reader) programs(ctx context.Context, child Child) Programs {
 		return Programs{}
 	}
 	p, err := r.readPrograms(ctx, child)
-	log, since := r.gate("platform_programs/"+child.Tenant, err != nil, r.now())
 	if err != nil {
 		r.Metrics.refreshFail("platform_programs")
-		if log {
-			r.Log.Error(err, "cannot read the platform programs of the child; they are left out while this lasts", "tenant", child.Tenant, "since", since.Round(time.Second).String())
-		}
+		r.Log.Error(err, ProgramsMissingMarker+": the platform programs of the child cannot be read and are left out", "tenant", child.Tenant)
 		return Programs{}
 	}
 	if p.Shared > 0 {
