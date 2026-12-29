@@ -119,7 +119,7 @@ the collector. Environment variables are prefixed `CMP_USAGE_COLLECTOR_`.
 | `hostMeter.metrics` | `HOST_METER_METRICS` | all three | Emitted metrics: `compute.cpu`, `compute.memory`, `storage.pvc`. |
 | `hostMeter.dryRun` | `HOST_METER_DRY_RUN` | `false` | Compute and log, post nothing. |
 | `hostMeter.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
-| `hostMeter.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created; every run is `_unattributed`. |
+| `hostMeter.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created; every run is `_unattributed`, and a run of an adapter-metered blueprint is counted twice. |
 
 ## Child reader
 
@@ -138,7 +138,7 @@ none of it. `record.org`, `showback.url` and `hostMeter.source` are shared. The 
 | `childReader.composition.group`, `.kind`, `.resource` | `CHILD_READER_COMPOSITION_KIND` | `composition.krateo.io`, `SelfserviceKrateo`, `selfservicekrateoes` | The parent composition that publishes `status.childAccess`; `resource` is its RBAC plural. Versions are discovered. |
 | `childReader.platformNamespaces`, `.platformNamespace`, `.platformBlueprint` | `CHILD_READER_PLATFORM_NAMESPACES` (comma-separated), `_NAMESPACE`, `_BLUEPRINT` | `[krateo-system, kyverno, kube-system]`, unset, `selfservice-krateo` | The child namespaces whose pods are the child composition itself (the child platform's own), and their blueprint. The legacy single `platformNamespace`, when set, is added to the list (union, never a replacement); to drop a default, set `platformNamespaces` explicitly. The list is non-empty, unique DNS-1123 labels. |
 | `childReader.index.namespace` | `HOST_METER_INDEX_NAMESPACE` | `krateo-blueprint-records` | Where the blueprint records live. |
-| `childReader.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created, so their namespace need not exist. Every composition Kind is `_unattributed`, and none is known to be metered by an adapter. |
+| `childReader.index.enabled` | `HOST_METER_INDEX_ENABLED` | `true` | `false`: the records are never read and no right on them is created, so their namespace need not exist. Every composition Kind is `_unattributed`, and none is known to be metered by an adapter: what an adapter meters is then counted twice. |
 | `childReader.alert.enabled` / `interval` / `threshold` | – | `true` / `15m` / `5` | the Alert `<release>-read-refused` on `cmp.usage.read_refused` log lines; rendered only where the cluster serves the Alert kind |
 | `childReader.platformPrograms.selectors` | `CHILD_READER_PLATFORM_SELECTORS` (JSON list) | `[]` | label selectors of the programs that run for a child on this cluster, in its composition namespace; counted on the child's platform line |
 | `childReader.useFigures` | `CHILD_READER_USE_FIGURES` | `"off"` | figures of use: `off` (requests only, not asked for), `report` (read and shown, requests billed), `bill` (larger of request and use) |
