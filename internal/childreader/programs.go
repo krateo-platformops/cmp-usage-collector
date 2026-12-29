@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -35,25 +37,52 @@ type ProgramLister interface {
 	PlatformPrograms(ctx context.Context, namespace string, sets [][]string, withUse bool) (Programs, error)
 }
 
-// CompositionNamePlaceholder in a selector is replaced by the name of the child's composition, so that two platforms in one
-// namespace each select their own programs.
+// CompositionNamePlaceholder in a selector is replaced by the name of the child's composition, and {spec.<path>} by that string
+// field of its spec, so that two platforms in one namespace each select their own programs.
 const CompositionNamePlaceholder = "{compositionName}"
+
+var specPlaceholder = regexp.MustCompile(`\{spec\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\}`)
+
+// SpecFields lists the spec fields the selectors name; only those are kept from a composition's spec.
+func SpecFields(selectors []string) []string {
+	var out []string
+	for _, s := range selectors {
+		for _, m := range specPlaceholder.FindAllStringSubmatch(s, -1) {
+			if !slices.Contains(out, m[1]) {
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
+}
 
 // ProgramsMissingMarker starts the log line of a snapshot that left platform programs out (a failed read, or programs matched for
 // more than one child); the chart's alert matches it.
 const ProgramsMissingMarker = "cmp.usage.platform_programs_missing"
 
-// FillSelectors puts a composition's name in the selectors. A name that cannot be a label value is an error.
-func FillSelectors(selectors []string, name string) ([]string, error) {
+// FillSelectors puts a composition's name and spec fields in the selectors. A value that is missing or cannot be a label value is an
+// error; the error does not repeat the value.
+func FillSelectors(selectors []string, name string, fields map[string]string) ([]string, error) {
 	out := make([]string, 0, len(selectors))
+	var failed error
+	value := func(what, v string) string {
+		if v == "" || len(validation.IsValidLabelValue(v)) > 0 {
+			failed = fmt.Errorf("the composition's %s is missing or cannot be a label value", what)
+		}
+		return v
+	}
 	for _, s := range selectors {
 		if strings.Contains(s, CompositionNamePlaceholder) {
-			if errs := validation.IsValidLabelValue(name); len(errs) > 0 || name == "" {
-				return nil, fmt.Errorf("the composition's name cannot be a label value: %s", strings.Join(errs, "; "))
-			}
-			s = strings.ReplaceAll(s, CompositionNamePlaceholder, name)
+			s = strings.ReplaceAll(s, CompositionNamePlaceholder, value("name", name))
 		}
+		s = specPlaceholder.ReplaceAllStringFunc(s, func(m string) string {
+			path := specPlaceholder.FindStringSubmatch(m)[1]
+			return value("spec."+path, fields[path])
+		})
 		out = append(out, s)
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	return out, nil
 }
@@ -69,7 +98,7 @@ func ParseSelectors(s string) ([]string, error) {
 		return nil, fmt.Errorf("platform program selectors: not a JSON list of strings: %w", err)
 	}
 	for _, sel := range out {
-		p, err := labels.Parse(strings.ReplaceAll(sel, CompositionNamePlaceholder, "name"))
+		p, err := labels.Parse(specPlaceholder.ReplaceAllString(strings.ReplaceAll(sel, CompositionNamePlaceholder, "name"), "value"))
 		if err != nil {
 			return nil, fmt.Errorf("platform program selector %q: %w", sel, err)
 		}

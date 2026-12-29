@@ -181,7 +181,7 @@ func main() {
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
 					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures, PlatformSelectors: selectors, UseCeiling: ceiling},
-				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index},
+				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index, SpecFields: childreader.SpecFields(selectors)},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
 				Log:     log.WithName("child-reader"),

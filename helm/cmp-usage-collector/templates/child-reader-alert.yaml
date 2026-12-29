@@ -23,7 +23,7 @@ spec:
   interval: {{ $a.interval }}
   threshold: {{ $t }}
   thresholdType: above
-  description: {{ printf "Usage was not recorded %d or more times in %s. cmp.usage.read_refused: a child platform refused the usage reader and nothing is recorded for it (class forbidden_kind: a right is missing; unauthorized: the credential is not accepted). cmp.usage.platform_programs_missing: the platform's own programs of a child were left out, so its figures are too low (a failed read, or programs that two platforms of one namespace both select). The log line names the tenant." $t $a.interval | quote }}
+  description: {{ printf "Usage was not recorded %d or more times in %s. cmp.usage.read_refused: a child platform refused the usage reader and nothing is recorded for it (class forbidden_kind: a right is missing; unauthorized: the credential is not accepted). cmp.usage.platform_programs_missing: the platform's own programs of a child were left out, so its figures are too low (a failed read, selectors that match nothing, or programs that two platforms of one namespace both select). The log line names the tenant." $t $a.interval | quote }}
 {{- end }}
 {{- if and .Values.childReader.enabled (ne .Values.childReader.useFigures "off") .Values.childReader.figuresAlert.enabled (.Capabilities.APIVersions.Has "observability.krateo.io/v1alpha1") }}
 {{- $a := .Values.childReader.figuresAlert }}

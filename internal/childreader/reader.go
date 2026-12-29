@@ -1125,6 +1125,10 @@ func (r *Reader) programs(ctx context.Context, child Child) Programs {
 		r.Metrics.refreshFail("platform_programs_shared")
 		r.Log.Error(errors.New("matched for more than one child"), ProgramsMissingMarker+": programs matched for more than one platform of a namespace are counted for none", "tenant", child.Tenant, "objects", p.Shared)
 	}
+	if p.Shared == 0 && len(p.Pods) == 0 && len(p.PVCs) == 0 {
+		r.Metrics.refreshFail("platform_programs_none")
+		r.Log.Error(errors.New("no program or claim matched"), ProgramsMissingMarker+": the platform program selectors match nothing for this child", "tenant", child.Tenant)
+	}
 	return p
 }
 
@@ -1133,24 +1137,24 @@ func (r *Reader) readPrograms(ctx context.Context, child Child) (Programs, error
 	if !ok {
 		return Programs{}, errors.New("the parent reader cannot read platform programs")
 	}
-	own, err := FillSelectors(r.Cfg.PlatformSelectors, child.Name)
+	own, err := FillSelectors(r.Cfg.PlatformSelectors, child.Name, child.Fields)
 	if err != nil {
 		return Programs{}, err
 	}
 	sets := [][]string{own}
 	r.mu.Lock()
-	var others []string
+	var others []Child
 	for _, st := range r.states {
 		st.mu.Lock()
 		if st.child.Namespace == child.Namespace && st.child.UID != child.UID {
-			others = append(others, st.child.Name)
+			others = append(others, st.child)
 		}
 		st.mu.Unlock()
 	}
 	r.mu.Unlock()
-	sort.Strings(others)
-	for _, name := range others {
-		sel, err := FillSelectors(r.Cfg.PlatformSelectors, name)
+	sort.Slice(others, func(i, j int) bool { return others[i].UID < others[j].UID })
+	for _, o := range others {
+		sel, err := FillSelectors(r.Cfg.PlatformSelectors, o.Name, o.Fields)
 		if err != nil {
 			continue // that child reads none of its programs, so nothing of it can be counted twice
 		}

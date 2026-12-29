@@ -402,7 +402,8 @@ childReader:
   # child's platform), and their disks: found by label selectors, counted on the child's platform line. Empty (default): nothing of
   # that namespace is read. Choose selectors that the programs a customer runs can never match: whatever matches is counted here,
   # also when it is a copy of one of the child's own programs, which is already counted there. {compositionName} in a selector is
-  # replaced by the name of the child's composition; use it wherever one namespace can hold two platforms: what the selectors of
+  # replaced by the name of the child's composition and {spec.<path>} by that string field of its spec (use the one the programs' labels
+  # really carry); use it wherever one namespace can hold two platforms: what the selectors of
   # more than one composition of a namespace match is counted for NONE of them and reported. A selector that selects everything
   # is refused. Under secretAccess kyverno the right to list them is generated per tenant namespace; it cannot be limited by label, the
   # reading is. Example: ["app=example,component=control", "release={compositionName}"]

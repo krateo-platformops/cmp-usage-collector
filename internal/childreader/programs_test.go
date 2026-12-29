@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
@@ -108,7 +109,7 @@ func TestKubeParentReadsOnlySelectedProgramsAndTheirClaims(t *testing.T) {
 }
 
 func TestParseSelectors(t *testing.T) {
-	for in, ok := range map[string]bool{"": true, "[]": true, `["app=x","a in (b,c),!d"]`: true, `[""]`: false, `["  "]`: false, `["=="]`: false, `app=x`: false, `["release={compositionName}"]`: true, `["release={other}"]`: false} {
+	for in, ok := range map[string]bool{"": true, "[]": true, `["app=x","a in (b,c),!d"]`: true, `[""]`: false, `["  "]`: false, `["=="]`: false, `app=x`: false, `["release={compositionName}"]`: true, `["release={other}"]`: false, `["release={spec.instanceName},a={spec.x.y}"]`: true} {
 		if _, err := ParseSelectors(in); (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
 		}
@@ -199,5 +200,39 @@ func TestEveryMissedReadOfPlatformProgramsIsSaid(t *testing.T) {
 	}
 	if n != 7 { // one per snapshot of the window's run, none held back
 		t.Errorf("%d lines", n)
+	}
+}
+
+func TestSelectorsFilledFromTheComposition(t *testing.T) {
+	sel := []string{"release={spec.instanceName},tier={spec.a.b}", "owner={compositionName}"}
+	if got := SpecFields(sel); len(got) != 2 || got[0] != "instanceName" || got[1] != "a.b" {
+		t.Errorf("fields %v", got)
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"instanceName": "blue", "a": map[string]any{"b": "gold"}, "password": "p"}}}
+	fields := specValues(u, SpecFields(sel))
+	if len(fields) != 2 {
+		t.Errorf("kept %d fields", len(fields))
+	}
+	got, err := FillSelectors(sel, "mine", fields)
+	if err != nil || got[0] != "release=blue,tier=gold" || got[1] != "owner=mine" {
+		t.Errorf("%v %v", got, err)
+	}
+	for name, f := range map[string]map[string]string{"missing": {"a.b": "gold"}, "not a label value": {"instanceName": "x,y", "a.b": "gold"}} {
+		if _, err := FillSelectors(sel, "mine", f); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestSelectorsThatMatchNothingAreSaid(t *testing.T) {
+	e := newEnv(t)
+	e.addChild("uid-1", "alice")
+	e.r.Parent = &programsParent{fakeParent: e.parent}
+	e.r.Cfg.PlatformSelectors = []string{"app=x"}
+	var lines []string
+	e.r.Log = funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{})
+	runWindow(e)
+	if all := strings.Join(lines, "\n"); !strings.Contains(all, ProgramsMissingMarker) {
+		t.Error("nothing said")
 	}
 }

@@ -18,6 +18,9 @@ tests:
       - matchRegex:
           path: spec.where
           pattern: cmp\.usage\.read_refused
+      - matchRegex:
+          path: spec.where
+          pattern: cmp\.usage\.platform_programs_missing
   - it: switched off
     set:
       childReader.alert.enabled: false

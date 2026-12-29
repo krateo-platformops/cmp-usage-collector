@@ -119,7 +119,7 @@ namespace of the child's composition, the pods a selector matches, the claims a 
 counts them on the child's platform line (their use figures as `useFigures` says). Nothing else of the namespace is read, nothing of
 them is stored or logged. The right is per tenant namespace and cannot be limited by label. Whatever matches is counted, also a copy
 of one of the child's own programs if the cluster shows one there: choose selectors such a copy cannot match. `{compositionName}` in a selector stands for the
-name of the composition; what the selectors of two compositions of one namespace both match is counted for neither and reported. A read that fails leaves
+name of the composition, and `{spec.<path>}` for that string field of its spec; a child for which they match nothing is reported. What the selectors of two compositions of one namespace both match is counted for neither and reported. A read that fails leaves
 the platform's programs out of that snapshot, counts `child_reader_refresh_failures_total{what="platform_programs"}` and logs
 `cmp.usage.platform_programs_missing`, which the Alert counts.
 
