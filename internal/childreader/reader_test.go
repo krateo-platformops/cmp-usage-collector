@@ -88,7 +88,7 @@ func TestComputeAttributionPerComposition(t *testing.T) {
 	if _, ok := cpu["openstack|comp-os|10:00"]; ok {
 		t.Error("an adapter-metered workload produced compute rows")
 	}
-	if u := cpu["web-app|comp-shop|10:00"]; u.BlueprintVersion != "v1-0-0" || u.Tags["basis"] != BasisRequests || u.Tags["composition_id"] != "comp-shop" {
+	if u := cpu["web-app|comp-shop|10:00"]; u.BlueprintVersion != "v1-0-0" || u.Tags["basis"] != BasisNone || u.Tags["composition_id"] != "comp-shop" {
 		t.Errorf("tags %+v", u)
 	}
 	if u := cpu["_unattributed|comp-m|10:00"]; u.Tags["registry"] != "unknown" {
@@ -169,7 +169,7 @@ func TestMetricsFailureFallsBackToRequestsAndKeepsTheSnapshot(t *testing.T) {
 	api.pods = []corev1.Pod{pod("apps", "p", nil, "1", "1Gi", t0.Add(-time.Hour))}
 	runWindow(e)
 	for _, u := range usageBy(e, MetricCPU) {
-		if u.Tags["basis"] != BasisRequests {
+		if u.Tags["basis"] != BasisNone {
 			t.Errorf("%+v", u)
 		}
 	}

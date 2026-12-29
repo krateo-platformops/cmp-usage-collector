@@ -18,7 +18,10 @@ const (
 // Basis tags: where a row's quantity came from.
 const (
 	BasisMax      = "max"      // max(requested, used) per pod and sample: pod metrics were read
-	BasisRequests = "requests" // requested only: no pod metrics for at least one contributing pod
+	BasisRequests = "requests" // requested only: use is not billed (or, for a disk, not measured)
+	// Only where use is billed (useFigures "bill") and not every contributing pod had a figure in every sample:
+	BasisSome = "some" // part had figures and is billed max(requested, used), the rest what it requests
+	BasisNone = "none" // none had a figure: billed by use, counted on the requests
 )
 
 // The tag a compute row carries when some container in it had its request from the default of the namespace's LimitRange on the parent
@@ -49,6 +52,8 @@ type PodObs struct {
 	// CPU is cores and MemGiB is GiB: max(requested, used) when HasUsed, else requested.
 	CPU, MemGiB float64
 	HasUsed     bool
+	// ByUse: use is billed for this pod (useFigures "bill"), whether or not it had a figure.
+	ByUse bool
 	// CutCPU, CutMemGiB: use above a limit or the ceiling, not counted.
 	CutCPU, CutMemGiB float64
 	// Defaulted: at least one container of the pod stated no request and has the namespace default in CPU or MemGiB.
@@ -71,6 +76,8 @@ type pvcKey struct {
 type bAcc struct {
 	cpu, mem  float64 // value x seconds
 	allUsed   bool
+	anyUsed   bool
+	byUse     bool
 	defaulted bool
 }
 
@@ -235,6 +242,8 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs) {
 			w.totCPU += p.CPU * s
 			w.totMem += p.MemGiB * s
 			b.allUsed = b.allUsed && p.HasUsed
+			b.anyUsed = b.anyUsed || p.HasUsed
+			b.byUse = b.byUse || p.ByUse
 			b.defaulted = b.defaulted || p.Defaulted
 		}
 		for _, v := range pvcs {
@@ -323,8 +332,13 @@ func (a *Accumulator) close(ws, we time.Time, w *window) Closed {
 	for b, v := range w.b {
 		if v.cpu > 0 || v.mem > 0 {
 			basis := BasisRequests
-			if v.allUsed {
+			switch {
+			case v.allUsed:
 				basis = BasisMax
+			case v.byUse && v.anyUsed:
+				basis = BasisSome
+			case v.byUse:
+				basis = BasisNone
 			}
 			c.Rows = append(c.Rows,
 				Row{Bucket: b, Metric: MetricCPU, Unit: UnitCore, Quantity: v.cpu / win, Basis: basis, Defaulted: v.defaulted},

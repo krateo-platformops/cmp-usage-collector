@@ -42,8 +42,9 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    when the credential changes, then about every minute while the answer is no). A kind the child does not serve is zero objects.
 2. **Compute rows** (source `host-meter`, per 5-minute window per composition). Per running pod the
    level is the sum of its regular containers' requests (init and ephemeral containers are ignored),
-   and `max(requested, used)` under `useFigures: bill` when pod metrics are served; the row's `basis` tag is `max` only when
-   every contributing pod had metrics, else `requests`. The window quantity is the time-weighted average
+   and `max(requested, used)` under `useFigures: bill` when pod metrics are served; the row's `basis` tag is `max` when
+   every contributing pod had metrics. Under `bill` it is `some` when only a part had them (in any sample of the window) and `none` when
+   none had; under `off` and `report`, and on disk rows, it is `requests`. The window quantity is the time-weighted average
    over the whole window of what was sampled: a pod seen 4 of 5 minutes contributes 4/5. A span nobody
    sampled is never filled in, and a window with no sample after its end is dropped and counted
    (`child_reader_window_gaps_total`), never zero-filled.
