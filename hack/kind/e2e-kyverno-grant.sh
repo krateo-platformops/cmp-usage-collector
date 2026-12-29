@@ -180,5 +180,23 @@ wait_for 60 role_ok t-a "$CR" sec-flipped && pass "flip: an EXISTING composition
 k get generatingpolicies -o json | jq -e '[.items[] | select(.status.conditionStatus.ready==true)] | length==2' >/dev/null \
   && pass "flip: both policies still Ready" || fail "flip: a policy is no longer Ready"
 
+step "8. the platform programs' grant (childReader.platformPrograms.selectors): per tenant namespace, list only"
+pgrant() { # useFigures
+  helm template t "$WORK/chart" -n krateo-system --set showback.url=http://x --set health.clickhouse.existingSecret=x --set childReader.enabled=true \
+    --set 'childReader.platformPrograms.selectors[0]=app=example' --set childReader.useFigures="$1" --show-only templates/child-reader-platform-grant.yaml >"$WORK/platform.yaml" \
+    && k apply -f "$WORK/platform.yaml" >/dev/null; }
+READER=system:serviceaccount:krateo-system:t-cmp-usage-collector-child-reader
+can() { k auth can-i "$1" "$2" --as="$READER" -n "$3" 2>/dev/null; }
+PR=t-cmp-usage-collector-child-reader-platform-pre
+[ "$(can list pods t-a)" = no ] && pass "control: the reader cannot list pods of the tenant namespace before the policy" || fail "control: the reader already lists pods"
+pgrant off && wait_for 90 exists t-a rolebinding "$PR" && pass "platform programs: Role and RoleBinding for an existing composition" || fail "platform programs: no grant"
+[ "$(can list pods t-a)" = yes ] && [ "$(can list persistentvolumeclaims t-a)" = yes ] && pass "platform programs: pods and claims can be listed in the tenant namespace" || fail "platform programs: not listable"
+[ "$(can list pods plain)" = no ] && [ "$(can list pods kube-system)" = no ] && pass "platform programs: not in a namespace that is no tenant's" || fail "platform programs: listable outside tenants"
+[ "$(can list secrets t-a)" = no ] && [ "$(can delete pods t-a)" = no ] && [ "$(can list pods.metrics.k8s.io t-a)" = no ] && pass "platform programs: no Secrets, no writing, and no use figures while they are off" || fail "platform programs: broader than declared"
+pgrant report && wait_for 120 bash -c "[ \"\$(kubectl --kubeconfig '$KCFG' auth can-i list pods.metrics.k8s.io --as=$READER -n t-a 2>/dev/null)\" = yes ]" \
+  && pass "platform programs: switching use figures on reaches the existing grant" || fail "platform programs: the existing grant did not gain pod metrics"
+pgrant off && wait_for 120 bash -c "[ \"\$(kubectl --kubeconfig '$KCFG' auth can-i list pods.metrics.k8s.io --as=$READER -n t-a 2>/dev/null)\" = no ]" \
+  && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted"
+
 echo; echo "passed $PASS, failed $FAIL"
 if [ "$FAIL" -gt 0 ]; then k -n kyverno logs -l app.kubernetes.io/component=background-controller --tail=40 2>/dev/null | cut -c1-300; exit 1; fi
