@@ -38,8 +38,8 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
 ## What it does every poll (60 s per child, plus jitter, at most `concurrency` at once)
 
 1. Paged `LIST` of pods, PVCs, the composition CRs (every kind served in `composition.krateo.io`) and
-   every kind a MeterDefinition names; `metrics.k8s.io` PodMetrics when the child serves them (probed
-   when the credential changes). A kind the child does not serve is zero objects.
+   every kind a MeterDefinition names; `metrics.k8s.io` PodMetrics when the child serves them (asked
+   when the credential changes, then about every minute while the answer is no). A kind the child does not serve is zero objects.
 2. **Compute rows** (source `host-meter`, per 5-minute window per composition). Per running pod the
    level is the sum of its regular containers' requests (init and ephemeral containers are ignored),
    and `max(requested, used)` when pod metrics are served; the row's `basis` tag is `max` only when
@@ -97,6 +97,11 @@ that serves `/v1/roster`.
 When a child's composition disappears from the parent, its open ledger rows are ended (estimated). A
 parent read that fails keeps every known child. A reader that was down while a child was removed does
 not know it: end such rows with showback's admin tools.
+
+## When a figure or a reading is missing
+
+A child that serves no pod metrics is asked again about every minute. `child_reader_use_figures_children{visible="all"|"some"|"none"}`
+counts the children by how many of their running programs had a use figure; a program without one is counted on its requests.
 
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 

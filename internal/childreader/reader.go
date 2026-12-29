@@ -185,7 +185,12 @@ type childState struct {
 
 	api      ChildAPI
 	credHash [sha256.Size]byte
-	metrics  bool // pod metrics served (probed when the credential changes)
+	// metrics: pod metrics served. Asked when the credential changes and, while the answer is no, again after metricsRecheck.
+	metrics   bool
+	metricsAt time.Time
+	// visibility: how many of the running programs of the last snapshot had a use figure (visibleAll, visibleSome, visibleNone);
+	// empty when there was no snapshot or nothing was running.
+	visibility string
 
 	acc     *Accumulator
 	pending []Closed
@@ -708,8 +713,9 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	}
 	if fail != nil {
 		st.mu.Lock()
-		st.polled, st.kindObjs = true, nil
+		st.polled, st.kindObjs, st.visibility = true, nil, ""
 		st.mu.Unlock()
+		r.setVisibility()
 		r.Metrics.poll(fail.Class)
 		r.Log.Info("child snapshot failed; no heartbeat, nothing is read as zero", "tenant", child.Tenant, "class", fail.Class, "detail", fail.Detail)
 		r.heartbeat(ctx, child.Tenant, fail.Class, fail.Detail, now)
@@ -753,6 +759,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 		r.Metrics.gaps(gaps)
 		r.Log.Error(errors.New("window not sampled after its end"), "window not written, never zero-filled", "tenant", child.Tenant, "windows", gaps)
 	}
+	r.noteVisibility(st, child.Tenant, obs)
 	r.flush(ctx, st, child.Tenant, now)
 	r.flushSamples(ctx, st, child.Tenant, now)
 
@@ -799,7 +806,7 @@ func (r *Reader) session(ctx context.Context, st *childState, child Child) (Chil
 	}
 	served := api.MetricsServed(ctx)
 	st.mu.Lock()
-	st.api, st.credHash, st.metrics = api, h, served
+	st.api, st.credHash, st.metrics, st.metricsAt = api, h, served, r.now()
 	st.mu.Unlock()
 	r.Log.Info("child credential in use", "tenant", child.Tenant, "podMetrics", served)
 	return api, nil
@@ -834,15 +841,17 @@ func (r *Reader) read(ctx context.Context, api ChildAPI, st *childState, defs []
 		}
 		s.objs[k] = items
 	}
-	st.mu.Lock()
-	served := st.metrics
-	st.mu.Unlock()
-	if served {
+	if r.metricsServed(ctx, api, st) {
 		// A pod-metrics read that fails costs the basis, not the snapshot: requests still bill.
 		if u, err := api.PodMetrics(ctx); err == nil {
 			s.usage, s.haveMetrics = u, true
 		} else {
 			r.Metrics.metricsFallback()
+			if errors.Is(err, ErrMetricsNotServed) {
+				st.mu.Lock()
+				st.metrics, st.metricsAt = false, r.now()
+				st.mu.Unlock()
+			}
 		}
 	}
 	return s, nil
