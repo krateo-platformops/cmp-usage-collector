@@ -123,6 +123,10 @@ name of the composition, and `{spec.<path>}` for that string field of its spec; 
 the platform's programs out of that snapshot, counts `child_reader_refresh_failures_total{what="platform_programs"}` and logs
 `cmp.usage.platform_programs_missing`, which the Alert counts.
 
+The grant for these programs is generated per composition. A change of what it allows (switching `useFigures` on or off with
+selectors already set) reaches the grant of an existing composition when that composition next changes; until then the platform's
+programs of that customer are counted at their requests.
+
 ## Requests the parent adds (`childReader.requestDefaults.enabled`, off by default)
 
 The compute figure of a window is, for every running pod the child lists, what its regular containers request; under `useFigures: bill`, where the child serves pod metrics (`metrics.k8s.io`; a vcluster serves none unless that is switched on), the larger of the request and what the metrics report. Compute is therefore billed at least on what the running containers request, and storage on the size of the bound volume claims. On a parent that gives each customer namespace a LimitRange (`defaultRequest`, for example 0.05 core and 64 MiB per container), the parent adds that request to ITS copy of a pod whose container states none. The child's own copy states nothing, so such a container counts as 0 and the figure is lower than the room the parent keeps free.

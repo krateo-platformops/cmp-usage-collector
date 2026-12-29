@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The kind proof of the chart's two Kyverno grants (templates/child-reader-secret-grant.yaml and
+# The kind proof of the chart's Kyverno grants (templates/child-reader-secret-grant.yaml and
 # templates/kyverno-kubeconfig-grant.yaml), as real policies.kyverno.io/v1 GeneratingPolicies on a
 # real Kyverno, on a disposable plain kind cluster. No tenant, no credential: the trigger objects
 # are minimal CRs and nothing here reads a Secret.
@@ -158,7 +158,28 @@ k get role,rolebinding -A -o json | jq -e '[.items[] | select(.metadata.name | s
   && pass "every generated Role is one resourceName, verb get" || fail "a generated Role is broader than one named Secret"
 
 
-step "7. a CRD version flip with no Kyverno restart (a blueprint bump adds a served version, then unserves the old one)"
+step "7. the platform programs' grant (childReader.platformPrograms.selectors): per tenant namespace, list only"
+pgrant() { # useFigures
+  helm template t "$WORK/chart" -n krateo-system --set showback.url=http://x --set health.clickhouse.existingSecret=x --set childReader.enabled=true \
+    --set 'childReader.platformPrograms.selectors[0]=app=example' --set childReader.useFigures="$1" --show-only templates/child-reader-platform-grant.yaml >"$WORK/platform.yaml" \
+    && k apply -f "$WORK/platform.yaml" >/dev/null; }
+READER=system:serviceaccount:krateo-system:t-cmp-usage-collector-child-reader
+can() { k auth can-i "$1" "$2" --as="$READER" -n "$3" 2>/dev/null; }
+PR=t-cmp-usage-collector-child-reader-platform-pre
+[ "$(can list pods t-a)" = no ] && pass "control: the reader cannot list pods of the tenant namespace before the policy" || fail "control: the reader already lists pods"
+pgrant off && wait_for 90 exists t-a rolebinding "$PR" && pass "platform programs: Role and RoleBinding for an existing composition" || fail "platform programs: no grant"
+[ "$(can list pods t-a)" = yes ] && [ "$(can list persistentvolumeclaims t-a)" = yes ] && pass "platform programs: pods and claims can be listed in the tenant namespace" || fail "platform programs: not listable"
+[ "$(can list pods plain)" = no ] && [ "$(can list pods kube-system)" = no ] && pass "platform programs: not in a namespace that is no tenant's" || fail "platform programs: listable outside tenants"
+[ "$(can list secrets t-a)" = no ] && [ "$(can delete pods t-a)" = no ] && [ "$(can list pods.metrics.k8s.io t-a)" = no ] && pass "platform programs: no Secrets, no writing, and no use figures while they are off" || fail "platform programs: broader than declared"
+has_metrics() { [ "$(can list pods.metrics.k8s.io t-a)" = "$1" ]; }
+touch_pre() { k -n t-a annotate selfservicekrateoes.composition.krateo.io pre test.example/rev="$1" --overwrite >/dev/null; }
+# A changed policy reaches the grant of an existing composition when that composition next changes.
+pgrant report && sleep 45
+has_metrics yes && echo "NOTE  an existing grant gained pod metrics before its composition changed" || echo "NOTE  an existing grant has no pod metrics until its composition changes"
+touch_pre on; wait_for 120 has_metrics yes && pass "platform programs: switching use figures on reaches an existing grant once its composition changes" || fail "platform programs: the existing grant did not gain pod metrics"
+pgrant off && sleep 45; touch_pre off; wait_for 120 has_metrics no && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted"
+
+step "8. a CRD version flip with no Kyverno restart (a blueprint bump adds a served version, then unserves the old one)"
 # Both policies are Ready on v1-0-0 here. Add v1-0-1 (storage moves to it), then set v1-0-0 served=false,
 # as core-provider does on every blueprint bump.
 sch='{"openAPIV3Schema":{"type":"object","x-kubernetes-preserve-unknown-fields":true}}'
@@ -173,30 +194,14 @@ VER=v1-0-1 comp SelfserviceKrateo selfservicekrateoes t-a flip sec-flip
 VER=v1-0-1 comp Vcluster vclusters t-a flip-vc
 wait_for 60 exists t-a rolebinding t-cmp-usage-collector-child-reader-flip && role_ok t-a t-cmp-usage-collector-child-reader-flip sec-flip \
   && pass "flip: a NEW composition at v1-0-1 is granted" || fail "flip: no grant for a new composition at v1-0-1"
+wait_for 60 exists t-a rolebinding t-cmp-usage-collector-child-reader-platform-flip \
+  && pass "flip: a NEW composition at v1-0-1 gets the platform programs' grant" || fail "flip: no platform programs' grant for a new composition at v1-0-1"
 wait_for 60 exists t-a rolebinding t-cmp-usage-collector-kubeconfig-flip-vc && role_ok t-a t-cmp-usage-collector-kubeconfig-flip-vc vc-flip-vc \
   && pass "flip: a NEW child at v1-0-1 is granted" || fail "flip: no kubeconfig grant for a new child at v1-0-1"
 k -n t-a patch selfservicekrateoes.composition.krateo.io pre --subresource=status --type=merge -p '{"status":{"childAccess":{"secretRef":{"name":"sec-flipped"}}}}' >/dev/null
 wait_for 60 role_ok t-a "$CR" sec-flipped && pass "flip: an EXISTING composition's status update reaches its Role" || fail "flip: an existing composition's Role did not follow"
-k get generatingpolicies -o json | jq -e '[.items[] | select(.status.conditionStatus.ready==true)] | length==2' >/dev/null \
-  && pass "flip: both policies still Ready" || fail "flip: a policy is no longer Ready"
-
-step "8. the platform programs' grant (childReader.platformPrograms.selectors): per tenant namespace, list only"
-pgrant() { # useFigures
-  helm template t "$WORK/chart" -n krateo-system --set showback.url=http://x --set health.clickhouse.existingSecret=x --set childReader.enabled=true \
-    --set 'childReader.platformPrograms.selectors[0]=app=example' --set childReader.useFigures="$1" --show-only templates/child-reader-platform-grant.yaml >"$WORK/platform.yaml" \
-    && k apply -f "$WORK/platform.yaml" >/dev/null; }
-READER=system:serviceaccount:krateo-system:t-cmp-usage-collector-child-reader
-can() { k auth can-i "$1" "$2" --as="$READER" -n "$3" 2>/dev/null; }
-PR=t-cmp-usage-collector-child-reader-platform-pre
-[ "$(can list pods t-a)" = no ] && pass "control: the reader cannot list pods of the tenant namespace before the policy" || fail "control: the reader already lists pods"
-pgrant off && wait_for 90 exists t-a rolebinding "$PR" && pass "platform programs: Role and RoleBinding for an existing composition" || fail "platform programs: no grant"
-[ "$(can list pods t-a)" = yes ] && [ "$(can list persistentvolumeclaims t-a)" = yes ] && pass "platform programs: pods and claims can be listed in the tenant namespace" || fail "platform programs: not listable"
-[ "$(can list pods plain)" = no ] && [ "$(can list pods kube-system)" = no ] && pass "platform programs: not in a namespace that is no tenant's" || fail "platform programs: listable outside tenants"
-[ "$(can list secrets t-a)" = no ] && [ "$(can delete pods t-a)" = no ] && [ "$(can list pods.metrics.k8s.io t-a)" = no ] && pass "platform programs: no Secrets, no writing, and no use figures while they are off" || fail "platform programs: broader than declared"
-pgrant report && wait_for 120 bash -c "[ \"\$(kubectl --kubeconfig '$KCFG' auth can-i list pods.metrics.k8s.io --as=$READER -n t-a 2>/dev/null)\" = yes ]" \
-  && pass "platform programs: switching use figures on reaches the existing grant" || fail "platform programs: the existing grant did not gain pod metrics"
-pgrant off && wait_for 120 bash -c "[ \"\$(kubectl --kubeconfig '$KCFG' auth can-i list pods.metrics.k8s.io --as=$READER -n t-a 2>/dev/null)\" = no ]" \
-  && pass "platform programs: and off again takes it back" || fail "platform programs: pod metrics stayed granted"
+k get generatingpolicies -o json | jq -e '[.items[] | select(.status.conditionStatus.ready==true)] | length==3' >/dev/null \
+  && pass "flip: all three policies still Ready" || fail "flip: a policy is no longer Ready"
 
 echo; echo "passed $PASS, failed $FAIL"
 if [ "$FAIL" -gt 0 ]; then k -n kyverno logs -l app.kubernetes.io/component=background-controller --tail=40 2>/dev/null | cut -c1-300; exit 1; fi
