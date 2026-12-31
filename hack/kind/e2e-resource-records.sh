@@ -10,7 +10,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 CLUSTER=${CLUSTER:-cmpuc-rr}; WORK=${WORK:-$ROOT/hack/.work}; mkdir -p "$WORK"; KCFG="$WORK/rr.kubeconfig"
 IMAGE=${IMAGE:?the image of this tree, e.g. cmp-usage-collector:rr}
-FROM_VERSION=${FROM_VERSION:-0.14.2} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.0} VCLUSTER_VERSION=0.36.0
+FROM_VERSION=${FROM_VERSION:-0.14.2} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.1} VCLUSTER_VERSION=0.36.0
 KINDNODE=mirror.gcr.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 NS=krateo-system UIDRE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' SECRET=hunter2-must-never-leave
 export I=120 # seconds of a usage window: an update inside one window needs the room
@@ -151,6 +151,8 @@ k -n $NS rollout status deploy/clickhouse --timeout=600s >/dev/null; until_ok 40
 h install showback oci://ghcr.io/krateo-platformops/charts/showback --version $SHOWBACK_VERSION -n $NS --set clickhouse.address=clickhouse.$NS.svc:9000 \
   --set-json 'auth.writers=[{"user":"system:serviceaccount:'$NS':cmp-usage-collector","sources":["cmp-usage-collector"]}]' --wait --timeout 10m >"$WORK/showback.txt" 2>&1 \
   && pass "showback $SHOWBACK_VERSION up" || { fail "showback"; tail -5 "$WORK/showback.txt"; }
+PRICES="('instances.count',0.01),('vcpu.used',0.1),('ram.used',0.001),('storage.used',0.005),('floating_ips.count',0.02)"
+CH "INSERT INTO showback.price_list (price_list_id,blueprint,metric,unit,unit_price,valid_from) SELECT 'p','openstack',p.1,'u',p.2,'2020-01-01 00:00:00' FROM (SELECT arrayJoin([$PRICES]) AS p)" && pass "prices loaded" || fail "prices"
 # The grant Kyverno would generate: `get` on this child's kubeconfig by name.
 k apply -f - >/dev/null <<'YAML'
 apiVersion: rbac.authorization.k8s.io/v1
@@ -180,6 +182,7 @@ st() { status 2>/dev/null | python3 -I -c 'import json,sys; i=[x for x in json.l
 now_window() { local n; n=$(date -u +%s); echo $((n - n % I)); }
 early() { until_ok 30 bash -c '[ $(($(date -u +%s) % I)) -lt 12 ]'; } # a fresh window: the steps below stay inside it
 complete() { [ "$(st complete)" = true ] && [ "$(st window)" = "$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)" ]; }
+sent_now() { early; until_ok 10 complete "$(now_window)"; } # a fresh window whose records are already sent
 
 T=showback.usage_records
 WANT='web instances.count 3
@@ -206,6 +209,14 @@ same_records() { [ -s "$WORK/records-before.txt" ] && diff "$WORK/records-before
 same_tags() { [ -s "$WORK/tags-before.txt" ] && diff "$WORK/tags-before.txt" <(tags_of "$1") >"$WORK/diff-tags.txt" 2>&1; }
 spoofed() { [ "$(rows "$1" "tags['composition_id']='spoof'")" -gt 0 ]; }
 no_secret() { ! grep -qF "$SECRET" "$1"; }
+# What a window costs, from the rated records: 8.9 for the totals above at the prices loaded.
+RT=showback.showback_records
+cost() { CH "SELECT round(sum(cost),6) FROM $RT FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1"; }
+costs() { [ "$(cost "$1")" = 8.9 ]; }
+one_each() { [ "$(CH "SELECT count(), uniqExact(record_id), countIf(rated=1) FROM $RT FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 FORMAT CSV")" = "$2,$2,$2" ]; }
+# The daily rollup, refreshed now, against the sum of the rated records, each id once (FINAL) or as often as it was written.
+rollup_is() { CH "SYSTEM REFRESH VIEW showback.mv_showback_daily" && CH "SYSTEM WAIT VIEW showback.mv_showback_daily" && \
+  [ "$(CH "SELECT round(sum(cost),4) FROM showback.showback_daily WHERE tenant='alice'")" = "$(CH "SELECT round(sum(cost),4) FROM showback.showback_records $1 WHERE tenant='alice'")" ]; }
 # A copy of the table to plant faults in.
 planted() { CH "DROP TABLE IF EXISTS default.planted"; CH "CREATE TABLE default.planted AS showback.usage_records ENGINE=ReplacingMergeTree ORDER BY (org,tenant,blueprint,metric,resource_id,window_start,record_id)"; CH "INSERT INTO default.planted SELECT * FROM showback.usage_records FINAL WHERE toUnixTimestamp(window_start)=$1"; T=default.planted; }
 unplanted() { T=showback.usage_records; }
@@ -216,9 +227,12 @@ until_ok 25 sum_is_total $W0; check "$FROM_VERSION: the sums are OpenStack's tot
 planted $W0; CH "INSERT INTO default.planted SELECT * REPLACE('x' AS record_id, 0.0009765625 AS quantity) FROM default.planted WHERE metric='vcpu.used' LIMIT 1"
 plant "a sum that is off by 1/1024" sum_is_total $W0; unplanted
 plant "$FROM_VERSION has no instance on its records" all_have_instance $W0
+check "$FROM_VERSION: the window costs 8.9" costs $W0
+CH "SYSTEM STOP MERGES showback.usage_records"; CH "SYSTEM STOP MERGES showback.showback_records" # keeps every sending visible
 
 step "3. update inside a window, setting off"
 early; W1=$(now_window); until_ok 15 sum_is_total "$W1"; N1=$(rows "$W1"); tags_of "$W1" >"$WORK/tags-before.txt"; records_of "$W1" >"$WORK/records-before.txt"; cat "$WORK/tags-before.txt"
+check "before the update the window costs 8.9" costs "$W1"
 check "control: $FROM_VERSION sends the odd project tags" grep -q "cost.center.*sp ace.*team/unit" "$WORK/tags-before.txt"
 check "control: $FROM_VERSION lets a project tag stand for composition_id" spoofed "$W1"
 check "updated, setting off" new
@@ -231,6 +245,17 @@ check "the window of the update: every project tag as in $FROM_VERSION" same_tag
 planted "$W1"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='cost.center', tags) WHERE 1 SETTINGS mutations_sync=2"
 plant "one tag key dropped" same_tags "$W1"; unplanted
 check "the window of the update: every record as in $FROM_VERSION in all columns but the instance" same_records "$W1"
+sendings() { CH "SELECT countIf(composition_id='$OSUID') = 10 AND countIf(composition_id!='$OSUID') >= 20 FROM showback.usage_records WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1"; }
+check "control: the window was sent by $FROM_VERSION, by the new version, and once more with the instance" test "$(sendings "$W1")" = 1
+check "the window of the update: each id is one rated record" one_each "$W1" 10
+check "the window of the update: it still costs 8.9" costs "$W1"
+CH "DROP TABLE IF EXISTS default.rated"; CH "CREATE TABLE default.rated ENGINE=ReplacingMergeTree ORDER BY record_id AS SELECT * FROM showback.showback_records FINAL WHERE toUnixTimestamp(window_start)=$W1"
+CH "INSERT INTO default.rated SELECT * REPLACE('x' AS record_id) FROM default.rated WHERE metric='vcpu.used' LIMIT 1"; RT=default.rated
+plant "one rated record under a second id: count" one_each "$W1" 10
+plant "one rated record under a second id: cost" costs "$W1"; RT=showback.showback_records
+sent_now; check "the daily rollup counts each id once" rollup_is FINAL
+plant "the daily rollup against every sending" rollup_is ""
+CH "SYSTEM START MERGES showback.usage_records"; CH "SYSTEM START MERGES showback.showback_records"
 planted "$W1"; CH "ALTER TABLE default.planted UPDATE unit = 'x' WHERE metric='ram.used' AND resource_id='a2000000000000000000000000000002' SETTINGS mutations_sync=2"
 plant "one record with another unit" same_records "$W1"; unplanted
 plant "the reserved key still taken from a tag" spoofed "$W1"
@@ -245,7 +270,7 @@ until_ok 25 per_resource "$W2"
 check "records per resource" per_resource "$W2"
 check "sums unchanged by switching on" sum_is_total "$W2"
 check "every record has the instance" all_have_instance "$W2"
-W3=$((W2 + I)); until_ok 40 per_resource $W3; check "next window: sums" sum_is_total $W3
+W3=$((W2 + I)); until_ok 40 per_resource $W3; check "next window: sums" sum_is_total $W3; check "next window: resource by resource it costs the same" costs $W3
 check "server tag split at the first =" tag_is $W3 $SRV1 vcpu.used app a=b
 check "a dot in a key stays" tag_is $W3 $SRV1 vcpu.used cost.center 42
 check "a server's tag wins over its project's" tag_is $W3 $SRV1 vcpu.used env test
@@ -272,7 +297,6 @@ check "no server or volume name left the cloud" bash -c "! grep -q name-that-sta
 { cat "$WORK/everything.txt"; echo "$SECRET"; } >"$WORK/planted.txt"; plant "the metadata value in the text" no_secret "$WORK/planted.txt"
 
 step "6. unreadable tags: held, sent later"
-sent_now() { early; until_ok 10 complete "$(now_window)"; } # a fresh window whose records are already sent
 sent_now; fakefail /nova/v2.1/servers 500; W4=$(($(now_window) + I))
 held() { [ "$(st heldParts)" = 2 ]; }
 until_ok 40 bash -c "[ \$(date -u +%s) -ge $((W4 + 20)) ]"
@@ -334,15 +358,15 @@ step "9. the way back: off, window boundary, $FROM_VERSION"
 early; W6=$(now_window); until_ok 15 per_resource "$W6"
 check "switched off" new
 until_ok 10 complete "$W6"
-check "the window of the switch counts once" sum_is_total "$W6"
+check "the window of the switch counts once" sum_is_total "$W6"; check "and costs 8.9" costs "$W6"
 W7=$((W6 + I)); until_ok 40 complete $W7; check "the next window: totals" sum_is_total $W7
 plant "records per resource after switching off" per_resource $W7
 history() { CH "SELECT * EXCEPT (ingested_at) FROM showback.usage_records FINAL WHERE toUnixTimestamp(window_start) < $W7 ORDER BY record_id FORMAT JSONEachRow"; echo RATED; CH "SELECT * EXCEPT (rated_at) FROM showback.showback_records FINAL WHERE toUnixTimestamp(window_start) < $W7 ORDER BY record_id FORMAT JSONEachRow"; }
 history >"$WORK/history-before.txt"; echo "records before the rollback window, usage and rated: $(grep -c record_id "$WORK/history-before.txt")"
 check "control: marked records and records with an instance are among them" bash -c "grep -q not-read '$WORK/history-before.txt' && grep -q '\"composition_id\":\"$OSUID\"' '$WORK/history-before.txt'"
 check "rolled back to $FROM_VERSION" old
-until_ok 5 false; check "the window of the rollback counts once" sum_is_total $W7
-W8=$(($(now_window) + I)); until_ok 40 sum_is_total $W8; check "$FROM_VERSION afterwards: sums" sum_is_total $W8
+until_ok 5 false; check "the window of the rollback counts once" sum_is_total $W7; check "and costs 8.9, each id one rated record" costs $W7; check "ten rated records" one_each $W7 10
+W8=$(($(now_window) + I)); until_ok 40 sum_is_total $W8; check "$FROM_VERSION afterwards: sums" sum_is_total $W8; check "$FROM_VERSION afterwards: the window costs 8.9" costs $W8
 echo "the window of the rollback: $(rows $W7) records, $(rows $W7 "composition_id=''") of them without an instance (sent again by $FROM_VERSION)"
 history >"$WORK/history-after.txt"
 same_history() { [ -s "$WORK/history-before.txt" ] && cmp -s "$WORK/history-before.txt" "$1"; }
