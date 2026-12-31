@@ -505,7 +505,7 @@ func (*noWindows) SaveWindows(context.Context, store.Key, []byte, string) (strin
 // ---- the instance
 
 func TestInstanceThatCannotBeReadHoldsTheWindows(t *testing.T) {
-	x := newRR(t, false)
+	x := newRR(t, true)
 	x.child.instErr["alice"] = fmt.Errorf("%w: connection refused", child.ErrChildUnreachable)
 	x.tick()
 	if n := len(x.sb.records("alice")); n != 0 || x.state("alice").HeldParts != 6 || x.state("alice").Instance != collector.InstanceUnknown {
@@ -530,13 +530,13 @@ func TestInstanceThatCannotBeReadHoldsTheWindows(t *testing.T) {
 }
 
 func TestInstanceUnreadableForADayIsSentWithoutIt(t *testing.T) {
-	x := newRR(t, false)
+	x := newRR(t, true)
 	x.child.instErr["alice"] = fmt.Errorf("%w: connection refused", child.ErrChildUnreachable)
 	x.tick()
 	x.now = x.now.Add(24*time.Hour + 5*time.Minute)
 	x.tick()
 	r := x.row("p-web", "vcpu.used", "10:00")
-	if r == nil || r.CompositionID != "" || r.Quantity != 7 || x.state("alice").NotDelivered != 0 {
+	if r == nil || r.CompositionID != "" || x.sums()["web vcpu.used 10:00"] != 7 || x.state("alice").NotDelivered != 0 {
 		t.Fatalf("a total must not be lost for a missing instance: %+v %+v", r, x.state("alice"))
 	}
 }
@@ -741,15 +741,15 @@ func TestStoredWindowsAreBoundedOldestGivenUpFirst(t *testing.T) {
 
 func TestAPartHeldThenSentInTheSameWindowIsNotSentAgain(t *testing.T) {
 	x := newRR(t, false)
-	x.child.instErr["alice"] = fmt.Errorf("%w: connection refused", child.ErrChildUnreachable)
-	x.alice.SetFail("/cinder", http.StatusInternalServerError)
-	x.tick() // incomplete, so the window is tried again
-	if n := x.state("alice").HeldParts; n != 4 {
-		t.Fatalf("held: %d, want compute and network of two projects", n)
+	k := store.Key{HostNamespace: "alice", VCluster: "acme", InstallNamespace: "openstack"}
+	ws, _ := collector.Window(x.now, 5*time.Minute)
+	held := fmt.Sprintf(`{"held":[{"w":%d,"p":"p-web","s":"compute","q":[3,7,7168]}]}`, ws.Unix())
+	if _, err := x.col.Windows.SaveWindows(context.Background(), k, collector.EncodeForTest(held), ""); err != nil {
+		t.Fatal(err)
 	}
-	delete(x.child.instErr, "alice")
-	x.alice.SetFail("/cinder", 0)
-	x.now = x.now.Add(30 * time.Second)
+	if !strings.Contains(x.windows(t), `"held"`) {
+		t.Fatal("control: nothing is held, this test sees nothing")
+	}
 	x.tick()
 	if n := x.state("alice").HeldParts; n != 0 {
 		t.Fatalf("still held although the window was sent: %d", n)
@@ -757,8 +757,113 @@ func TestAPartHeldThenSentInTheSameWindowIsNotSentAgain(t *testing.T) {
 	x.mustSum(t, "10:00")
 }
 
+var errUnreachable = fmt.Errorf("%w: connection refused", child.ErrChildUnreachable)
+
+// ids counts the records of a window by the instance they carry.
+func (x *rrig) ids(window string) map[string]int {
+	out := map[string]int{}
+	for _, r := range x.sb.records("alice") {
+		if r.WindowStart.Format("15:04") == window {
+			out[r.CompositionID]++
+		}
+	}
+	return out
+}
+
+func TestOffAnUnreadableInstanceDelaysNothing(t *testing.T) {
+	x := newRR(t, false)
+	x.child.instErr["alice"] = errUnreachable
+	x.tick()
+	x.mustSum(t, "10:00")
+	if st := x.state("alice"); st.HeldParts != 0 || !st.Complete || st.Instance != collector.InstanceUnknown {
+		t.Fatalf("%+v", st)
+	}
+	x.nextWindow()
+	x.tick()
+	x.mustSum(t, "10:00", "10:05")
+	delete(x.child.instErr, "alice")
+	x.nextWindow()
+	x.tick()
+	x.mustSum(t, "10:00", "10:05", "10:10") // also: the records sent once more with the instance took the place of the first ones
+	for w, want := range map[string]map[string]int{"10:00": {"": 10}, "10:05": {"": 10}, "10:10": {aliceUID: 10}} {
+		if got := x.ids(w); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: records by instance %v, want %v", w, got, want)
+		}
+	}
+	if st := x.state("alice"); st.Instance != collector.InstanceKnown || st.CompositionID != aliceUID {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestOffNoChildIsAskedBeforeEveryRecordIsSent(t *testing.T) {
+	r := newRig(t, collector.CapacityOff, nil)
+	r.child.instErr["alice"], r.child.instErr["tenant-bob"] = errUnreachable, errUnreachable
+	r.col.Tick(context.Background()) // first contact opens the children for the credential, as ever
+	r.nextWindow()
+	opens := 0
+	r.child.onOpen = func() {
+		opens++
+		n := 0
+		for _, rec := range r.sb.records("") {
+			if rec.WindowStart.Format("15:04") == "10:05" {
+				n++
+			}
+		}
+		if n != 25 { // five projects of two tenants
+			t.Errorf("a child was opened when %d of 25 records were sent", n)
+		}
+	}
+	r.col.Tick(context.Background())
+	if opens != 2 {
+		t.Fatalf("control: %d children opened, want 2", opens)
+	}
+}
+
+type brokenWindows struct{}
+
+func (*brokenWindows) LoadWindows(context.Context, store.Key) ([]byte, string, error) {
+	return nil, "", store.ErrUnavailable
+}
+func (*brokenWindows) SaveWindows(context.Context, store.Key, []byte, string) (string, error) {
+	return "", store.ErrUnavailable
+}
+
+func TestOffAnUnreadableWindowStoreStopsNothing(t *testing.T) {
+	x := newRR(t, false)
+	x.col.Windows = &brokenWindows{}
+	x.tick()
+	x.mustSum(t, "10:00")
+	if v := testutil.ToFloat64(x.col.Metrics.WindowStoreErrors.WithLabelValues("alice", "alice", "acme")); v != 1 || !x.state("alice").Complete {
+		t.Fatalf("errors counted: %v, %+v", v, x.state("alice"))
+	}
+	x.set(true) // with records per resource a window may have been sent already: nothing is sent blindly
+	x.nextWindow()
+	x.tick()
+	x.mustSum(t, "10:00")
+	if r := x.state("alice").LastReason; r != collector.ReasonWindowStore {
+		t.Fatalf("reason %q", r)
+	}
+}
+
+func TestWhatWasHeldIsSentOnceSwitchedOff(t *testing.T) {
+	x := newRR(t, true)
+	x.child.instErr["alice"] = errUnreachable
+	x.tick()
+	if n := x.state("alice").HeldParts; n != 6 {
+		t.Fatalf("control: held %d, want 6", n)
+	}
+	x.set(false)
+	x.restart()
+	x.nextWindow()
+	x.tick()
+	x.mustSum(t, "10:00", "10:05")
+	if n := x.state("alice").HeldParts; n != 0 {
+		t.Fatalf("still held: %d", n)
+	}
+}
+
 // An update must not change a customer's records: with the setting off every project tag of 0.14.x is still there, whatever its form.
-func TestOffTheRecordsAreThoseOfTheEarlierReleaseByteForByte(t *testing.T) {
+func TestOffTheRecordsAreThoseOfTheEarlierReleaseButForTheInstance(t *testing.T) {
 	odd := []string{"env:prod", "cost.center:42", "team/unit:a:b", "sp ace:x", "bare", "empty:", ":novalue", "long:" + strings.Repeat("v", 200), "cmp.krateo.io/other:x", "cmp.krateo.io/child:spoofed"}
 	for i := 0; i < 60; i++ {
 		odd = append(odd, fmt.Sprintf("n%d:%d", i, i))

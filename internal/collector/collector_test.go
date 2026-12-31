@@ -79,6 +79,7 @@ type childFake struct {
 
 	instances map[string][]child.Instance // by host namespace; missing: one made-up instance
 	instErr   map[string]error
+	onOpen    func()
 	eventErr  error
 	events    []child.Event
 }
@@ -119,6 +120,9 @@ func (c *childFake) Open(_ context.Context, ch discovery.Child) (child.Session, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.opens++
+	if c.onOpen != nil {
+		c.onOpen()
+	}
 	if err := c.openErr[ch.HostNamespace]; err != nil {
 		return nil, err
 	}

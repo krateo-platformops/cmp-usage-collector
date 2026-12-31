@@ -41,7 +41,7 @@ type ResourceRecordsConfig struct {
 type PublishedKeys struct{ Namespace, Name, Key string }
 
 const (
-	// holdFor is how long a window waits for its tags or its instance.
+	// holdFor is how long a window waits for its tags or its instance. Only records per resource ever wait.
 	holdFor = 24 * time.Hour
 	// maxStored bounds what is stored per installation (a Secret holds 1 MiB), maxDecoded what is unpacked from it.
 	maxStored  = 700 << 10

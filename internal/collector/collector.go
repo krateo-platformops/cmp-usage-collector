@@ -115,6 +115,8 @@ type Collector struct {
 	resources map[string]map[string]int
 	// published are the tag keys of the published list; nil until it was read once.
 	published map[string]bool
+	// later is what this tick still has to ask the children, after every installation's records were sent.
+	later []func(context.Context)
 }
 
 // IntegrityState is one check's verdict plus its debounce.
@@ -257,6 +259,7 @@ func (c *Collector) Tick(ctx context.Context) {
 			c.collectOne(ctx, ch, in, ws, st)
 		}
 	}
+	c.askChildren(ctx, ws)
 
 	c.mu.Lock()
 	for k, st := range c.state {
@@ -426,7 +429,9 @@ func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, i
 		return openstack.Credentials{}, "", "", fail(ReasonBootstrap, err)
 	}
 	// The child is open: read the instance too. Not being able to is no reason to go without a credential.
-	found, ierr := c.lookupInstance(ctx, sess, in)
+	askCtx, stop := context.WithTimeout(ctx, childAsk)
+	found, ierr := c.lookupInstance(askCtx, sess, in)
+	stop()
 	if ierr != nil {
 		log.Error(ierr, "the blueprint instance could not be read")
 		if cause == bootstrapRotation {
@@ -490,9 +495,15 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	}
 
 	lostBefore := st.loop.lost
+	on := c.Cfg.ResourceRecords.Enabled
 	if err := c.loadState(ctx, readerKey(ch, in), st, log); err != nil {
-		failed(ReasonWindowStore, err)
-		return
+		if on {
+			failed(ReasonWindowStore, err)
+			return
+		}
+		// Without records per resource nothing needs the stored windows, so they are no reason to send nothing. What is in memory stays.
+		c.Metrics.WindowStoreErrors.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Inc()
+		log.Error(err, "the stored windows could not be read; the totals are sent all the same")
 	}
 	if d := st.loop.win.Done; d != nil && d.Window == ws.Unix() && len(d.Pending) == 0 {
 		// An earlier process sent this window, resource by resource. Reading it again could count a resource twice.
@@ -517,10 +528,14 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		return
 	}
 	c.setMode(ch, st, mode)
-	if found == "" && mode == ModeReader {
+	ask := found == "" && mode == ModeReader
+	if ask && on {
 		found = c.findInstance(ctx, ch, in, log)
 	}
 	inst := instanceFrom(found)
+	if !on {
+		inst.wait = false // the totals go out when they always did; a record whose instance is unknown carries none
+	}
 
 	res, err := osc.Collect(ctx, creds)
 	creds.Password = ""
@@ -567,9 +582,22 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		log.Error(errors.New("held usage given up"), "usage was held too long and is missing from the costs", "parts", n)
 	}
 	c.show(ch, st, inst, fnd)
-	if c.report(ctx, ch, in, ws, st, inst, c.conditions(st, fnd, len(res.Missing) == 0), log) {
-		c.saveState(ctx, readerKey(ch, in), st, log)
-	}
+	conds := c.conditions(st, fnd, len(res.Missing) == 0)
+	c.later = append(c.later, func(ctx context.Context) {
+		if ask && !on {
+			if inst = instanceFrom(c.findInstance(ctx, ch, in, log)); inst.uid != "" {
+				// The same records once more, now with the instance: their ids don't depend on it, so each takes the place of the one sent before.
+				if _, _, err := c.deliver(ctx, ch, in, ws, st, res, inst, log); err != nil {
+					log.Error(err, "this window's records stay without the instance; the next ones carry it")
+				}
+				c.saveState(ctx, readerKey(ch, in), st, log)
+			}
+			c.show(ch, st, inst, fnd)
+		}
+		if c.report(ctx, ch, in, ws, st, inst, conds, log) {
+			c.saveState(ctx, readerKey(ch, in), st, log)
+		}
+	})
 
 	c.crossCheck(ctx, ch, in, ws, st, res, log)
 

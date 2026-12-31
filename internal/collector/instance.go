@@ -31,15 +31,37 @@ const (
 	InstanceNone      = "none"      // the child holds no such object: the installation belongs to no instance
 	InstanceAmbiguous = "ambiguous" // it holds several
 	InstanceRefused   = "refused"   // the child does not let the credential look
-	InstanceUnknown   = "unknown"   // it could not be asked yet: the windows are held
+	InstanceUnknown   = "unknown"   // it could not be asked yet: with records per resource the windows are held, without them they are sent without it
 )
 
 var instanceStates = []string{InstanceKnown, InstanceNone, InstanceAmbiguous, InstanceRefused, InstanceUnknown}
 
+// childAsk bounds what an installation's child is asked beyond its admin credential: a child that hangs must not use up the time of the
+// collection.
+const childAsk = 10 * time.Second
+
+// askChildren runs what the tick left for later: it opens children, and no record waits for it. All of it together gets one tick's
+// time; it begins with another installation every window, so a child that hangs cannot keep the others from their turn for good.
+func (c *Collector) askChildren(ctx context.Context, ws time.Time) {
+	todo := c.later
+	c.later = nil
+	ctx, cancel := context.WithTimeout(ctx, c.Cfg.Tick)
+	defer cancel()
+	for i := range todo {
+		if ctx.Err() != nil {
+			c.Log.Info("no time left to ask the children; tried again next window", "left", len(todo)-i)
+			return
+		}
+		one, done := context.WithTimeout(ctx, childAsk)
+		todo[(i+int(ws.Unix()/int64(c.Cfg.Interval/time.Second)))%len(todo)](one)
+		done()
+	}
+}
+
 type instance struct {
 	state string
 	uid   string
-	wait  bool
+	wait  bool // the windows wait for it (never without records per resource)
 }
 
 // instanceFrom reads the annotation: a state, or the UID itself.
@@ -71,6 +93,8 @@ func (c *Collector) lookupInstance(ctx context.Context, sess child.Session, in d
 
 // findInstance opens the child for the instance alone: once per installation after an upgrade, and while it could not be asked.
 func (c *Collector) findInstance(ctx context.Context, ch discovery.Child, in discovery.Install, log logr.Logger) string {
+	ctx, cancel := context.WithTimeout(ctx, childAsk)
+	defer cancel()
 	c.Metrics.KubeconfigReads.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, "instance").Inc()
 	sess, err := c.Child.Open(ctx, ch)
 	v := ""
@@ -78,7 +102,7 @@ func (c *Collector) findInstance(ctx context.Context, ch discovery.Child, in dis
 		v, err = c.lookupInstance(ctx, sess, in)
 	}
 	if err != nil {
-		log.Error(err, "the blueprint instance could not be read; the windows are held until it is")
+		log.Error(err, "the blueprint instance could not be read; it is read again next window")
 		return ""
 	}
 	if err := c.Readers.Annotate(ctx, readerKey(ch, in), map[string]string{annInstance: v}); err != nil {

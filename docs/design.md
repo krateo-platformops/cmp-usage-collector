@@ -374,9 +374,16 @@ inside that OpenStack, also through another blueprint (a volume, a network), is 
 installation and carries its instance. The UID is kept as an annotation on the stored reader
 credential.
 
+With `collection.resourceRecords` off no record waits for the instance: the totals are sent at the
+moment they always were, and only after every installation's records are sent is a child asked for
+an instance that is not known yet. When it answers, the window's records are sent once more with the
+instance. Their ids do not depend on it, so each replaces the one sent before; nothing counts twice.
+When it does not, they stay without one and it is asked again in the next window. With the setting on
+the totals wait instead (*Held parts*, below).
+
 **Which tags.** A tag is text a tenant wrote. A key the platform or the collector writes itself is
 never taken from one. With `collection.resourceRecords` off that is the only rule: a project's tags are
-on its records as they always were, so an update changes no record of a customer. With it on, a tag is
+on its records as they always were. With it on, a tag is
 sent only if its key has the service contract's form (letters, digits, `-`, `_`, 63 at most, no prefix;
 a `.` is allowed too, since showback stores and queries it) and its value is at most 63 bytes of text
 without control characters; a record carries at most 50. What is left out is left out whole and counted
@@ -402,7 +409,7 @@ sent earlier for the window. The sum is the measured total.
 | More resources than `maxPerTenant` leaves room for | the part stays one row on the project; reported |
 | The list, or its tags, cannot be read; an entry has no id of its own; compute older than 2.47 | the part is held: total kept, nothing sent; other parts are sent |
 
-**Held parts** are sent with the first window in which the tags can be read, with the tags of that
+**Held parts** (only with the setting on) are sent with the first window in which the tags can be read, with the tags of that
 moment and only for resources that existed in the held window. If those add up to more than the kept
 total, the total is sent whole. After 24 hours a part is given up, counted and reported. A part that
 waits only for the instance is sent without it instead. Held parts are kept per installation in the
@@ -439,8 +446,8 @@ and logged:
 | Keystone unreachable or 5xx, or the project list fails | no records (nothing can be attributed); **the admin openrc is not read** | `openstack_unreachable` |
 | a capacity call refused to the reader (403) | no capacity rows; the window is still complete | `reader_forbidden_total{call}` |
 | one API fails (e.g. Cinder down), a field is missing or not a number, an endpoint is refused | the measured metrics are posted, the failed ones are **absent**, not 0; retried every tick in the window | `partial` |
-| the waiting totals cannot be read from the parent | no records this attempt | `window_store_failed` |
-| the instance cannot be read | totals held, sent with the next window that knows it | `instance{state="unknown"}` |
+| the waiting totals cannot be read from the parent | with `collection.resourceRecords`: no records this attempt; without: the records are sent, counted in `window_store_errors_total` | `window_store_failed` |
+| the instance cannot be read | without `collection.resourceRecords`: the records are sent without it; with it: totals held, sent with the next window that knows it, after 24 hours without it | `instance{state="unknown"}` |
 | tags cannot be read (only with `collection.resourceRecords`) | that part is held, the others are sent | `held_parts` |
 | showback unreachable or 5xx | nothing posted, retried every tick in the window (same ids) | `showback_unreachable` |
 | showback refuses (4xx) | counted, the reason logged with showback's message | `showback_refused` |

@@ -127,7 +127,7 @@ kubectl -n krateo-system get --raw /api/v1/namespaces/krateo-system/services/cmp
 - `cmp_usage_collector_parts_not_delivered_total`: usage that was kept too long and is missing from
   the costs. Alert on it. `cmp_usage_collector_held_parts` shows it building up.
 - `cmp_usage_collector_instance{state="unknown"}`: the child cannot be asked for its `Openstack`
-  object; the totals wait.
+  object. The records are sent without the instance; with `collection.resourceRecords` the totals wait.
 - `cmp_usage_collector_tags_not_sent`, `cmp_usage_collector_parts_over_limit` and
   `cmp_usage_collector_list_exceeds_total_total`: tags left out, totals kept whole because of
   `maxPerTenant`, and lists that added up to more than the project's total.
