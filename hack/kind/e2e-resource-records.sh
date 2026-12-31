@@ -10,9 +10,10 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 CLUSTER=${CLUSTER:-cmpuc-rr}; WORK=${WORK:-$ROOT/hack/.work}; mkdir -p "$WORK"; KCFG="$WORK/rr.kubeconfig"
 IMAGE=${IMAGE:?the image of this tree, e.g. cmp-usage-collector:rr}
-FROM_VERSION=${FROM_VERSION:-0.14.0} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.0} VCLUSTER_VERSION=0.36.0
+FROM_VERSION=${FROM_VERSION:-0.14.2} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.0} VCLUSTER_VERSION=0.36.0
 KINDNODE=mirror.gcr.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 NS=krateo-system UIDRE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' SECRET=hunter2-must-never-leave
+export I=120 # seconds of a usage window: an update inside one window needs the room
 PASS=0 FAIL=0
 pass() { PASS=$((PASS + 1)); echo "PASS  $*"; }
 fail() { FAIL=$((FAIL + 1)); echo "FAIL  $*"; }
@@ -22,8 +23,8 @@ plant() { local t=$1; shift; if "$@"; then fail "plant not caught: $t"; else pas
 k() { kubectl --kubeconfig "$KCFG" "$@"; }
 h() { helm --kubeconfig "$KCFG" "$@"; }
 CH() { k -n $NS exec deploy/clickhouse -- clickhouse-client -q "$1"; }
-until_ok() { local n=$1; shift; for _ in $(seq 1 "$n"); do "$@" && return 0; sleep 3; done; return 1; }
-trap '[ "${KEEP:-0}" = 1 ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$KCFG" >/dev/null 2>&1; rm -f "$KCFG"' EXIT
+until_ok() { local n=$1; shift; for _ in $(seq 1 $((n * I / 60))); do "$@" && return 0; sleep 3; done; return 1; }
+trap 'k -n $NS logs deploy/cmp-usage-collector --tail=-1 >"$WORK/collector.log" 2>&1; k get pods -A >"$WORK/pods.txt" 2>&1; [ "${KEEP:-0}" = 1 ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$KCFG" >/dev/null 2>&1; rm -f "$KCFG"' EXIT
 
 step "0. cluster, images"
 kind create cluster --name "$CLUSTER" --image "$KINDNODE" --kubeconfig "$KCFG" --wait 180s >/dev/null 2>&1 || { fail "kind create"; exit 1; }
@@ -169,15 +170,15 @@ metadata: {name: tag-keys, namespace: krateo-system}
 data: {keys: "owner,costcenter"}
 YAML
 rm -rf "$WORK/chart"; cp -r "$ROOT/helm/cmp-usage-collector" "$WORK/chart"; sed -i 's/CHART_VERSION/0.0.0-rr/g' "$WORK/chart/Chart.yaml" "$WORK/chart/values.yaml"
-COMMON=(--set showback.url=http://showback.$NS.svc:8080 --set collection.interval=1m --set collection.tick=5s --set reader.rotationPeriod=0s
+COMMON=(--set showback.url=http://showback.$NS.svc:8080 --set collection.interval=${I}s --set collection.tick=5s --set reader.rotationPeriod=0s
   --set integrity.enabled=false --set alert.enabled=false --set health.enabled=false --set rbac.secretAccess=none)
 old() { h upgrade --install cmp-usage-collector oci://ghcr.io/krateo-platformops/charts/cmp-usage-collector --version "$FROM_VERSION" -n $NS "${COMMON[@]}" --wait --timeout 5m >"$WORK/helm.txt" 2>&1 || { tail -5 "$WORK/helm.txt"; return 1; }; }
 new() { h upgrade --install cmp-usage-collector "$WORK/chart" -n $NS "${COMMON[@]}" --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" "$@" --wait --timeout 5m >"$WORK/helm.txt" 2>&1 || { tail -5 "$WORK/helm.txt"; return 1; }; }
 ON=(--set collection.resourceRecords.enabled=true --set collection.resourceRecords.publishedTagKeys.namespace=$NS --set collection.resourceRecords.publishedTagKeys.name=tag-keys)
 status() { k get --raw "/api/v1/namespaces/$NS/services/cmp-usage-collector:8080/proxy/status"; }
 st() { status 2>/dev/null | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)["installs"] if x["tenant"]=="alice"]; v=i[0].get(sys.argv[1]) if i else None; print(json.dumps(v) if isinstance(v,(dict,list,bool)) else v)' "$1" 2>/dev/null; }
-now_window() { CH "SELECT toUnixTimestamp(toStartOfMinute(now('UTC')))"; }
-early() { until_ok 30 bash -c '[ $((10#$(date -u +%S))) -lt 12 ]'; } # a fresh window: the steps below stay inside it
+now_window() { local n; n=$(date -u +%s); echo $((n - n % I)); }
+early() { until_ok 30 bash -c '[ $(($(date -u +%s) % I)) -lt 12 ]'; } # a fresh window: the steps below stay inside it
 complete() { [ "$(st complete)" = true ] && [ "$(st window)" = "$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)" ]; }
 
 T=showback.usage_records
@@ -199,6 +200,9 @@ tag_is() { [ "$(CH "SELECT DISTINCT tags['$4'] FROM $T FINAL WHERE toUnixTimesta
 per_resource() { [ "$(rows "$1" "resource_id='$SRV1'")" = 3 ] && [ "$(rows "$1" "resource_id='$VOL1'")" = 1 ]; }
 # The project records' tags (without the instance, which showback adds to them).
 tags_of() { CH "SELECT tags['cmp.krateo.io/openstack-project'], metric, toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k!='composition_id', tags)), mapValues(mapFilter((k,v) -> k!='composition_id', tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY 1, 2"; }
+# Everything a record says, but for the instance and the moment it was written.
+records_of() { CH "SELECT * EXCEPT (ingested_at, composition_id, tags), toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k!='composition_id', tags)), mapValues(mapFilter((k,v) -> k!='composition_id', tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY record_id FORMAT TSV"; }
+same_records() { [ -s "$WORK/records-before.txt" ] && diff "$WORK/records-before.txt" <(records_of "$1") >"$WORK/diff-records.txt" 2>&1; }
 same_tags() { [ -s "$WORK/tags-before.txt" ] && diff "$WORK/tags-before.txt" <(tags_of "$1") >"$WORK/diff-tags.txt" 2>&1; }
 spoofed() { [ "$(rows "$1" "tags['composition_id']='spoof'")" -gt 0 ]; }
 no_secret() { ! grep -qF "$SECRET" "$1"; }
@@ -207,14 +211,14 @@ planted() { CH "DROP TABLE IF EXISTS default.planted"; CH "CREATE TABLE default.
 unplanted() { T=showback.usage_records; }
 
 check "collector $FROM_VERSION installed" old
-W0=$(now_window); until_ok 40 bash -c "[ \$(date -u +%s) -gt $((W0 + 60)) ]"; W0=$((W0 + 60))
+W0=$(now_window); until_ok 40 bash -c "[ \$(date -u +%s) -gt $((W0 + I)) ]"; W0=$((W0 + I))
 until_ok 25 sum_is_total $W0; check "$FROM_VERSION: the sums are OpenStack's totals" sum_is_total $W0
 planted $W0; CH "INSERT INTO default.planted SELECT * REPLACE('x' AS record_id, 0.0009765625 AS quantity) FROM default.planted WHERE metric='vcpu.used' LIMIT 1"
 plant "a sum that is off by 1/1024" sum_is_total $W0; unplanted
 plant "$FROM_VERSION has no instance on its records" all_have_instance $W0
 
 step "3. update inside a window, setting off"
-early; W1=$(now_window); until_ok 15 sum_is_total "$W1"; N1=$(rows "$W1"); tags_of "$W1" >"$WORK/tags-before.txt"; cat "$WORK/tags-before.txt"
+early; W1=$(now_window); until_ok 15 sum_is_total "$W1"; N1=$(rows "$W1"); tags_of "$W1" >"$WORK/tags-before.txt"; records_of "$W1" >"$WORK/records-before.txt"; cat "$WORK/tags-before.txt"
 check "control: $FROM_VERSION sends the odd project tags" grep -q "cost.center.*sp ace.*team/unit" "$WORK/tags-before.txt"
 check "control: $FROM_VERSION lets a project tag stand for composition_id" spoofed "$W1"
 check "updated, setting off" new
@@ -226,6 +230,9 @@ check "the window of the update: $N1 records before and after" same_rows "$W1" "
 check "the window of the update: every project tag as in $FROM_VERSION" same_tags "$W1"
 planted "$W1"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='cost.center', tags) WHERE 1 SETTINGS mutations_sync=2"
 plant "one tag key dropped" same_tags "$W1"; unplanted
+check "the window of the update: every record as in $FROM_VERSION in all columns but the instance" same_records "$W1"
+planted "$W1"; CH "ALTER TABLE default.planted UPDATE unit = 'x' WHERE metric='ram.used' AND resource_id='a2000000000000000000000000000002' SETTINGS mutations_sync=2"
+plant "one record with another unit" same_records "$W1"; unplanted
 plant "the reserved key still taken from a tag" spoofed "$W1"
 plant "record count off by one" same_rows "$W1" $((N1 + 1))
 check "/status names the instance" test "$(st compositionId)" = "$OSUID"
@@ -238,7 +245,7 @@ until_ok 25 per_resource "$W2"
 check "records per resource" per_resource "$W2"
 check "sums unchanged by switching on" sum_is_total "$W2"
 check "every record has the instance" all_have_instance "$W2"
-W3=$((W2 + 60)); until_ok 40 per_resource $W3; check "next window: sums" sum_is_total $W3
+W3=$((W2 + I)); until_ok 40 per_resource $W3; check "next window: sums" sum_is_total $W3
 check "server tag split at the first =" tag_is $W3 $SRV1 vcpu.used app a=b
 check "a dot in a key stays" tag_is $W3 $SRV1 vcpu.used cost.center 42
 check "a server's tag wins over its project's" tag_is $W3 $SRV1 vcpu.used env test
@@ -265,7 +272,8 @@ check "no server or volume name left the cloud" bash -c "! grep -q name-that-sta
 { cat "$WORK/everything.txt"; echo "$SECRET"; } >"$WORK/planted.txt"; plant "the metadata value in the text" no_secret "$WORK/planted.txt"
 
 step "6. unreadable tags: held, sent later"
-early; fakefail /nova/v2.1/servers 500; W4=$(($(now_window) + 60))
+sent_now() { early; until_ok 10 complete "$(now_window)"; } # a fresh window whose records are already sent
+sent_now; fakefail /nova/v2.1/servers 500; W4=$(($(now_window) + I))
 held() { [ "$(st heldParts)" = 2 ]; }
 until_ok 40 bash -c "[ \$(date -u +%s) -ge $((W4 + 20)) ]"
 check "two parts are held" held
@@ -279,9 +287,36 @@ check "after a restart the held window was sent: sums" sum_is_total $W4
 check "with its tags" tag_is $W4 $SRV1 vcpu.used app a=b
 check "nothing is held any more" bash -c "[ '$(st heldParts)' = 0 ]"
 
-step "7. maximum per customer"
+step "6b. tags unreadable for more than 24 hours: the total whole, marked, final"
+# A kind run cannot wait a day: with the collector stopped, a total of 25 hours ago is put among the held ones.
+STORE=cmp-usage-readers; WEBID=a1000000000000000000000000000001; NOTREAD=cmp.krateo.io/resource-tags
+sent_now; fakefail /nova/v2.1/servers 500
+k -n $NS scale deploy/cmp-usage-collector --replicas=0 >/dev/null; k -n $NS wait --for=delete pod -l app.kubernetes.io/name=cmp-usage-collector --timeout=120s >/dev/null 2>&1
+WOLD=$(($(now_window) - 90000)); HELD=$(k -n $STORE get secrets -l app.kubernetes.io/component=usage-windows -o name)
+k -n $STORE get "$HELD" -o json | python3 -I -c 'import sys,json,gzip,base64
+w=json.loads(gzip.decompress(base64.b64decode(json.load(sys.stdin)["data"]["windows"])))
+w["held"]=[{"w":int(sys.argv[1]),"p":sys.argv[2],"s":"compute","q":[2,5,4099]}]+(w.get("held") or [])
+print(json.dumps({"data":{"windows":base64.b64encode(gzip.compress(json.dumps(w).encode())).decode()}}))' "$WOLD" "$WEBID" >"$WORK/held.json"
+k -n $STORE patch "$HELD" --type merge --patch-file "$WORK/held.json" >/dev/null && pass "a total of 25 hours ago is held" || fail "patch the held totals"
+k -n $NS scale deploy/cmp-usage-collector --replicas=1 >/dev/null; k -n $NS rollout status deploy/cmp-usage-collector --timeout=180s >/dev/null
+whole() { [ "$(CH "SELECT metric, quantity, tags['$NOTREAD'], tags['env'] FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY metric FORMAT CSV" | tr -d '"' | tr '\n' ' ')" = "instances.count,2,not-read,prod ram.used,4099,not-read,prod vcpu.used,5,not-read,prod " ]; }
+until_ok 50 whole "$WOLD"; check "sent whole on the project, marked, with the project's tags" whole "$WOLD"
+planted "$WOLD"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='$NOTREAD', tags) WHERE 1 SETTINGS mutations_sync=2"
+plant "the mark missing" whole "$WOLD"; unplanted
+check "/status names it" bash -c "grep -q '\"parts\": 1' <<<'$(st sentWhole)'"
+evs >"$WORK/events.json"
+notsplit_event() { python3 -I -c 'import json,sys
+m=[e["message"] for e in json.load(open(sys.argv[1]))["items"] if e["reason"]=="UsageNotSplit"]
+sys.exit(0 if len(m)==1 and "alice" in m[0] and sys.argv[2] in m[0] and "4099" not in m[0] else 1)' "$WORK/events.json" "$1"; }
+check "one Event names tenant and window, no amount" notsplit_event "$(date -u -d "@$WOLD" +%Y-%m-%dT%H:%M:%SZ)"
+plant "an Event about another window" notsplit_event 2020-01-01T00:00:00Z
+fakefail /nova/v2.1/servers 0; WA=$(($(now_window) + I)); until_ok 50 per_resource $WA; until_ok 50 complete $((WA + I))
+check "control: tags readable again, new windows are split" per_resource $WA
+check "two windows later still whole, not split afterwards" whole "$WOLD"
+
+step "7. maximum per tenant"
 check "maximum 3" new "${ON[@]}" --set collection.resourceRecords.maxPerTenant=3
-W5=$(($(now_window) + 60)); until_ok 40 complete $W5
+W5=$(($(now_window) + I)); until_ok 40 complete $W5
 check "sums above the maximum" sum_is_total $W5
 over() { [ "$(st partsOverLimit)" -gt 0 ] 2>/dev/null && [ "$(rows "$1" "resource_id='$VOL1'")" = 0 ]; }
 check "reported, and the volumes stay in the project's total" over $W5
@@ -300,15 +335,27 @@ early; W6=$(now_window); until_ok 15 per_resource "$W6"
 check "switched off" new
 until_ok 10 complete "$W6"
 check "the window of the switch counts once" sum_is_total "$W6"
-W7=$((W6 + 60)); until_ok 40 complete $W7; check "the next window: totals" sum_is_total $W7
+W7=$((W6 + I)); until_ok 40 complete $W7; check "the next window: totals" sum_is_total $W7
 plant "records per resource after switching off" per_resource $W7
+history() { CH "SELECT * EXCEPT (ingested_at) FROM showback.usage_records FINAL WHERE toUnixTimestamp(window_start) < $W7 ORDER BY record_id FORMAT JSONEachRow"; echo RATED; CH "SELECT * EXCEPT (rated_at) FROM showback.showback_records FINAL WHERE toUnixTimestamp(window_start) < $W7 ORDER BY record_id FORMAT JSONEachRow"; }
+history >"$WORK/history-before.txt"; echo "records before the rollback window, usage and rated: $(grep -c record_id "$WORK/history-before.txt")"
+check "control: marked records and records with an instance are among them" bash -c "grep -q not-read '$WORK/history-before.txt' && grep -q '\"composition_id\":\"$OSUID\"' '$WORK/history-before.txt'"
 check "rolled back to $FROM_VERSION" old
 until_ok 5 false; check "the window of the rollback counts once" sum_is_total $W7
-W8=$(($(now_window) + 60)); until_ok 40 sum_is_total $W8; check "$FROM_VERSION afterwards: sums" sum_is_total $W8
+W8=$(($(now_window) + I)); until_ok 40 sum_is_total $W8; check "$FROM_VERSION afterwards: sums" sum_is_total $W8
+echo "the window of the rollback: $(rows $W7) records, $(rows $W7 "composition_id=''") of them without an instance (sent again by $FROM_VERSION)"
+history >"$WORK/history-after.txt"
+same_history() { [ -s "$WORK/history-before.txt" ] && cmp -s "$WORK/history-before.txt" "$1"; }
+check "$FROM_VERSION leaves every earlier record as it is, the marked ones and those with an instance too, usage and rated" same_history "$WORK/history-after.txt"
+sed '0,/not-read/s//read/' "$WORK/history-after.txt" >"$WORK/history-planted.txt"; plant "one earlier record changed" same_history "$WORK/history-planted.txt"
+plain() { [ "$(rows "$1")" = 10 ] && [ "$(rows "$1" "composition_id!='' AND composition_id!='spoof'")" = 0 ] && [ "$(rows "$1" "mapContains(tags,'$NOTREAD')")" = 0 ]; }
+check "$FROM_VERSION writes its own records again: ten, no instance, no mark" plain $W8
+plant "records with an instance" plain $W3
+check "$FROM_VERSION collects without an error" test "$(st lastResult)" = success
 
 step "10. the control: rolling back without switching off first counts a window twice"
 check "updated and on again" new "${ON[@]}"
-W9=$(($(now_window) + 60)); until_ok 45 per_resource $W9
+W9=$(($(now_window) + I)); until_ok 45 per_resource $W9
 check "rolled back at once" old
 until_ok 8 false
 plant "the documented order skipped" sum_is_total $W9; cat "$WORK/diff.txt"
