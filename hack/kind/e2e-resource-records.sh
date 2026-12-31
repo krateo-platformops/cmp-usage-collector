@@ -74,7 +74,7 @@ WEB='{"id":"a1000000000000000000000000000001","name":"web","tags":["env:prod","t
  "floating_ips":[{"id":"f1000000-0000-4000-8000-000000000001","tags":["owner=net"]},{"id":"f1000000-0000-4000-8000-000000000002"}]}'
 APP='{"id":"a2000000000000000000000000000002","name":"app","tags":["composition_id:spoof","env:dev"],"instances":1,"cores":2,"ram":512,"gb":5,"fips":0,
  "servers":[{"id":"5e000000-0000-4000-8000-000000000004","vcpus":2,"ram":512}],"volumes":[{"id":"b0000000-0000-4000-8000-000000000003","size":5}]}'
-DATA=$(python3 -I -c 'import json,sys; print(json.dumps({"projects":[json.loads(a) for a in sys.argv[1:]]}))' "$WEB" "$APP")
+DATA=$(python3 -I -c 'import json,sys; print(json.dumps({"projects":[json.loads(a) for a in sys.argv[1:]]}))' '{"id":"a-admin","name":"admin"}' "$WEB" "$APP") # the admin signs in to a project named admin
 SRV1=5e000000-0000-4000-8000-000000000001 VOL1=b0000000-0000-4000-8000-000000000001
 PW=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9') # throwaway fixture password, never on disk
 {
@@ -194,7 +194,12 @@ app instances.count 1
 app vcpu.used 2
 app ram.used 512
 app storage.used 5
-app floating_ips.count 0'
+app floating_ips.count 0
+admin instances.count 0
+admin vcpu.used 0
+admin ram.used 0
+admin storage.used 0
+admin floating_ips.count 0'
 sums() { CH "SELECT tags['cmp.krateo.io/openstack-project'] || ' ' || metric || ' ' || toString(sum(quantity)) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 GROUP BY tags['cmp.krateo.io/openstack-project'], metric" | sort; }
 sum_is_total() { diff <(sums "$1") <(sort <<<"$WANT") >"$WORK/diff.txt" 2>&1; }
 rows() { CH "SELECT count() FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 AND ${2:-1}"; }
@@ -228,6 +233,7 @@ planted $W0; CH "INSERT INTO default.planted SELECT * REPLACE('x' AS record_id, 
 plant "a sum that is off by 1/1024" sum_is_total $W0; unplanted
 plant "$FROM_VERSION has no instance on its records" all_have_instance $W0
 check "$FROM_VERSION: the window costs 8.9" costs $W0
+[ "$FAIL" = 0 ] || { status; echo; fail "the released version does not collect here: nothing below would say anything"; exit 1; }
 CH "SYSTEM STOP MERGES showback.usage_records"; CH "SYSTEM STOP MERGES showback.showback_records" # keeps every sending visible
 
 step "3. update inside a window, setting off"
@@ -245,13 +251,13 @@ check "the window of the update: every project tag as in $FROM_VERSION" same_tag
 planted "$W1"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='cost.center', tags) WHERE 1 SETTINGS mutations_sync=2"
 plant "one tag key dropped" same_tags "$W1"; unplanted
 check "the window of the update: every record as in $FROM_VERSION in all columns but the instance" same_records "$W1"
-sendings() { CH "SELECT countIf(composition_id='$OSUID') = 10 AND countIf(composition_id!='$OSUID') >= 20 FROM showback.usage_records WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1"; }
+sendings() { CH "SELECT countIf(composition_id='$OSUID') = 15 AND countIf(composition_id!='$OSUID') >= 30 FROM showback.usage_records WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1"; }
 check "control: the window was sent by $FROM_VERSION, by the new version, and once more with the instance" test "$(sendings "$W1")" = 1
-check "the window of the update: each id is one rated record" one_each "$W1" 10
+check "the window of the update: each id is one rated record" one_each "$W1" 15
 check "the window of the update: it still costs 8.9" costs "$W1"
 CH "DROP TABLE IF EXISTS default.rated"; CH "CREATE TABLE default.rated ENGINE=ReplacingMergeTree ORDER BY record_id AS SELECT * FROM showback.showback_records FINAL WHERE toUnixTimestamp(window_start)=$W1"
 CH "INSERT INTO default.rated SELECT * REPLACE('x' AS record_id) FROM default.rated WHERE metric='vcpu.used' LIMIT 1"; RT=default.rated
-plant "one rated record under a second id: count" one_each "$W1" 10
+plant "one rated record under a second id: count" one_each "$W1" 15
 plant "one rated record under a second id: cost" costs "$W1"; RT=showback.showback_records
 sent_now; check "the daily rollup counts each id once" rollup_is FINAL
 plant "the daily rollup against every sending" rollup_is ""
@@ -298,9 +304,9 @@ check "no server or volume name left the cloud" bash -c "! grep -q name-that-sta
 
 step "6. unreadable tags: held, sent later"
 sent_now; fakefail /nova/v2.1/servers 500; W4=$(($(now_window) + I))
-held() { [ "$(st heldParts)" = 2 ]; }
+held() { [ "$(st heldParts)" = 3 ]; }
 until_ok 40 bash -c "[ \$(date -u +%s) -ge $((W4 + 20)) ]"
-check "two parts are held" held
+check "the compute totals of three projects are held" held
 no_compute() { [ "$(rows "$1" "metric='vcpu.used'")" = 0 ] && [ "$(rows "$1" "metric='storage.used'")" -gt 0 ]; }
 check "compute is not sent, storage is" no_compute $W4
 plant "compute in a normal window" no_compute $W3
@@ -365,15 +371,15 @@ history() { CH "SELECT * EXCEPT (ingested_at) FROM showback.usage_records FINAL 
 history >"$WORK/history-before.txt"; echo "records before the rollback window, usage and rated: $(grep -c record_id "$WORK/history-before.txt")"
 check "control: marked records and records with an instance are among them" bash -c "grep -q not-read '$WORK/history-before.txt' && grep -q '\"composition_id\":\"$OSUID\"' '$WORK/history-before.txt'"
 check "rolled back to $FROM_VERSION" old
-until_ok 5 false; check "the window of the rollback counts once" sum_is_total $W7; check "and costs 8.9, each id one rated record" costs $W7; check "ten rated records" one_each $W7 10
+until_ok 5 false; check "the window of the rollback counts once" sum_is_total $W7; check "and costs 8.9, each id one rated record" costs $W7; check "fifteen rated records" one_each $W7 15
 W8=$(($(now_window) + I)); until_ok 40 sum_is_total $W8; check "$FROM_VERSION afterwards: sums" sum_is_total $W8; check "$FROM_VERSION afterwards: the window costs 8.9" costs $W8
 echo "the window of the rollback: $(rows $W7) records, $(rows $W7 "composition_id=''") of them without an instance (sent again by $FROM_VERSION)"
 history >"$WORK/history-after.txt"
 same_history() { [ -s "$WORK/history-before.txt" ] && cmp -s "$WORK/history-before.txt" "$1"; }
 check "$FROM_VERSION leaves every earlier record as it is, the marked ones and those with an instance too, usage and rated" same_history "$WORK/history-after.txt"
 sed '0,/not-read/s//read/' "$WORK/history-after.txt" >"$WORK/history-planted.txt"; plant "one earlier record changed" same_history "$WORK/history-planted.txt"
-plain() { [ "$(rows "$1")" = 10 ] && [ "$(rows "$1" "composition_id!='' AND composition_id!='spoof'")" = 0 ] && [ "$(rows "$1" "mapContains(tags,'$NOTREAD')")" = 0 ]; }
-check "$FROM_VERSION writes its own records again: ten, no instance, no mark" plain $W8
+plain() { [ "$(rows "$1")" = 15 ] && [ "$(rows "$1" "composition_id!='' AND composition_id!='spoof'")" = 0 ] && [ "$(rows "$1" "mapContains(tags,'$NOTREAD')")" = 0 ]; }
+check "$FROM_VERSION writes its own records again: fifteen, no instance, no mark" plain $W8
 plant "records with an instance" plain $W3
 check "$FROM_VERSION collects without an error" test "$(st lastResult)" = success
 
