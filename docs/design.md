@@ -411,9 +411,14 @@ sent earlier for the window. The sum is the measured total.
 
 **Held parts** (only with the setting on) are sent with the first window in which the tags can be read, with the tags of that
 moment and only for resources that existed in the held window. If those add up to more than the kept
-total, the total is sent whole. After 24 hours a part is given up, counted and reported. A part that
-waits only for the instance is sent without it instead. Held parts are kept per installation in the
-Secret `cuc-windows-<id>`, at most 700 KiB packed; above that the oldest are given up. If the Secret
+total, the total is sent whole. After 24 hours a part whose tags still cannot be read is sent whole
+on the project's own record ids, with the project's tags and `cmp.krateo.io/resource-tags: not-read`,
+so costs can show it as *not split*. That is final: the part is no longer held, and its window is not
+split when the tags become readable. It is counted, in `/status` (`sentWhole`), in the log and an
+Event, which names the tenant and the window. The same happens to a held part whose project is gone.
+A part that waits only for the instance is sent split, without the instance. Held parts are kept per installation in the
+Secret `cuc-windows-<id>`, at most 700 KiB packed; above that the oldest are
+sent whole at once. If the Secret
 cannot be written they stay in memory until the next attempt.
 
 **A window sent per resource is not read again.** The Secret notes it, with the parts that could not
@@ -446,7 +451,7 @@ and logged:
 | Keystone unreachable or 5xx, or the project list fails | no records (nothing can be attributed); **the admin openrc is not read** | `openstack_unreachable` |
 | a capacity call refused to the reader (403) | no capacity rows; the window is still complete | `reader_forbidden_total{call}` |
 | one API fails (e.g. Cinder down), a field is missing or not a number, an endpoint is refused | the measured metrics are posted, the failed ones are **absent**, not 0; retried every tick in the window | `partial` |
-| the waiting totals cannot be read from the parent | with `collection.resourceRecords`: no records this attempt; without: the records are sent, counted in `window_store_errors_total` | `window_store_failed` |
+| the waiting totals cannot be read from the parent | with `collection.resourceRecords`: no records this attempt; without: the records are sent, except in the first window of a process, where nobody can say whether the process before sent it resource by resource: retried every tick; counted in `window_store_errors_total` | `window_store_failed` |
 | the instance cannot be read | without `collection.resourceRecords`: the records are sent without it; with it: totals held, sent with the next window that knows it, after 24 hours without it | `instance{state="unknown"}` |
 | tags cannot be read (only with `collection.resourceRecords`) | that part is held, the others are sent | `held_parts` |
 | showback unreachable or 5xx | nothing posted, retried every tick in the window (same ids) | `showback_unreachable` |

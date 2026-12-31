@@ -133,9 +133,18 @@ func (c *Collector) refreshPublished(ctx context.Context) {
 // condition is something to report on the instance. mark is empty while it does not hold; otherwise it changes when the content does.
 type condition struct {
 	key, mark, raised, cleared, message string
+	ended                               string // the message when it no longer holds; empty: the usual one
 }
 
-// conditions are what holds after an attempt. all is false when a part could not be measured: then only what was given up is certain, and
+func windowsText(w *WholeParts) string {
+	from, to := w.FirstWindow.UTC().Format(time.RFC3339), w.LastWindow.UTC().Format(time.RFC3339)
+	if from == to {
+		return from
+	}
+	return from + " to " + to
+}
+
+// conditions are what holds after an attempt. all is false when a part could not be measured: then only what was lost or sent whole is certain, and
 // nothing else is said to have started, changed or ended.
 func (c *Collector) conditions(st *InstallState, f findings, all bool) []condition {
 	var out []condition
@@ -160,7 +169,7 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 	sort.Strings(svc)
 	mark = strings.Join(svc, ", ")
 	add("unreadable", "UsageTagsUnreadable", "UsageTagsReadable", mark,
-		fmt.Sprintf("The tags of these services cannot be read: %s. Their usage is kept and sent once they can, for up to %s.", mark, holdFor))
+		fmt.Sprintf("The tags of these services cannot be read: %s. Their usage is kept and sent once they can; after %s it is recorded as a whole on the project.", mark, holdFor))
 	mark = ""
 	if f.over > 0 {
 		mark = fmt.Sprint(f.over)
@@ -175,7 +184,17 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 	if !all {
 		out = nil
 	}
-	add("lost", "UsageNotDelivered", "UsageDeliveredAgain", mark, "Usage that was held could not be sent in time and is missing from the costs.")
+	whole, msg, ended := "", "", ""
+	if w := st.loop.whole; w != nil {
+		whole = "whole"
+		msg = fmt.Sprintf("Tenant %s: the tags of the resources could not be read in time. The usage of the window %s is recorded as a whole on its project, without them, and is not split later. No usage is missing.",
+			st.Tenant, windowsText(w))
+	} else if w := st.loop.win.Whole; w != nil {
+		ended = fmt.Sprintf("Tenant %s: no further usage had to be recorded as a whole. The windows recorded so far: %s.", st.Tenant, windowsText(w))
+	}
+	add("whole", "UsageNotSplit", "UsageSplitAgain", whole, msg)
+	out[len(out)-1].ended = ended
+	add("lost", "UsageNotDelivered", "UsageDeliveredAgain", mark, "Usage that was held is lost and is missing from the costs.")
 	return out
 }
 
@@ -228,6 +247,9 @@ func (c *Collector) report(ctx context.Context, ch discovery.Child, in discovery
 		e := child.Event{Instance: *target, Name: "cuc-" + hex.EncodeToString(h[:10]), Warning: true, Reason: cd.raised, Message: cd.message, Time: c.now()}
 		if cd.mark == "" {
 			e.Warning, e.Reason, e.Message = false, cd.cleared, "The condition reported before no longer holds."
+			if cd.ended != "" {
+				e.Message = cd.ended
+			}
 		}
 		err := sess.CreateEvent(ctx, e)
 		switch {
@@ -270,6 +292,7 @@ func (c *Collector) show(ch discovery.Child, st *InstallState, inst instance, f 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st.Instance, st.CompositionID, st.Resources, st.PartsOverLimit, st.HeldParts, st.HeldSince = inst.state, inst.uid, f.resources, f.over, len(st.loop.win.Held), nil
+	st.SentWhole = st.loop.win.Whole
 	st.TagsNotSent = map[string]int{}
 	for r, n := range f.dropped {
 		st.TagsNotSent[r] = n

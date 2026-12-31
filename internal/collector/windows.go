@@ -43,13 +43,16 @@ type PublishedKeys struct{ Namespace, Name, Key string }
 const (
 	// holdFor is how long a window waits for its tags or its instance. Only records per resource ever wait.
 	holdFor = 24 * time.Hour
-	// maxStored bounds what is stored per installation (a Secret holds 1 MiB), maxDecoded what is unpacked from it.
-	maxStored  = 700 << 10
+	// maxDecoded bounds what is unpacked from the stored windows. maxStored (below) bounds what is stored: a Secret holds 1 MiB.
 	maxDecoded = 32 << 20
+	// storedSpare is kept free for what is noted next to the held parts.
+	storedSpare = 1 << 10
 	// flushPerAttempt bounds the late records sent in one attempt, flushBatch those of one request.
 	flushPerAttempt = 20000
 	flushBatch      = 5000
 )
+
+var maxStored = 700 << 10
 
 type heldPart struct {
 	Window     int64     `json:"w"`
@@ -75,10 +78,33 @@ type windowState struct {
 	Done     *doneWindow       `json:"done,omitempty"`
 	Held     []heldPart        `json:"held,omitempty"`
 	Reported map[string]string `json:"reported,omitempty"`
+	Whole    *WholeParts       `json:"whole,omitempty"`
+}
+
+// WholeParts are the held parts that were sent whole because the tags of their resources could not be read in time.
+type WholeParts struct {
+	Parts       int       `json:"parts"`
+	FirstWindow time.Time `json:"firstWindow"` // the earliest and the latest window among them
+	LastWindow  time.Time `json:"lastWindow"`
+}
+
+func (w *WholeParts) add(window time.Time) *WholeParts {
+	if w == nil {
+		return &WholeParts{Parts: 1, FirstWindow: window, LastWindow: window}
+	}
+	n := *w
+	n.Parts++
+	if window.Before(n.FirstWindow) {
+		n.FirstWindow = window
+	}
+	if window.After(n.LastWindow) {
+		n.LastWindow = window
+	}
+	return &n
 }
 
 func (w *windowState) empty() bool {
-	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0
+	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil
 }
 
 // encodeState packs the state; fits is false when it is more than may be stored, or than would be unpacked again.
@@ -150,8 +176,20 @@ func (c *Collector) loadState(ctx context.Context, k store.Key, st *InstallState
 		st.loop.lost++
 		w = &windowState{}
 	}
-	st.loop.win, st.loop.rev, st.loop.stored = w, rev, data
+	st.loop.win, st.loop.rev, st.loop.stored, st.loop.read = w, rev, data, true
 	return nil
+}
+
+// overflow is how many of the oldest held parts there is no room to store. They are sent whole now: a total that is known is not dropped.
+func overflow(w *windowState) (int, error) {
+	try := *w
+	for {
+		data, fits, err := encodeState(&try)
+		if err != nil || (fits && len(data) <= maxStored-storedSpare) || len(try.Held) == 0 {
+			return len(w.Held) - len(try.Held), err
+		}
+		try.Held = try.Held[len(try.Held)/10+1:]
+	}
 }
 
 // saveState writes the stored windows when they changed. A failure keeps them in memory for the next attempt; when another process wrote
@@ -246,7 +284,10 @@ func (s *sender) own(project string, clean map[string]string) map[string]string 
 	for k, v := range clean {
 		out[k] = v
 	}
-	out[TagProject], out[TagChild] = s.names[project], s.ch.VCluster
+	out[TagChild] = s.ch.VCluster
+	if name, ok := s.names[project]; ok { // unknown only for a held total whose project is gone
+		out[TagProject] = name
+	}
 	return out
 }
 
@@ -305,6 +346,15 @@ func (s *sender) whole(p part, ws time.Time) []showback.UsageRecord {
 	return recs
 }
 
+// late is a held part that waited too long: the project's total under the project's own record ids, marked as not split.
+func (s *sender) late(p part, ws time.Time) []showback.UsageRecord {
+	recs := s.whole(p, ws)
+	for i := range recs {
+		recs[i].Tags[TagResourceTags] = ResourceTagsNotRead
+	}
+	return recs
+}
+
 // findings is what one attempt has to report.
 type findings struct {
 	dropped    tags.Dropped
@@ -319,7 +369,7 @@ func (c *Collector) deliver(ctx context.Context, ch discovery.Child, in discover
 	f := findings{dropped: tags.Dropped{}, unreadable: map[string]bool{}}
 	s := &sender{c: c, ch: ch, uid: inst.uid, names: map[string]string{}, project: map[string]map[string]string{}}
 	for id, info := range res.Info {
-		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject)
+		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags)
 		if on {
 			var more tags.Dropped
 			clean, d = tags.Clean(info.Tags)
@@ -438,13 +488,20 @@ func addHeld(held, more []heldPart) []heldPart {
 	return held
 }
 
-// flush sends what was held in earlier windows and can be sent now, oldest first, and gives up what waited longer than holdFor.
+// flush sends what was held in earlier windows and can be sent now, oldest first. What waited longer than holdFor, or has no room to wait,
+// is sent as it can be: split if its tags are readable, otherwise whole and marked. Either way it is no longer held, so it is final.
 func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s *sender, res openstack.Result, inst instance,
 	whole map[openstack.PartKey]bool, exceeded func(string), log logr.Logger) {
 	on := c.Cfg.ResourceRecords.Enabled
 	var keep []heldPart
 	var batch []showback.UsageRecord
 	var inBatch []heldPart
+	var lateIn []time.Time // the windows of the marked parts in the batch
+	marked := map[time.Time]int{}
+	full, err := overflow(st.loop.win)
+	if err != nil {
+		log.Error(err, "the windows to store do not encode")
+	}
 	sent, stopped := 0, false
 	post := func() {
 		if len(batch) == 0 {
@@ -456,10 +513,16 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 		} else {
 			sent += len(batch)
 			c.Metrics.Records.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster).Add(float64(len(batch)))
+			for _, w := range lateIn {
+				marked[w]++
+				st.loop.win.Whole = st.loop.win.Whole.add(w)
+				st.loop.whole = st.loop.whole.add(w)
+			}
+			c.Metrics.SentWhole.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster).Add(float64(len(lateIn)))
 		}
-		batch, inBatch = nil, nil
+		batch, inBatch, lateIn = nil, nil, nil
 	}
-	for _, h := range st.loop.win.Held {
+	for i, h := range st.loop.win.Held {
 		start := time.Unix(h.Window, 0).UTC()
 		if !start.Before(ws) || stopped || sent+len(batch) >= flushPerAttempt {
 			keep = append(keep, h)
@@ -469,18 +532,16 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 		l, listed := res.Listings[k]
 		_, known := s.names[h.Project]
 		readable := known && (!on || (listed && l.Err == nil))
-		expired := ws.Sub(start) > holdFor
-		if !readable || (inst.wait && !expired) {
-			if expired {
-				st.loop.lost++
-				continue
-			}
+		expired := ws.Sub(start) > holdFor || i < full
+		if (!readable || inst.wait) && !expired {
 			keep = append(keep, h)
 			continue
 		}
 		p := part{key: k, q: h.Quantities}
 		recs := s.whole(p, start)
-		if on && !whole[k] {
+		if !readable {
+			recs, lateIn = s.late(p, start), append(lateIn, start)
+		} else if on && !whole[k] {
 			// The tags are those of now. Only resources that existed in that window share in its total.
 			var then []openstack.Resource
 			for _, r := range l.Resources {
@@ -500,6 +561,10 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 		}
 	}
 	post()
+	for w, n := range marked {
+		log.Error(errors.New("the tags of the resources could not be read in time"), "held totals sent whole on their project; they are not split later",
+			"heldWindow", w.Format(time.RFC3339), "parts", n)
+	}
 	if sent > 0 {
 		log.Info("held windows sent", "records", sent, "partsLeft", len(keep))
 	}

@@ -43,6 +43,34 @@ func (m *memWindows) SaveWindows(_ context.Context, _ store.Key, d []byte, _ str
 	return "2", nil
 }
 
+// OverflowForTest is how many of n held parts have no room, and how many of the rest saveState would still drop.
+func OverflowForTest(n int) (out, lost int) {
+	w := &windowState{}
+	for i := 0; i < n; i++ {
+		w.Held = append(w.Held, heldPart{Window: int64(1_700_000_000 + i/30*300), Project: fmt.Sprintf("%032x", (i%30)*7919*104729),
+			Service: "volume", Quantities: []float64{float64(i*7919%100000) / 7}})
+	}
+	out, err := overflow(w)
+	if err != nil {
+		panic(err)
+	}
+	w.Held = w.Held[out:]
+	c := &Collector{Windows: &memWindows{}, Metrics: NewMetrics(nil), Log: logr.Discard()}
+	st := &InstallState{loop: &loopState{win: w}}
+	c.saveState(context.Background(), store.Key{}, st, logr.Discard())
+	return out, st.loop.lost
+}
+
+// SetMaxStoredForTest changes the room for stored windows and returns the way back.
+func SetMaxStoredForTest(n int) func() {
+	old := maxStored
+	maxStored = n
+	return func() { maxStored = old }
+}
+
+// StoredSpare is the room kept free next to the held parts.
+const StoredSpare = storedSpare
+
 // TrimForTest stores n held parts and returns what is left, what was given up and the stored size.
 func TrimForTest(n int) (left, lost, size int) {
 	m := &memWindows{}

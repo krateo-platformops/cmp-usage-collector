@@ -39,7 +39,7 @@ One JSON array per installation and attempt, of showback's `UsageRecord`:
 | `resourceId` | Keystone project id, or with `collection.resourceRecords` the id of the server, volume, snapshot or floating IP; capacity: `<vcluster>/<namespace>/hypervisors` or `…/cinder-pools` |
 | `metric`, `unit` | `instances.count` count, `vcpu.used` cores, `ram.used` MiB, `storage.used` GiB, `floating_ips.count` count, `vcpu.capacity` cores, `ram.capacity` MiB, `storage.capacity` GiB |
 | `windowStart`, `windowEnd` | the aligned window |
-| `tags` | the project's Keystone tags split on `:`; on a resource's record its own tags too, split at the first `=`, which win over the project's, and the known metadata keys, which win over a server's tags. Tags that may not be sent are left out ([design.md](design.md#tags-instance-and-single-resources)). Plus `cmp.krateo.io/child` (vcluster) and, per project, `cmp.krateo.io/openstack-project` (project name); collector keys win |
+| `tags` | the project's Keystone tags split on `:`; on a resource's record its own tags too, split at the first `=`, which win over the project's, and the known metadata keys, which win over a server's tags. Tags that may not be sent are left out ([design.md](design.md#tags-instance-and-single-resources)). Plus `cmp.krateo.io/child` (vcluster) and, per project, `cmp.krateo.io/openstack-project` (project name), and `cmp.krateo.io/resource-tags: not-read` on a total that was not split because the tags of its resources could not be read in time; collector keys win |
 
 ## Writes: Events in the child
 
@@ -51,7 +51,8 @@ condition starts, changes or ends. They hold counts and reasons, never a tag's k
 | tags left out of the records, with the count per reason | `UsageTagsNotSent` | `UsageTagsSent` |
 | the tags of a service cannot be read; its usage waits | `UsageTagsUnreadable` | `UsageTagsReadable` |
 | more resources than `maxPerTenant` | `UsageResourceLimit` | `UsageResourceLimitCleared` |
-| usage kept too long and given up | `UsageNotDelivered` | `UsageDeliveredAgain` |
+| usage kept for 24 hours and then recorded whole on its project; the message names the tenant and the window | `UsageNotSplit` | `UsageSplitAgain` |
+| held usage that is lost | `UsageNotDelivered` | `UsageDeliveredAgain` |
 
 ## Writes: ClickHouse `cmp.health_records`
 
@@ -89,7 +90,7 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 | `cmp_usage_collector_instance` | tenant, namespace, vcluster, state (`known`, `none`, `ambiguous`, `refused`, `unknown`): 1 for the current one |
 | `cmp_usage_collector_tags_not_sent` | tenant, namespace, vcluster, reason (`reserved`, `key`, `value`, `duplicate`, `too_many`) |
 | `cmp_usage_collector_resources`, `cmp_usage_collector_parts_over_limit` | tenant, namespace, vcluster: resources with records of their own; totals kept whole because of the maximum |
-| `cmp_usage_collector_held_parts`, `cmp_usage_collector_parts_not_delivered_total` | tenant, namespace, vcluster: totals waiting; totals given up |
+| `cmp_usage_collector_held_parts`, `cmp_usage_collector_parts_sent_whole_total`, `cmp_usage_collector_parts_not_delivered_total` | tenant, namespace, vcluster: totals waiting; totals sent whole after 24 hours; totals lost |
 | `cmp_usage_collector_list_exceeds_total_total` | tenant, namespace, vcluster, service (`compute`, `volume`, `network`) |
 | `cmp_usage_collector_window_store_errors_total` | tenant, namespace, vcluster |
 | `cmp_usage_collector_events_total` | tenant, namespace, vcluster, result (`written`, `refused`, `failed`) |
@@ -113,7 +114,7 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 attempts, lastResult, lastReason, lastError, lastSuccess, records, gaps, credential,
 bootstrapCause, lastBootstrap, readerRotatedAt, readerCalls[], overprivileged[], forbidden[],
 projects, integrityWindow, hostSignals, integrity[], instance, compositionId, resources,
-partsOverLimit, tagsNotSent, heldParts, heldSince, notDelivered}], "health": {interval, window, written,
+partsOverLimit, tagsNotSent, heldParts, heldSince, sentWhole {parts, firstWindow, lastWindow}, notDelivered}], "health": {interval, window, written,
 attempts, lastResult, lastReason, lastError, lastWrite, rows, gaps, tenants: [{tenant, service,
 installs[], components[{component, status, reason}]}]}}`. No credential. `integrity[]` carries,
 per check, the host value, the reported value and the limit it was compared with.

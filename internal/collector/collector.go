@@ -168,10 +168,11 @@ type InstallState struct {
 	Resources      int `json:"resources"`
 	PartsOverLimit int `json:"partsOverLimit"`
 	// TagsNotSent counts the tags left out, by reason. HeldParts wait for their tags or their instance, the oldest since HeldSince;
-	// NotDelivered were given up since the process started.
+	// SentWhole were held until the tags of their resources could no longer be waited for; NotDelivered are lost, since the process started.
 	TagsNotSent  map[string]int `json:"tagsNotSent,omitempty"`
 	HeldParts    int            `json:"heldParts"`
 	HeldSince    *time.Time     `json:"heldSince,omitempty"`
+	SentWhole    *WholeParts    `json:"sentWhole,omitempty"`
 	NotDelivered int            `json:"notDelivered"`
 
 	seen bool
@@ -184,8 +185,11 @@ type loopState struct {
 	win    *windowState
 	rev    string
 	stored []byte
-	dirty  bool // win could not be stored yet
-	lost   int  // parts given up in this window
+	dirty  bool        // win could not be stored yet
+	read   bool        // the stored windows were read once, so what an earlier process sent is known
+	first  time.Time   // the first window this process collects here
+	lost   int         // parts lost in this window: no room to store them and showback did not take them, or stored content that does not decode
+	whole  *WholeParts // held parts sent whole in this window
 }
 
 // Window returns the usage window containing t: [start, start+interval).
@@ -277,7 +281,7 @@ func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.T
 	k := ch.Key(in)
 	st := c.state[k]
 	if st == nil {
-		st = &InstallState{Tenant: ch.Tenant, HostNamespace: ch.HostNamespace, VCluster: ch.VCluster, Install: in.Namespace, Window: ws, loop: &loopState{win: &windowState{}}}
+		st = &InstallState{Tenant: ch.Tenant, HostNamespace: ch.HostNamespace, VCluster: ch.VCluster, Install: in.Namespace, Window: ws, loop: &loopState{win: &windowState{}, first: ws}}
 		c.state[k] = st
 	}
 	st.seen = true
@@ -293,7 +297,7 @@ func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.T
 			c.Log.Info("usage window ended incomplete", "tenant", st.Tenant, "namespace", st.HostNamespace, "vcluster", st.VCluster,
 				"install", st.Install, "window", st.Window.Format(time.RFC3339), "gap", kind, "reason", st.LastReason, "error", st.LastError)
 		}
-		st.Window, st.Complete, st.Posted, st.Attempts, st.loop.lost = ws, false, false, 0, 0
+		st.Window, st.Complete, st.Posted, st.Attempts, st.loop.lost, st.loop.whole = ws, false, false, 0, 0, nil
 	}
 	return st
 }
@@ -497,12 +501,18 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	lostBefore := st.loop.lost
 	on := c.Cfg.ResourceRecords.Enabled
 	if err := c.loadState(ctx, readerKey(ch, in), st, log); err != nil {
+		c.Metrics.WindowStoreErrors.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Inc()
+		if !on && !st.loop.read && ws.Equal(st.loop.first) {
+			// The process before this one may have sent this window resource by resource. The total next to that would count twice.
+			log.Info("it cannot be decided whether this window was already sent resource by resource; not sent until the stored windows can be read")
+			failed(ReasonWindowStore, err)
+			return
+		}
 		if on {
 			failed(ReasonWindowStore, err)
 			return
 		}
-		// Without records per resource nothing needs the stored windows, so they are no reason to send nothing. What is in memory stays.
-		c.Metrics.WindowStoreErrors.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Inc()
+		// Without records per resource no later window needs the stored ones, so they are no reason to send nothing. What is in memory stays.
 		log.Error(err, "the stored windows could not be read; the totals are sent all the same")
 	}
 	if d := st.loop.win.Done; d != nil && d.Window == ws.Unix() && len(d.Pending) == 0 {
@@ -579,7 +589,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		c.mu.Lock()
 		st.NotDelivered += n
 		c.mu.Unlock()
-		log.Error(errors.New("held usage given up"), "usage was held too long and is missing from the costs", "parts", n)
+		log.Error(errors.New("held usage given up"), "held usage is lost and missing from the costs", "parts", n)
 	}
 	c.show(ch, st, inst, fnd)
 	conds := c.conditions(st, fnd, len(res.Missing) == 0)
@@ -719,6 +729,9 @@ func (c *Collector) crossCheck(ctx context.Context, ch discovery.Child, in disco
 const (
 	TagChild   = "cmp.krateo.io/child"
 	TagProject = "cmp.krateo.io/openstack-project"
+	// TagResourceTags says that a project's total was not split among its resources because their tags could not be read in time.
+	TagResourceTags     = "cmp.krateo.io/resource-tags"
+	ResourceTagsNotRead = "not-read"
 )
 
 // Status is the per-install state, for /status.

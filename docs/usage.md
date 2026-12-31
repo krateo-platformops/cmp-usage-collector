@@ -104,6 +104,12 @@ does not know. If you roll back without steps 1 and 2, the current window counts
 noting that it was sent, the next one reads the window again. A resource deleted in between then
 counts in that window next to the total read later. Every other restart leaves the window alone.
 
+**Switched off while the waiting totals cannot be read.** A process that starts with the setting off
+reads from the Secret `cuc-windows-<id>` whether its first window was already sent resource by
+resource. While that Secret cannot be read, this one window is not sent, since it could count twice;
+the log says so and it is tried again every tick. If that lasts until the window ends, the window is
+missing (`window_gaps_total`). Every later window is sent.
+
 **Do not run two collectors at once.** Only the leader collects (`controller.leaderElection`). Of
 two processes that store waiting totals, one is refused and reads again; what they send twice has
 the same record ids.
@@ -124,8 +130,11 @@ kubectl -n krateo-system get --raw /api/v1/namespaces/krateo-system/services/cmp
   `cmp_usage_collector_kubeconfig_reads_total` should grow only on rotation (daily); the second
   also when an Event is written (`cause="event"`) or an instance is looked up (`cause="instance"`). A
   growing `cause="invalid"` means something keeps breaking the reader.
-- `cmp_usage_collector_parts_not_delivered_total`: usage that was kept too long and is missing from
-  the costs. Alert on it. `cmp_usage_collector_held_parts` shows it building up.
+- `cmp_usage_collector_parts_sent_whole_total`: totals recorded on their project without the tags of
+  their resources, because those could not be read for 24 hours. No usage is missing, but it is not
+  split and never will be. `cmp_usage_collector_held_parts` shows it building up.
+- `cmp_usage_collector_parts_not_delivered_total`: held usage that is lost and missing from the costs
+  (no room to keep it, or a stored content that does not decode). Alert on it.
 - `cmp_usage_collector_instance{state="unknown"}`: the child cannot be asked for its `Openstack`
   object. The records are sent without the instance; with `collection.resourceRecords` the totals wait.
 - `cmp_usage_collector_tags_not_sent`, `cmp_usage_collector_parts_over_limit` and

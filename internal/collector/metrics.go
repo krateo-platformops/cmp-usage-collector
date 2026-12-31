@@ -43,6 +43,7 @@ type Metrics struct {
 	Resources         *prometheus.GaugeVec
 	OverLimit         *prometheus.GaugeVec
 	Held              *prometheus.GaugeVec
+	SentWhole         *prometheus.CounterVec
 	NotDelivered      *prometheus.CounterVec
 	ListExceedsTotal  *prometheus.CounterVec
 	WindowStoreErrors *prometheus.CounterVec
@@ -158,7 +159,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, append(l, "reason")),
 		Instance: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "cmp_usage_collector_instance",
-			Help: "1 for what is known of the blueprint instance: known, none, ambiguous, refused or unknown (its windows are held).",
+			Help: "1 for what is known of the blueprint instance: known, none, ambiguous, refused or unknown (with records per resource its windows are held).",
 		}, append(l, "state")),
 		Resources: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "cmp_usage_collector_resources",
@@ -172,9 +173,13 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "cmp_usage_collector_held_parts",
 			Help: "Measured totals (one project, service and window each) waiting for their tags or their instance.",
 		}, l),
+		SentWhole: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_parts_sent_whole_total",
+			Help: "Held totals sent whole on their project because the tags of their resources could not be read in time. No usage is missing.",
+		}, l),
 		NotDelivered: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_parts_not_delivered_total",
-			Help: "Held totals given up (held longer than 24 hours, or no room to keep them): usage missing from the costs.",
+			Help: "Held totals lost (no room to keep them while showback did not take them, or stored content that does not decode): usage missing from the costs.",
 		}, l),
 		ListExceedsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_list_exceeds_total_total",
@@ -182,7 +187,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, append(l, "service")),
 		WindowStoreErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_window_store_errors_total",
-			Help: "Times the held windows could not be stored, or another process had stored them.",
+			Help: "Times the held windows could not be read or stored, or another process had stored them.",
 		}, l),
 		Events: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_events_total",
@@ -202,7 +207,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			m.CredentialMode, m.AdminReads, m.KubeconfigReads, m.Bootstraps, m.ReaderCall, m.Forbidden,
 			m.HostSignal, m.Reported, m.IntegrityFlag, m.Implausible, m.IntegrityErrors,
 			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog, m.SamplesPosted, m.SamplesSkipped,
-			m.TagsNotSent, m.Instance, m.Resources, m.OverLimit, m.Held, m.NotDelivered, m.ListExceedsTotal, m.WindowStoreErrors, m.Events)
+			m.TagsNotSent, m.Instance, m.Resources, m.OverLimit, m.Held, m.SentWhole, m.NotDelivered, m.ListExceedsTotal, m.WindowStoreErrors, m.Events)
 	}
 	return m
 }

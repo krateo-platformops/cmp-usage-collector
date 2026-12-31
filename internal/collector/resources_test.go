@@ -350,25 +350,137 @@ func TestHeldTotalThatNoLongerFitsStaysWhole(t *testing.T) {
 	}
 }
 
-func TestHeldTooLongIsGivenUpAndReported(t *testing.T) {
+// at is the record of one resource, metric and exact window.
+func (x *rrig) at(id, metric string, window time.Time) *showback.UsageRecord {
+	for _, r := range x.sb.records("alice") {
+		if r.ResourceID == id && r.Metric == metric && r.WindowStart.Equal(window) {
+			return &r
+		}
+	}
+	return nil
+}
+
+func TestHeldTooLongIsSentWholeAndReported(t *testing.T) {
 	x := newRR(t, true)
+	first, _ := collector.Window(x.now, 5*time.Minute)
 	x.alice.SetFail("/nova/v2.1/servers", http.StatusInternalServerError)
 	x.tick()
 	x.now = x.now.Add(24 * time.Hour)
 	x.tick()
-	if n := x.state("alice").NotDelivered; n != 0 {
-		t.Fatalf("given up after exactly 24 hours: %d", n)
+	if st := x.state("alice"); st.SentWhole != nil || x.at("p-web", "vcpu.used", first) != nil {
+		t.Fatalf("sent after exactly 24 hours: %+v", st)
 	}
 	x.nextWindow()
 	x.tick()
-	if n := x.state("alice").NotDelivered; n != 2 {
-		t.Fatalf("not delivered: %d, want the 2 parts of the first window", n)
+	for m, q := range map[string]float64{"instances.count": 3, "vcpu.used": 7, "ram.used": 7168} {
+		r := x.at("p-web", m, first)
+		if r == nil || r.Quantity != q || r.Tags[collector.TagResourceTags] != collector.ResourceTagsNotRead || r.Tags["env"] != "prod" || r.CompositionID != aliceUID {
+			t.Fatalf("%s: want the whole total %v on the project, marked: %+v", m, q, r)
+		}
 	}
-	if v := testutil.ToFloat64(x.col.Metrics.NotDelivered.WithLabelValues("alice", "alice", "acme")); v != 2 {
-		t.Fatalf("metric: %v", v)
+	if r := x.at("p-web", "storage.used", first); r == nil || r.Tags[collector.TagResourceTags] != "" {
+		t.Fatalf("control: a part whose tags were read is not marked: %+v", r)
 	}
-	if ev := x.reasons(); ev[len(ev)-1] != "UsageNotDelivered" {
+	st := x.state("alice")
+	if w := st.SentWhole; w == nil || w.Parts != 2 || !w.FirstWindow.Equal(first) || !w.LastWindow.Equal(first) || st.NotDelivered != 0 {
+		t.Fatalf("status: %+v", st)
+	}
+	l := []string{"alice", "alice", "acme"}
+	if whole, lost := testutil.ToFloat64(x.col.Metrics.SentWhole.WithLabelValues(l...)), testutil.ToFloat64(x.col.Metrics.NotDelivered.WithLabelValues(l...)); whole != 2 || lost != 0 {
+		t.Fatalf("metrics: sent whole %v, lost %v", whole, lost)
+	}
+	if !strings.Contains(x.logs.String(), "held totals sent whole") {
+		t.Fatal("not in the log")
+	}
+	ev := x.child.events[len(x.child.events)-1]
+	if ev.Reason != "UsageNotSplit" || !strings.Contains(ev.Message, "alice") || !strings.Contains(ev.Message, first.Format(time.RFC3339)) {
+		t.Fatalf("event: %+v", ev)
+	}
+	for _, amount := range []string{"7168", " 7 ", " 3 "} {
+		if strings.Contains(ev.Message, amount) {
+			t.Fatalf("the event holds an amount: %s", ev.Message)
+		}
+	}
+	x.alice.SetFail("/nova/v2.1/servers", 0)
+	x.nextWindow()
+	x.tick()
+	if ev := x.reasons(); ev[len(ev)-1] != "UsageSplitAgain" {
 		t.Fatalf("events: %v", ev)
+	}
+	x.restart()
+	x.nextWindow()
+	x.tick()
+	if w := x.state("alice").SentWhole; w == nil || w.Parts != 2 {
+		t.Fatalf("a restart forgot it: %+v", w)
+	}
+}
+
+func TestWhatWasSentWholeIsNotSplitLater(t *testing.T) {
+	x := newRR(t, true)
+	first, _ := collector.Window(x.now, 5*time.Minute)
+	x.alice.SetFail("/nova/v2.1/servers", http.StatusInternalServerError)
+	x.tick()
+	x.now = x.now.Add(24*time.Hour + 5*time.Minute)
+	x.tick()
+	x.alice.SetFail("/nova/v2.1/servers", 0) // readable again
+	last := x.now
+	for i := 0; i < 3; i++ {
+		x.nextWindow()
+		x.tick()
+		x.restart()
+	}
+	held, _ := collector.Window(last, 5*time.Minute)
+	if x.at("srv-1", "vcpu.used", held) == nil {
+		t.Fatal("control: a window that waited less than 24 hours is split once the tags can be read")
+	}
+	sum := 0.0
+	for _, r := range x.sb.records("alice") {
+		if r.Metric != "vcpu.used" || !r.WindowStart.Equal(first) {
+			continue
+		}
+		sum += r.Quantity
+		if r.ResourceID != "p-web" && r.ResourceID != "a-admin" {
+			t.Errorf("split afterwards: %+v", r)
+		}
+	}
+	if r := x.at("p-web", "vcpu.used", first); sum != 7 || r == nil || r.Quantity != 7 || r.Tags[collector.TagResourceTags] != collector.ResourceTagsNotRead {
+		t.Fatalf("sum %v, record %+v", sum, r)
+	}
+}
+
+func TestAHeldTotalOfADeletedProjectIsSent(t *testing.T) {
+	x := newRR(t, true)
+	first, _ := collector.Window(x.now, 5*time.Minute)
+	x.alice.SetFail("/nova/v2.1/servers", http.StatusInternalServerError)
+	x.tick()
+	x.alice.SetProject("p-web", func(p *openstacktest.Project) { p.ID = "p-other" })
+	x.now = x.now.Add(24*time.Hour + 5*time.Minute)
+	x.tick()
+	r := x.at("p-web", "vcpu.used", first)
+	if r == nil || r.Quantity != 7 || r.Tags[collector.TagResourceTags] != collector.ResourceTagsNotRead {
+		t.Fatalf("%+v", r)
+	}
+	if name, ok := r.Tags[collector.TagProject]; ok {
+		t.Fatalf("a project name nobody knows any more: %q", name)
+	}
+}
+
+func TestWithoutRoomTheOldestAreSentWhole(t *testing.T) {
+	if out, lost := collector.OverflowForTest(200000); out == 0 || lost != 0 {
+		t.Fatalf("no room: %d to send, then %d dropped", out, lost)
+	}
+	if out, lost := collector.OverflowForTest(10 * 3 * 288); out != 0 || lost != 0 { // ten projects, a whole day
+		t.Fatalf("a day of ten projects has room: %d to send, %d dropped", out, lost)
+	}
+	x := newRR(t, true)
+	first, _ := collector.Window(x.now, 5*time.Minute)
+	x.alice.SetFail("/nova/v2.1/servers", http.StatusInternalServerError)
+	x.tick()
+	defer collector.SetMaxStoredForTest(collector.StoredSpare + 1)() // room for the notes, for no held part
+	x.nextWindow()
+	x.tick()
+	if r := x.at("p-web", "vcpu.used", first); r == nil || r.Quantity != 7 || r.Tags[collector.TagResourceTags] != collector.ResourceTagsNotRead || x.state("alice").NotDelivered != 0 {
+		t.Fatalf("record %+v, status %+v", r, x.state("alice"))
 	}
 }
 
@@ -830,19 +942,51 @@ func (*brokenWindows) SaveWindows(context.Context, store.Key, []byte, string) (s
 
 func TestOffAnUnreadableWindowStoreStopsNothing(t *testing.T) {
 	x := newRR(t, false)
-	x.col.Windows = &brokenWindows{}
 	x.tick()
-	x.mustSum(t, "10:00")
+	x.col.Windows = &brokenWindows{}
+	x.nextWindow()
+	x.tick()
+	x.mustSum(t, "10:00", "10:05")
 	if v := testutil.ToFloat64(x.col.Metrics.WindowStoreErrors.WithLabelValues("alice", "alice", "acme")); v != 1 || !x.state("alice").Complete {
 		t.Fatalf("errors counted: %v, %+v", v, x.state("alice"))
 	}
-	x.set(true) // with records per resource a window may have been sent already: nothing is sent blindly
+	x.set(true) // with records per resource nothing is sent blindly, in no window
 	x.nextWindow()
 	x.tick()
-	x.mustSum(t, "10:00")
+	x.mustSum(t, "10:00", "10:05")
 	if r := x.state("alice").LastReason; r != collector.ReasonWindowStore {
 		t.Fatalf("reason %q", r)
 	}
+}
+
+// Switched off by a restart inside a window, and what the process before sent cannot be read: that window is late, never counted twice.
+func TestSwitchedOffWithAnUnreadableWindowStoreCountsNothingTwice(t *testing.T) {
+	x := newRR(t, true)
+	x.tick()
+	good := x.col.Windows
+	x.set(false)
+	x.restart()
+	x.col.Windows = &brokenWindows{}
+	x.tick()
+	x.mustSum(t, "10:00")
+	if st := x.state("alice"); st.Complete || st.LastReason != collector.ReasonWindowStore || !strings.Contains(x.logs.String(), "cannot be decided") {
+		t.Fatalf("%+v", st)
+	}
+	x.col.Windows = good
+	x.now = x.now.Add(30 * time.Second)
+	x.tick() // readable again, still inside the window
+	x.mustSum(t, "10:00")
+	if !x.state("alice").Complete {
+		t.Fatalf("%+v", x.state("alice"))
+	}
+	x.restart()
+	x.nextWindow()
+	x.col.Windows = &brokenWindows{}
+	x.tick() // the first window of a process: late again
+	x.mustSum(t, "10:00")
+	x.nextWindow()
+	x.tick() // from its second window on, only this process can have sent anything
+	x.mustSum(t, "10:00", "10:10")
 }
 
 func TestWhatWasHeldIsSentOnceSwitchedOff(t *testing.T) {
