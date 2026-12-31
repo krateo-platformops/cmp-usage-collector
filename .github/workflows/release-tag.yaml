@@ -47,7 +47,7 @@ jobs:
       # chart, after the registry login above.
       - name: Locate the shared chart push
         id: chart-push
-        uses: krateo-platformops/.github/.github/actions/chart-push@f4979a8c9bbc823669f53aa2786fcb60988211f7 # 3.10.8
+        uses: krateo-platformops/.github/.github/actions/chart-push@4b8b94435baffc071bab4578099b6e14605bd46f # 3.20.0
 
       - name: Stamp, package and push every chart
         env:
