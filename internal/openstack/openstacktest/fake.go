@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -37,6 +38,70 @@ type Project struct {
 	RAMMiB     int
 	StorageGiB int
 	FloatingIP int
+	// The single resources behind the totals. The totals are NOT derived from them: a test says both.
+	Servers     []Server
+	Volumes     []Volume
+	Snapshots   []Volume
+	FloatingIPs []FloatingIPItem // the first FloatingIP items of the list; the rest have made-up ids and no tags
+}
+
+// Server is one Nova server; its name is made up and must never leave the cloud.
+type Server struct {
+	ID         string
+	VCPUs, RAM int
+	Metadata   map[string]string
+	Tags       []string
+	Created    string // default 2026-01-01T00:00:00Z
+}
+
+// Volume is one Cinder volume or snapshot.
+type Volume struct {
+	ID       string
+	Size     int
+	Metadata map[string]string
+	Created  string // default 2026-01-01T00:00:00.000000
+}
+
+// FloatingIPItem is one Neutron floating IP.
+type FloatingIPItem struct {
+	ID      string
+	Tags    []string
+	Created string // default 2026-01-01T00:00:00Z
+}
+
+// SecretName is part of every name the fake gives a server, volume or snapshot.
+const SecretName = "name-that-stays-in-the-cloud"
+
+func or(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+// page cuts one page of n entries after marker, and says whether more follow.
+func page(r *http.Request, ids []string, most int) (from, to int, more bool) {
+	limit := most
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 && n < limit {
+		limit = n
+	}
+	if m := r.URL.Query().Get("marker"); m != "" {
+		for i, id := range ids {
+			if id == m {
+				from = i + 1
+			}
+		}
+	}
+	to = min(from+limit, len(ids))
+	return from, to, to < len(ids)
+}
+
+// nextLink is the service's own next link: its address leads nowhere on purpose, a client must not follow it.
+func nextLink(more bool) []map[string]any {
+	if !more {
+		return nil
+	}
+	return []map[string]any{{"rel": "next", "href": "http://next.example.invalid/never"}}
 }
 
 type user struct {
@@ -68,6 +133,9 @@ type Fake struct {
 	// CatalogOmit drops a service type from the catalog (a service deployed but not
 	// registered).
 	CatalogOmit map[string]bool
+	// PageMax is the most entries one page holds (0: 1000). OldCompute answers a server list without the fields of version 2.47.
+	PageMax    int
+	OldCompute bool
 	// Calls counts requests per service prefix.
 	Calls map[string]int
 	// CatalogHost is the host the catalog advertises; CatalogHosts overrides it per type.
@@ -556,6 +624,35 @@ func (f *Fake) nova(w http.ResponseWriter, r *http.Request, c ctx) {
 			delete(abs, k)
 		}
 		writeJSON(w, map[string]any{"limits": map[string]any{"absolute": abs, "rate": []any{}}})
+	case "/servers/detail":
+		// os_compute_api:servers:detail: PROJECT_READER_OR_ADMIN.
+		if !c.reader() {
+			forbidden(w, "os_compute_api:servers:detail")
+			return
+		}
+		pr := f.project(c.tok.projectID)
+		var ids []string
+		for _, s := range pr.Servers {
+			ids = append(ids, s.ID)
+		}
+		from, to, more := page(r, ids, f.pageMax())
+		out := []map[string]any{}
+		for _, s := range pr.Servers[from:to] {
+			md, tg := s.Metadata, s.Tags
+			if md == nil {
+				md = map[string]string{}
+			}
+			if tg == nil {
+				tg = []string{}
+			}
+			e := map[string]any{"id": s.ID, "name": SecretName + "-" + s.ID, "created": or(s.Created, "2026-01-01T00:00:00Z"), "metadata": md,
+				"flavor": map[string]any{"id": "f1"}}
+			if !f.OldCompute && r.Header.Get("OpenStack-API-Version") == "compute 2.47" {
+				e["tags"], e["flavor"] = tg, map[string]any{"original_name": "m1", "vcpus": s.VCPUs, "ram": s.RAM, "disk": 1}
+			}
+			out = append(out, e)
+		}
+		writeJSON(w, map[string]any{"servers": out, "servers_links": nextLink(more)})
 	case "/os-hypervisors/statistics":
 		// os_compute_api:os-hypervisors:statistics: context_is_admin.
 		if !c.admin() {
@@ -590,6 +687,31 @@ func (f *Fake) cinder(w http.ResponseWriter, r *http.Request, c ctx) {
 		}
 		writeJSON(w, map[string]any{"quota_set": map[string]any{"id": pr.ID,
 			"gigabytes": map[string]any{"in_use": pr.StorageGiB, "limit": 1000, "reserved": 0}}})
+	case sub == "volumes/detail" || sub == "snapshots/detail":
+		// volume:get_all and volume:get_all_snapshots: system or project reader.
+		if !c.reader() {
+			forbidden(w, sub)
+			return
+		}
+		kind, _, _ := strings.Cut(sub, "/")
+		list := f.project(c.tok.projectID).Volumes
+		if kind == "snapshots" {
+			list = f.project(c.tok.projectID).Snapshots
+		}
+		var ids []string
+		for _, v := range list {
+			ids = append(ids, v.ID)
+		}
+		from, to, more := page(r, ids, f.pageMax())
+		out := []map[string]any{}
+		for _, v := range list[from:to] {
+			md := v.Metadata
+			if md == nil {
+				md = map[string]string{}
+			}
+			out = append(out, map[string]any{"id": v.ID, "name": SecretName + "-" + v.ID, "size": v.Size, "metadata": md, "created_at": or(v.Created, "2026-01-01T00:00:00.000000")})
+		}
+		writeJSON(w, map[string]any{kind: out, kind + "_links": nextLink(more)})
 	case sub == "scheduler-stats/get_pools":
 		// scheduler_extension:scheduler_stats:get_pools: admin_api.
 		if !c.admin() {
@@ -626,10 +748,34 @@ func (f *Fake) neutron(w http.ResponseWriter, r *http.Request, c ctx) {
 			continue
 		}
 		for i := 0; i < pr.FloatingIP; i++ {
-			fl = append(fl, map[string]any{"project_id": pr.ID, "tenant_id": pr.ID})
+			it := FloatingIPItem{ID: fmt.Sprintf("fip-%s-%d", pr.ID, i)}
+			if i < len(pr.FloatingIPs) {
+				it = pr.FloatingIPs[i]
+			}
+			tg := it.Tags
+			if tg == nil {
+				tg = []string{}
+			}
+			fl = append(fl, map[string]any{"id": it.ID, "project_id": pr.ID, "tenant_id": pr.ID, "tags": tg, "created_at": or(it.Created, "2026-01-01T00:00:00Z")})
 		}
 	}
 	writeJSON(w, map[string]any{"floatingips": nonNil(fl)})
+}
+
+func (f *Fake) pageMax() int {
+	if f.PageMax > 0 {
+		return f.PageMax
+	}
+	return 1000
+}
+
+// SetProject changes a project while the fake is serving.
+func (f *Fake) SetProject(id string, change func(*Project)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.project(id); p != nil {
+		change(p)
+	}
 }
 
 // SetFail injects a failure for a path prefix (0 clears it).

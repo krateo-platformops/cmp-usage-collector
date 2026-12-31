@@ -13,6 +13,7 @@ What the collector may do in the parent, and nothing else (docs/design.md, "RBAC
 3. A child's kubeconfig (vc-<vcluster>): NOT granted here. Per child, by the Kyverno policy in
    kyverno-kubeconfig-grant.yaml (rbac.secretAccess=kyverno), `get` by resourceNames only.
 4. Leader election in its own namespace.
+5. With collection.resourceRecords and a published list of tag keys: `get` on that one ConfigMap.
 */ -}}
 {{- $fn := include "cmp-usage-collector.fullname" . }}
 {{- $sa := include "cmp-usage-collector.serviceAccountName" . }}
@@ -91,6 +92,38 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ .Release.Namespace }}
+{{- $rr := .Values.collection.resourceRecords }}
+{{- if and $rr.enabled $rr.publishedTagKeys.name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-tag-keys
+  namespace: {{ required "collection.resourceRecords.publishedTagKeys.namespace is required with a name" $rr.publishedTagKeys.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $rr.publishedTagKeys.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-tag-keys
+  namespace: {{ $rr.publishedTagKeys.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fn }}-tag-keys
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.controller.leaderElection }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

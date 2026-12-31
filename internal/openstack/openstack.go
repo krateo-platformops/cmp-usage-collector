@@ -116,6 +116,12 @@ type Result struct {
 	Absent []string
 	// Projects is how many projects the credential sees.
 	Projects int
+	// Info is each project's name and tags, by project id.
+	Info map[string]ProjectInfo
+	// Missing are the parts that could not be measured (each also is a Failure).
+	Missing []PartKey
+	// Listings are the single resources of each measured part; nil unless Client.Resources is set.
+	Listings map[PartKey]Listing
 }
 
 // Client reads one installation.
@@ -129,6 +135,8 @@ type Client struct {
 	// SkipCapacity leaves out the installation-level capacity calls (the hypervisor and pool statistics): a caller that reads only what a
 	// project uses, often, does not need them and must not add their load.
 	SkipCapacity bool
+	// Resources, when set, also lists the servers, volumes, snapshots and floating IPs of every project.
+	Resources *ResourceOptions
 }
 
 // Errors of authentication.
@@ -207,7 +215,10 @@ func (c *Client) Collect(ctx context.Context, cr Credentials) (Result, error) {
 	}
 	sort.Slice(projects.Projects, func(i, j int) bool { return projects.Projects[i].ID < projects.Projects[j].ID })
 
-	res := Result{Projects: len(projects.Projects)}
+	res := Result{Projects: len(projects.Projects), Info: map[string]ProjectInfo{}}
+	if c.Resources != nil {
+		res.Listings = map[PartKey]Listing{}
+	}
 	absent := map[string]bool{}
 	var capTok string
 	var capCat []catalogEntry
@@ -217,19 +228,34 @@ func (c *Client) Collect(ctx context.Context, cr Credentials) (Result, error) {
 			res.Failures = append(res.Failures, Failure{Scope: "keystone.auth_projects", Err: errors.New("project without id")})
 			continue
 		}
+		tags := SplitTags(p.Tags)
+		res.Info[p.ID] = ProjectInfo{Name: p.Name, Tags: tags}
+		missing := func(service string) { res.Missing = append(res.Missing, PartKey{p.ID, service}) }
 		tok, cat, err := c.token(ctx, authURL, cr, &scope{ProjectID: p.ID})
 		if err != nil {
+			for _, s := range Services {
+				missing(s)
+			}
 			res.Failures = append(res.Failures, Failure{Scope: "keystone.token[" + p.Name + "]", Err: err})
 			continue
 		}
 		if capTok == "" {
 			capTok, capCat = tok, cat
 		}
-		tags := SplitTags(p.Tags)
 		add := func(metric, unit string, q float64) {
 			res.Samples = append(res.Samples, Sample{Metric: metric, Unit: unit, ResourceID: p.ID, Project: p.Name, Quantity: q, Tags: tags})
 		}
-		nova, cinder, neutron := c.endpoints(cat, cr.Region, &res, absent)
+		gone := map[string]bool{}
+		nova, cinder, neutron := c.endpoints(cat, cr.Region, &res, gone)
+		for k := range gone {
+			absent[k] = true
+		}
+		// A service that is in the catalog at an address that is refused was not measured; one that is not in it has nothing to measure.
+		for _, e := range []struct{ url, name, service string }{{nova, "compute", ServiceCompute}, {cinder, "volumev3", ServiceVolume}, {neutron, "network", ServiceNetwork}} {
+			if e.url == "" && !gone[e.name] {
+				missing(e.service)
+			}
+		}
 
 		if nova != "" {
 			var out struct {
@@ -240,13 +266,18 @@ func (c *Client) Collect(ctx context.Context, cr Credentials) (Result, error) {
 			scope := "nova.limits[" + p.Name + "]"
 			// os_compute_api:limits ('@'): the token's own project.
 			if err := c.getJSON(ctx, nova+"/limits", tok, &out); err != nil {
+				missing(ServiceCompute)
 				res.Failures = append(res.Failures, Failure{Scope: scope, Err: err})
 			} else if vals, err := numbers(out.Limits.Absolute, "totalInstancesUsed", "totalCoresUsed", "totalRAMUsed"); err != nil {
+				missing(ServiceCompute)
 				res.Failures = append(res.Failures, Failure{Scope: scope, Err: err})
 			} else {
 				add("instances.count", "count", vals[0])
 				add("vcpu.used", "cores", vals[1])
 				add("ram.used", "MiB", vals[2])
+				if c.Resources != nil {
+					res.Listings[PartKey{p.ID, ServiceCompute}] = c.listServers(ctx, nova, tok, p.ID)
+				}
 			}
 		}
 		if cinder != "" {
@@ -255,36 +286,43 @@ func (c *Client) Collect(ctx context.Context, cr Credentials) (Result, error) {
 			}
 			scope := "cinder.quota[" + p.Name + "]"
 			if err := c.getJSON(ctx, cinder+"/os-quota-sets/"+url.PathEscape(p.ID)+"?usage=True", tok, &out); err != nil {
+				missing(ServiceVolume)
 				res.Failures = append(res.Failures, Failure{Scope: scope, Err: err})
 			} else {
 				var gb map[string]json.RawMessage
 				if raw, ok := out.QuotaSet["gigabytes"]; !ok || json.Unmarshal(raw, &gb) != nil {
+					missing(ServiceVolume)
 					res.Failures = append(res.Failures, Failure{Scope: scope, Err: errors.New("quota_set.gigabytes is not a usage object (usage=True not honoured?)")})
 				} else if vals, err := numbers(gb, "in_use"); err != nil {
+					missing(ServiceVolume)
 					res.Failures = append(res.Failures, Failure{Scope: scope, Err: err})
 				} else {
 					add("storage.used", "GiB", vals[0])
+					if c.Resources != nil {
+						res.Listings[PartKey{p.ID, ServiceVolume}] = c.listVolumes(ctx, cinder, tok, p.ID)
+					}
 				}
 			}
 		}
 		if neutron != "" {
 			var out struct {
-				FloatingIPs []struct {
-					ProjectID string `json:"project_id"`
-					TenantID  string `json:"tenant_id"`
-				} `json:"floatingips"`
+				FloatingIPs []floatingIP `json:"floatingips"`
 			}
 			if err := c.getJSON(ctx, neutron+"/v2.0/floatingips?project_id="+url.QueryEscape(p.ID), tok, &out); err != nil {
+				missing(ServiceNetwork)
 				res.Failures = append(res.Failures, Failure{Scope: "neutron.floatingips[" + p.Name + "]", Err: err})
 			} else {
-				n := 0
+				var own []floatingIP
 				for _, f := range out.FloatingIPs {
 					if f.ProjectID == p.ID || (f.ProjectID == "" && f.TenantID == p.ID) {
-						n++
+						own = append(own, f)
 					}
 				}
 				// Neutron answered, so 0 is a measurement.
-				add("floating_ips.count", "count", float64(n))
+				add("floating_ips.count", "count", float64(len(own)))
+				if c.Resources != nil {
+					res.Listings[PartKey{p.ID, ServiceNetwork}] = c.listFloatingIPs(own, p.ID)
+				}
 			}
 		}
 	}
@@ -548,6 +586,10 @@ func (c *Client) token(ctx context.Context, authURL string, cr Credentials, sc *
 }
 
 func (c *Client) do(ctx context.Context, method, url, token string, body any, v any) error {
+	return c.doWith(ctx, method, url, token, nil, body, v)
+}
+
+func (c *Client) doWith(ctx context.Context, method, url, token string, headers map[string]string, body any, v any) error {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -559,6 +601,9 @@ func (c *Client) do(ctx context.Context, method, url, token string, body any, v 
 	}
 	req.Header.Set("X-Auth-Token", token)
 	req.Header.Set("Accept", "application/json")
+	for k, h := range headers {
+		req.Header.Set(k, h)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

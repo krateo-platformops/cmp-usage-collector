@@ -38,6 +38,16 @@ type Metrics struct {
 	HealthStatus    *prometheus.GaugeVec
 	HealthCatalog   *prometheus.CounterVec
 
+	TagsNotSent       *prometheus.GaugeVec
+	Instance          *prometheus.GaugeVec
+	Resources         *prometheus.GaugeVec
+	OverLimit         *prometheus.GaugeVec
+	Held              *prometheus.GaugeVec
+	NotDelivered      *prometheus.CounterVec
+	ListExceedsTotal  *prometheus.CounterVec
+	WindowStoreErrors *prometheus.CounterVec
+	Events            *prometheus.CounterVec
+
 	SamplesPosted  prometheus.Counter
 	SamplesSkipped *prometheus.CounterVec
 }
@@ -84,7 +94,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, append(l, "cause")),
 		KubeconfigReads: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_kubeconfig_reads_total",
-			Help: "Times the child's vcluster kubeconfig was read (the child opened), by cause (missing, invalid, rotation). Zero in steady state: the reader credential lives in the parent.",
+			Help: "Times the child's vcluster kubeconfig was read (the child opened), by cause (missing, invalid, rotation; instance: to read the blueprint instance; event: to write Events about it). Zero in steady state: the reader credential lives in the parent.",
 		}, append(l, "cause")),
 		Bootstraps: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_reader_bootstraps_total",
@@ -142,6 +152,42 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "cmp_usage_collector_health_catalog_unavailable_total",
 			Help: "Health evaluations of an install whose catalog could not be read (its expected components are written Unknown), by reason.",
 		}, append(l, "reason")),
+		TagsNotSent: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_tags_not_sent",
+			Help: "Tags left out of the usage records in the last collection, by reason (reserved, key, value, duplicate, too_many).",
+		}, append(l, "reason")),
+		Instance: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_instance",
+			Help: "1 for what is known of the blueprint instance: known, none, ambiguous, refused or unknown (its windows are held).",
+		}, append(l, "state")),
+		Resources: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_resources",
+			Help: "Servers, volumes, snapshots and floating IPs with records of their own in the last collection.",
+		}, l),
+		OverLimit: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_parts_over_limit",
+			Help: "Totals of a project and service recorded as a whole because the tenant has more resources than the maximum.",
+		}, l),
+		Held: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_held_parts",
+			Help: "Measured totals (one project, service and window each) waiting for their tags or their instance.",
+		}, l),
+		NotDelivered: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_parts_not_delivered_total",
+			Help: "Held totals given up (held longer than 24 hours, or no room to keep them): usage missing from the costs.",
+		}, l),
+		ListExceedsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_list_exceeds_total_total",
+			Help: "Times the listed resources added up to more than the project's total, by service. In the current window the list counts; for a held window the total stays whole.",
+		}, append(l, "service")),
+		WindowStoreErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_window_store_errors_total",
+			Help: "Times the held windows could not be stored, or another process had stored them.",
+		}, l),
+		Events: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_events_total",
+			Help: "Events about the blueprint instance, by result (written, refused, failed).",
+		}, append(l, "result")),
 		SamplesPosted: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_samples_posted_total",
 			Help: "One-minute utilization sample rows posted (a monitoring series showback never rates).",
@@ -155,7 +201,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		reg.MustRegister(m.Collections, m.Failures, m.Records, m.Gaps, m.LastSuccess, m.Skipped, m.DiscoveryErrors,
 			m.CredentialMode, m.AdminReads, m.KubeconfigReads, m.Bootstraps, m.ReaderCall, m.Forbidden,
 			m.HostSignal, m.Reported, m.IntegrityFlag, m.Implausible, m.IntegrityErrors,
-			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog, m.SamplesPosted, m.SamplesSkipped)
+			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog, m.SamplesPosted, m.SamplesSkipped,
+			m.TagsNotSent, m.Instance, m.Resources, m.OverLimit, m.Held, m.NotDelivered, m.ListExceedsTotal, m.WindowStoreErrors, m.Events)
 	}
 	return m
 }

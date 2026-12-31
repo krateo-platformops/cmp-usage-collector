@@ -1,0 +1,123 @@
+suite: one record per resource
+templates:
+  - templates/deployment.yaml
+  - templates/rbac.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://x
+  health.enabled: false
+tests:
+  - it: is off by default and still names the instance's kind
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_RESOURCE_RECORDS
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_INSTANCE_RESOURCE
+            value: openstacks.composition.krateo.io
+  - it: gives no right on a ConfigMap while no list is named
+    template: templates/rbac.yaml
+    set:
+      collection.resourceRecords.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-tag-keys
+          any: true
+        not: true
+  - it: passes the settings on
+    template: templates/deployment.yaml
+    set:
+      collection.resourceRecords.enabled: true
+      collection.resourceRecords.maxPerTenant: 1200
+      collection.resourceRecords.metadataTagKeys: [owner, cost.center]
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_RESOURCE_RECORDS
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_RESOURCE_RECORDS_MAX
+            value: "1200"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_METADATA_TAG_KEYS
+            value: owner,cost.center
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_PUBLISHED_TAG_KEYS
+            value: krateo-system/tag-keys/keys
+  - it: may read that one ConfigMap and no other
+    template: templates/rbac.yaml
+    set:
+      collection.resourceRecords.enabled: true
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    asserts:
+      # ClusterRole and its binding, Namespace, then Role and RoleBinding of the store, of the list (5 and 6) and of the election.
+      - hasDocuments:
+          count: 9
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: t-cmp-usage-collector-tag-keys
+          any: true
+      - isKind:
+          of: Role
+        documentIndex: 5
+      - equal:
+          path: metadata.name
+          value: t-cmp-usage-collector-tag-keys
+        documentIndex: 5
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        documentIndex: 5
+      - isKind:
+          of: RoleBinding
+        documentIndex: 6
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+        documentIndex: 6
+      - equal:
+          path: roleRef.name
+          value: t-cmp-usage-collector-tag-keys
+        documentIndex: 6
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [configmaps]
+              resourceNames: [tag-keys]
+              verbs: [get]
+        documentIndex: 5
+  - it: refuses a list without a namespace
+    template: templates/rbac.yaml # rendered before the Deployment, which asks for the same
+    set:
+      collection.resourceRecords.enabled: true
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    asserts:
+      - failedTemplate:
+          errorPattern: publishedTagKeys.namespace is required
+  - it: refuses a key that is no tag key
+    set:
+      collection.resourceRecords.metadataTagKeys: ["a b"]
+    asserts:
+      - failedTemplate:
+          errorPattern: metadataTagKeys

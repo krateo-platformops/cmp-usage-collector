@@ -192,6 +192,9 @@ func (c *Client) Probe(ctx context.Context, cr Credentials) []ProbeCall {
 	nova, cinder, neutron := c.endpoints(cat, cr.Region, &Result{}, map[string]bool{})
 	if nova != "" {
 		record("nova.limits_own_project", true, true, c.getJSON(ctx, nova+"/limits", tok, &struct{}{}))
+		if c.Resources != nil {
+			record("nova.servers_own_project", true, true, c.getVersioned(ctx, nova+"/servers/detail?limit=1", tok, novaTagsVersion, &struct{}{}))
+		}
 		if other != "" {
 			record("nova.limits_other_project", false, false, c.getJSON(ctx, nova+"/limits?tenant_id="+url.QueryEscape(other), tok, &struct{}{}))
 		}
@@ -199,6 +202,10 @@ func (c *Client) Probe(ctx context.Context, cr Credentials) []ProbeCall {
 	}
 	if cinder != "" {
 		record("cinder.quota_usage_own_project", true, true, c.getJSON(ctx, cinder+"/os-quota-sets/"+url.PathEscape(own)+"?usage=True", tok, &struct{}{}))
+		if c.Resources != nil {
+			record("cinder.volumes_own_project", true, true, c.getJSON(ctx, cinder+"/volumes/detail?limit=1", tok, &struct{}{}))
+			record("cinder.snapshots_own_project", true, true, c.getJSON(ctx, cinder+"/snapshots/detail?limit=1", tok, &struct{}{}))
+		}
 		if other != "" {
 			record("cinder.quota_usage_other_project", false, false, c.getJSON(ctx, cinder+"/os-quota-sets/"+url.PathEscape(other)+"?usage=True", tok, &struct{}{}))
 		}

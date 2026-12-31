@@ -72,6 +72,22 @@ spec:
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_CAPACITY
               value: {{ .Values.collection.capacity | quote }}
+            - name: CMP_USAGE_COLLECTOR_INSTANCE_RESOURCE
+              value: {{ .Values.child.instanceResource | quote }}
+            {{- with .Values.collection.resourceRecords }}
+            {{- if .enabled }}
+            - name: CMP_USAGE_COLLECTOR_RESOURCE_RECORDS
+              value: "true"
+            - name: CMP_USAGE_COLLECTOR_RESOURCE_RECORDS_MAX
+              value: {{ .maxPerTenant | int | quote }}
+            - name: CMP_USAGE_COLLECTOR_METADATA_TAG_KEYS
+              value: {{ join "," .metadataTagKeys | quote }}
+            {{- if .publishedTagKeys.name }}
+            - name: CMP_USAGE_COLLECTOR_PUBLISHED_TAG_KEYS
+              value: {{ printf "%s/%s/%s" (required "collection.resourceRecords.publishedTagKeys.namespace is required with a name" .publishedTagKeys.namespace) .publishedTagKeys.name .publishedTagKeys.key | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_KEYSTONE_SERVICE
               value: {{ .Values.child.keystoneService | quote }}
             - name: CMP_USAGE_COLLECTOR_OPENRC_SECRET

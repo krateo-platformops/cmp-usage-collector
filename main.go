@@ -18,6 +18,7 @@ import (
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +34,7 @@ import (
 	"github.com/krateo-platformops/cmp-usage-collector/internal/integrity"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/store"
+	"github.com/krateo-platformops/cmp-usage-collector/internal/tags"
 )
 
 const (
@@ -80,6 +82,11 @@ func main() {
 	memSlack := flag.Float64("integrity-mem-slack-mib", env.Float64(e("INTEGRITY_MEM_SLACK_MIB"), 2048), "ram_underreported: allowed host memory on top, MiB.")
 	storTol := flag.Float64("integrity-storage-tolerance", env.Float64(e("INTEGRITY_STORAGE_TOLERANCE"), 0.1), "storage_exceeds_backing: allowed excess of storage.used over backing PVC capacity.")
 	consec := flag.Int("integrity-consecutive-windows", env.Int(e("INTEGRITY_CONSECUTIVE_WINDOWS"), 3), "Consecutive implausible windows before a check is flagged.")
+	instKind := flag.String("instance-resource", env.String(e("INSTANCE_RESOURCE"), "openstacks.composition.krateo.io"), "Kind of the blueprint instance an installation belongs to, as <plural>.<group>, in the installation's child namespace. Its UID is the composition_id of the records.")
+	rrOn := flag.Bool("resource-records", env.Bool(e("RESOURCE_RECORDS"), false), "One usage record per server, volume, snapshot and floating IP, with its own tags; the project's record carries the rest of the total.")
+	rrMax := flag.Int("resource-records-max", env.Int(e("RESOURCE_RECORDS_MAX"), 300), "Most resources of one tenant with records of their own; what does not fit stays in the project's total.")
+	rrKeys := flag.String("metadata-tag-keys", env.String(e("METADATA_TAG_KEYS"), ""), "Metadata keys of servers, volumes and snapshots that are tags, comma-separated. Nothing else is taken from metadata.")
+	rrPublished := flag.String("published-tag-keys", env.String(e("PUBLISHED_TAG_KEYS"), ""), "ConfigMap key with more such keys, as <namespace>/<name>/<key>. Empty: none.")
 	samplesOn := flag.Bool("samples", env.Bool(e("SAMPLES"), false), "Also post one-minute utilization samples of each OpenStack installation (POST /v1/samples), a monitoring series showback never rates; the billing window is unchanged. Needs a showback that announces usageSamples.")
 	samplesConc := flag.Int("samples-concurrency", env.Int(e("SAMPLES_CONCURRENCY"), 4), "Installations read at once by the sample loop.")
 	healthOn := flag.Bool("health", env.Bool(e("HEALTH"), false), "Emit the service contract's health rows (ClickHouse health_records).")
@@ -124,6 +131,15 @@ func main() {
 	}
 	if *readerStoreNS == "" {
 		fail(fmt.Errorf("%s_READER_STORE_NAMESPACE is empty", envVarPrefix), "the reader credential store namespace is required")
+	}
+
+	instRes := schema.ParseGroupResource(*instKind)
+	if instRes.Group == "" || instRes.Resource == "" {
+		fail(fmt.Errorf("%q", *instKind), "instance-resource must be <plural>.<group>")
+	}
+	rr, err := resourceRecords(*rrOn, *rrMax, *rrKeys, *rrPublished)
+	if err != nil {
+		fail(err, "resource records")
 	}
 
 	var integCfg *integrity.Config
@@ -206,7 +222,8 @@ func main() {
 			Reader: collector.ReaderConfig{Username: *readerUser, DomainID: *readerDomain, Role: *readerRole,
 				OpenRCSecret: *openrc, RotationPeriod: *rotation},
 			Integrity: integCfg, IntegrityServiceName: serviceName,
-			Health: healthCfg, // nil when health is off
+			Health:   healthCfg, // nil when health is off
+			Instance: instRes, ResourceRecords: rr,
 		},
 		Sink:    &showback.Client{BaseURL: *showbackURL, TokenFile: *showbackTokenFile, HTTP: &http.Client{Timeout: *httpTimeout}},
 		HTTP:    &http.Client{Timeout: *httpTimeout, CheckRedirect: noRedirects},
@@ -254,7 +271,8 @@ func main() {
 		Parent: mgr.GetAPIReader(), KubeconfigSecretPrefix: *kcPrefix, KubeconfigKey: *kcKey, Timeout: *httpTimeout,
 	}
 	// The reader credentials, in the parent: uncached named reads, writes straight to the API.
-	col.Readers = &store.SecretStore{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: *readerStoreNS}
+	secrets := &store.SecretStore{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: *readerStoreNS}
+	col.Readers, col.Windows = secrets, secrets
 	// Pods, PVCs and pod metrics of one tenant namespace, read once per window: uncached.
 	col.Host = mgr.GetAPIReader()
 	if err := mgr.Add(col); err != nil {
@@ -299,6 +317,31 @@ func main() {
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		fail(err, "manager stopped")
 	}
+}
+
+// resourceRecords checks the settings of the records per resource.
+func resourceRecords(on bool, most int, keys, published string) (collector.ResourceRecordsConfig, error) {
+	rr := collector.ResourceRecordsConfig{Enabled: on, MaxPerTenant: most}
+	if most < 1 || most > 5000 {
+		return rr, fmt.Errorf("the maximum per tenant is %d, not 1 to 5000", most)
+	}
+	for i, k := range strings.Split(keys, ",") {
+		if k = strings.TrimSpace(k); k == "" {
+			continue
+		}
+		if !tags.ValidKey(k) || tags.Reserved[k] {
+			return rr, fmt.Errorf("metadata tag key number %d is not a tag key, or is reserved", i+1)
+		}
+		rr.MetadataKeys = append(rr.MetadataKeys, k)
+	}
+	if published != "" {
+		p := strings.Split(published, "/")
+		if len(p) != 3 || p[0] == "" || p[1] == "" || p[2] == "" {
+			return rr, fmt.Errorf("published tag keys %q is not <namespace>/<name>/<key>", published)
+		}
+		rr.Published = &collector.PublishedKeys{Namespace: p[0], Name: p[1], Key: p[2]}
+	}
+	return rr, nil
 }
 
 // defaultExpected: the OpenStack-Helm services the blueprint deploys, by the child Service that

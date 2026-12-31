@@ -75,6 +75,8 @@ type Store interface {
 	Get(ctx context.Context, k Key) (data map[string][]byte, annotations map[string]string, err error)
 	// Put creates or replaces the credential. ann is merged over the identity annotations.
 	Put(ctx context.Context, k Key, data map[string][]byte, ann map[string]string) error
+	// Annotate sets annotations on a stored credential without touching the credential.
+	Annotate(ctx context.Context, k Key, ann map[string]string) error
 }
 
 // SecretStore keeps the credentials as Secrets in Namespace. Reader must be uncached (the
@@ -139,6 +141,29 @@ func (s *SecretStore) Put(ctx context.Context, k Key, data map[string][]byte, an
 	}
 	for l, v := range labels {
 		cur.Labels[l] = v
+	}
+	if err := s.Writer.Update(ctx, &cur, client.FieldOwner(fieldManager)); err != nil {
+		return fmt.Errorf("%w: update %s/%s: %v", ErrUnavailable, s.Namespace, name, err)
+	}
+	return nil
+}
+
+// Annotate implements Store. A credential replaced meanwhile makes the update fail (ErrUnavailable), never the other way round.
+func (s *SecretStore) Annotate(ctx context.Context, k Key, ann map[string]string) error {
+	name := Name(k)
+	var cur corev1.Secret
+	if err := s.Reader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: name}, &cur); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("%w: %s/%s", ErrMissing, s.Namespace, name)
+		}
+		return fmt.Errorf("%w: read %s/%s: %v", ErrUnavailable, s.Namespace, name, err)
+	}
+	defer clear(cur.Data)
+	if !k.matches(cur.Annotations) {
+		return fmt.Errorf("%w: %s/%s belongs to another installation", ErrMissing, s.Namespace, name)
+	}
+	for a, v := range ann {
+		cur.Annotations[a] = v
 	}
 	if err := s.Writer.Update(ctx, &cur, client.FieldOwner(fieldManager)); err != nil {
 		return fmt.Errorf("%w: update %s/%s: %v", ErrUnavailable, s.Namespace, name, err)

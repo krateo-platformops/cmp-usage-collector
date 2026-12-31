@@ -84,6 +84,30 @@ These statements are `health.MigrationSQL("cmp", "health_records")`; a test runs
 legacy table and checks that rows and record ids are preserved. For another database or table
 name, substitute them. Then restart the collector: its bootstrap finds `blueprint` and writes.
 
+## Records per resource
+
+`collection.resourceRecords.enabled: true` gives every server, volume, snapshot and floating IP
+records of its own, with its tags. A project's sum stays the same. Count the rows first: per window
+(5 minutes) three for a server, one for each other resource and five for a project, so 300
+resources, a third of them servers, make about 145,000 rows a day.
+
+**Going back to a release without this setting** (0.14.2 or earlier):
+
+1. set `collection.resourceRecords.enabled: false`;
+2. wait until the next window has started and `/status` shows it `complete` (at most about 6 minutes);
+3. roll back.
+
+An earlier release writes the whole total on the project's record, next to the resources' records it
+does not know. If you roll back without steps 1 and 2, the current window counts twice.
+
+**What can be wrong by at most one window.** If the process is killed between sending a window and
+noting that it was sent, the next one reads the window again. A resource deleted in between then
+counts in that window next to the total read later. Every other restart leaves the window alone.
+
+**Do not run two collectors at once.** Only the leader collects (`controller.leaderElection`). Of
+two processes that store waiting totals, one is refused and reads again; what they send twice has
+the same record ids.
+
 ## Watch it
 
 ```sh
@@ -97,8 +121,16 @@ kubectl -n krateo-system get --raw /api/v1/namespaces/krateo-system/services/cmp
 - `cmp_usage_collector_last_success_timestamp_seconds`: staleness per child.
 - `cmp_usage_collector_credential_mode{mode="reader"}` should be 1 for every child in steady
   state, and `cmp_usage_collector_admin_credential_reads_total` and
-  `cmp_usage_collector_kubeconfig_reads_total` should grow only on rotation (daily). A
+  `cmp_usage_collector_kubeconfig_reads_total` should grow only on rotation (daily); the second
+  also when an Event is written (`cause="event"`) or an instance is looked up (`cause="instance"`). A
   growing `cause="invalid"` means something keeps breaking the reader.
+- `cmp_usage_collector_parts_not_delivered_total`: usage that was kept too long and is missing from
+  the costs. Alert on it. `cmp_usage_collector_held_parts` shows it building up.
+- `cmp_usage_collector_instance{state="unknown"}`: the child cannot be asked for its `Openstack`
+  object; the totals wait.
+- `cmp_usage_collector_tags_not_sent`, `cmp_usage_collector_parts_over_limit` and
+  `cmp_usage_collector_list_exceeds_total_total`: tags left out, totals kept whole because of
+  `maxPerTenant`, and lists that added up to more than the project's total.
 - `cmp_usage_collector_health_writes_total{result="failed"}` and `/status` `health.lastReason`:
   health rows not reaching ClickHouse (`clickhouse_unreachable`, `clickhouse_refused`: user or
   grants, `clickhouse_bootstrap`); the `<release>-health-writes` Alert fires on it.
