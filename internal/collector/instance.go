@@ -133,7 +133,7 @@ func (c *Collector) refreshPublished(ctx context.Context) {
 // condition is something to report on the instance. mark is empty while it does not hold; otherwise it changes when the content does.
 type condition struct {
 	key, mark, raised, cleared, message string
-	ended                               string // the message when it no longer holds; empty: the usual one
+	ended                               string // the message when it no longer holds: it names what is over
 }
 
 func windowsText(w *WholeParts) string {
@@ -148,8 +148,15 @@ func windowsText(w *WholeParts) string {
 // nothing else is said to have started, changed or ended.
 func (c *Collector) conditions(st *InstallState, f findings, all bool) []condition {
 	var out []condition
-	add := func(key, raised, cleared, mark, message string) {
-		out = append(out, condition{key: key, mark: mark, raised: raised, cleared: cleared, message: message})
+	add := func(key, raised, cleared, mark, message, ended string) {
+		out = append(out, condition{key: key, mark: mark, raised: raised, cleared: cleared, message: message, ended: ended})
+	}
+	// The end of a condition that only records per resource can have may be that they were switched off.
+	sent, readable, fits := "All tags are sent again.", "The tags of all services can be read again.", "All resources are recorded one by one again."
+	if !c.Cfg.ResourceRecords.Enabled {
+		sent = "All tags of the projects are sent again."
+		readable = "Resources are no longer recorded one by one, so their tags are not read any more."
+		fits = "Resources are no longer recorded one by one, so the maximum does not apply any more."
 	}
 	mark := ""
 	if f.dropped.Total() > 0 {
@@ -161,7 +168,7 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 		mark = strings.Join(parts, ", ")
 	}
 	add("tags", "UsageTagsNotSent", "UsageTagsSent", mark, fmt.Sprintf("Some tags are left out of the usage records (%s). Reasons: reserved = a key of the platform; key = not letters, digits, dots, - and _ up to 63; "+
-		"value = longer than %d or not plain text; duplicate = the same key twice; too_many = more than %d on one resource.", mark, tags.MaxValueLen, tags.MaxPerRecord))
+		"value = longer than %d or not plain text; duplicate = the same key twice; too_many = more than %d on one resource.", mark, tags.MaxValueLen, tags.MaxPerRecord), sent)
 	var svc []string
 	for s := range f.unreadable {
 		svc = append(svc, s)
@@ -169,14 +176,14 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 	sort.Strings(svc)
 	mark = strings.Join(svc, ", ")
 	add("unreadable", "UsageTagsUnreadable", "UsageTagsReadable", mark,
-		fmt.Sprintf("The tags of these services cannot be read: %s. Their usage is kept and sent once they can; after %s it is recorded as a whole on the project.", mark, holdFor))
+		fmt.Sprintf("The tags of these services cannot be read: %s. Their usage is kept and sent once they can; after %s it is recorded as a whole on the project.", mark, holdFor), readable)
 	mark = ""
 	if f.over > 0 {
 		mark = fmt.Sprint(f.over)
 	}
 	add("limit", "UsageResourceLimit", "UsageResourceLimitCleared", mark,
 		fmt.Sprintf("More resources than the platform records one by one (%d per tenant): %s totals of a project and service are recorded as a whole, without the tags of their resources. No usage is missing.",
-			c.Cfg.ResourceRecords.MaxPerTenant, mark))
+			c.Cfg.ResourceRecords.MaxPerTenant, mark), fits)
 	mark = ""
 	if st.loop.lost > 0 {
 		mark = "lost"
@@ -184,7 +191,7 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 	if !all {
 		out = nil
 	}
-	whole, msg, ended := "", "", ""
+	whole, msg, ended := "", "", fmt.Sprintf("Tenant %s: no further usage had to be recorded as a whole.", st.Tenant)
 	if w := st.loop.whole; w != nil {
 		whole = "whole"
 		msg = fmt.Sprintf("Tenant %s: the tags of the resources could not be read in time. The usage of the window %s is recorded as a whole on its project, without them, and is not split later. No usage is missing.",
@@ -192,9 +199,9 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 	} else if w := st.loop.win.Whole; w != nil {
 		ended = fmt.Sprintf("Tenant %s: no further usage had to be recorded as a whole. The windows recorded so far: %s.", st.Tenant, windowsText(w))
 	}
-	add("whole", "UsageNotSplit", "UsageSplitAgain", whole, msg)
-	out[len(out)-1].ended = ended
-	add("lost", "UsageNotDelivered", "UsageDeliveredAgain", mark, "Usage that was held is lost and is missing from the costs.")
+	add("whole", "UsageNotSplit", "UsageSplitAgain", whole, msg, ended)
+	add("lost", "UsageNotDelivered", "UsageDeliveredAgain", mark, "Usage that was held is lost and is missing from the costs.",
+		"No further usage was lost. What was lost before stays missing from the costs.")
 	return out
 }
 
@@ -246,10 +253,7 @@ func (c *Collector) report(ctx context.Context, ch discovery.Child, in discovery
 		h := sha256.Sum256([]byte(inst.uid + "\x00" + cd.key + "\x00" + cd.mark + "\x00" + ws.Format(time.RFC3339)))
 		e := child.Event{Instance: *target, Name: "cuc-" + hex.EncodeToString(h[:10]), Warning: true, Reason: cd.raised, Message: cd.message, Time: c.now()}
 		if cd.mark == "" {
-			e.Warning, e.Reason, e.Message = false, cd.cleared, "The condition reported before no longer holds."
-			if cd.ended != "" {
-				e.Message = cd.ended
-			}
+			e.Warning, e.Reason, e.Message = false, cd.cleared, cd.ended
 		}
 		err := sess.CreateEvent(ctx, e)
 		switch {

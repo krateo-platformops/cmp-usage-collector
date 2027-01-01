@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The Event that ends a condition on the `Openstack` object says what is over**, for example "All tags are sent again." for `UsageTagsNotSent`. Until now all of them had the same general sentence. Reasons, types and the moment they are written are unchanged.
+
 ## 0.15.0
 
 - **The usage records of OpenStack carry the blueprint instance they belong to** (`compositionId`). It is the UID of the `Openstack` object in the installation's namespace of the child (`child.instanceResource`), read when the child is opened to create or rotate the reader, and once after this upgrade. The record ids stay as they were, so the window in which you upgrade is replaced, not counted twice. No object, several, or a child that refuses: the records are sent without an instance and `/status` says why. With `collection.resourceRecords` off (the default) the records are as in 0.14.x, plus `compositionId`, and without the reserved tag keys named below. They are sent at the same moment: no record waits for the instance. While the child cannot be asked, the records carry none; once it can, the current window's are sent once more with it, under the same ids.
