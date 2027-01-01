@@ -118,7 +118,8 @@ func main() {
 	}
 	f.Log = log.New(os.Stdout, "", log.LstdFlags)
 	log.Printf("fake openstack: %d projects, %d domains, admin %q", len(f.Projects), len(f.Domains), os.Getenv("OS_USERNAME"))
-	ctl := &http.Server{Addr: ":8081", Handler: control(f), ReadHeaderTimeout: 10 * time.Second}
+	ctl := &http.Server{Addr: ":8081", Handler: control(f), ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { log.Fatal(ctl.ListenAndServe()) }()
 	log.Fatal(http.ListenAndServe(":8080", f))
 }
