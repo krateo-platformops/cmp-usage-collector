@@ -60,6 +60,8 @@ type Config struct {
 	// RequestDefaults turns on the parent's LimitRange defaults for a container that states no request (docs/child-reader.md,
 	// "Requests the parent adds"). Off: nothing is read and every figure is what it was.
 	RequestDefaults bool
+	// OrderTags puts the tags of a child's compositions on their compute records and ledger entries (ordertags.go). Off: no label is read.
+	OrderTags bool
 	// DryRun computes and logs, posts nothing.
 	DryRun bool
 	// Since is the instant this process became the sampler (it acquired the lease): nothing before it is this process's to account
@@ -182,6 +184,7 @@ type Reader struct {
 	absent      map[types.UID]int   // listings in a row that did not list a known child (a removal needs two, unless it was seen deleting)
 	gates       map[string]*logGate // conditions that last: logged at first, then once an hour
 	status      map[string]meterStatus
+	orderTags   orderTagState
 	sem         chan struct{}
 	wg          sync.WaitGroup
 }
@@ -385,6 +388,7 @@ func (r *Reader) refresh(ctx context.Context) {
 		r.applyKinds(kinds, unreadable)
 	}
 	r.refreshRequestDefaults(ctx, now)
+	r.refreshOrderTags(ctx, now)
 	r.mu.Lock()
 	r.lastRefresh = now
 	tenants := make([]string, 0, len(r.closing))
@@ -779,7 +783,10 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 		}
 	}
 	obs = append(obs, progObs...)
+	orderTags, ledgerTags, ledgerTagsKnown, left := r.orderTagsOf(snap.comps)
+	r.noteLeftOut(child, left, now)
 	st.mu.Lock()
+	st.acc.Tags = orderTags
 	st.acc.Add(now, obs, pvcs)
 	closed, gaps := st.acc.Take(now, r.Cfg.Grace, r.Cfg.MaxLate)
 	st.pending = append(st.pending, closed...)
@@ -801,6 +808,7 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	if ext.extractFailed > 0 {
 		r.Metrics.extractFailed(ext.extractFailed)
 	}
+	r.tagLedger(&ext, orderTags, ledgerTags, ledgerTagsKnown)
 	extOK := r.syncLedger(ctx, child.Tenant, ext, now)
 
 	r.Metrics.poll(showback.StatusOK)

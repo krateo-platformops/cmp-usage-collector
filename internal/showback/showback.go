@@ -325,3 +325,33 @@ func (c *Client) CheckUsageSamples(ctx context.Context) error {
 	}
 	return err
 }
+
+// ResourceTagsFloor is the first showback release that announces resourceTags in GET /v1/capabilities. It is no requirement of the chart:
+// against an older one the collector sends ledger entries without tags.
+const ResourceTagsFloor = "0.17.0"
+
+// ResourceTagsBelowFloorError says showback does not take tags on a ledger entry.
+type ResourceTagsBelowFloorError struct{ Detail string }
+
+func (e *ResourceTagsBelowFloorError) Error() string {
+	return "showback does not take tags on ledger entries (GET /v1/capabilities does not announce resourceTags): " + e.Detail + "; that needs showback " + ResourceTagsFloor + " or later"
+}
+
+// CheckResourceTags asks showback whether a ledger entry may carry tags. nil: it may. *ResourceTagsBelowFloorError: it definitely may
+// not (404, or no resourceTags). Any other error: showback could not be asked.
+func (c *Client) CheckResourceTags(ctx context.Context) error {
+	var caps struct {
+		ResourceTags bool `json:"resourceTags"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &caps)
+	var perm *PermanentError
+	switch {
+	case err == nil && caps.ResourceTags:
+		return nil
+	case err == nil:
+		return &ResourceTagsBelowFloorError{Detail: "resourceTags is not announced"}
+	case errors.As(err, &perm) && perm.Status == http.StatusNotFound:
+		return &ResourceTagsBelowFloorError{Detail: "HTTP 404"}
+	}
+	return err
+}

@@ -88,6 +88,7 @@ func main() {
 	useFigures := fs.String("child-reader-use-figures", env.String(e("CHILD_READER_USE_FIGURES"), childreader.UseOff), "Child reader: figures of use (metrics.k8s.io). off: requests only, not asked for; report: read and shown, requests billed; bill: the larger of request and use.")
 	ceilCPU := fs.String("child-reader-use-ceiling-cpu", env.String(e("CHILD_READER_USE_CEILING_CPU"), ""), "Child reader: the most CPU a container without a limit is counted as using (a quantity). Required with use figures billed.")
 	ceilMem := fs.String("child-reader-use-ceiling-memory", env.String(e("CHILD_READER_USE_CEILING_MEMORY"), ""), "Child reader: the most memory a container without a limit is counted as using (a quantity). Required with use figures billed.")
+	orderTags := fs.String("child-reader-order-tag-keys", env.String(e("CHILD_READER_ORDER_TAG_KEYS"), ""), "Child reader: put the labels of a child's compositions on their costs as tags, for the keys listed in this ConfigMap key of this cluster, <namespace>/<name>/<key>. Empty: off, no label is read.")
 	platformSel := fs.String("child-reader-platform-selectors", env.String(e("CHILD_READER_PLATFORM_SELECTORS"), ""), "Child reader: JSON list of label selectors of the programs that run for a child on this cluster, in its composition's namespace; counted on the child's platform line. Empty: none are read.")
 	platformBP := fs.String("child-platform-blueprint", env.String(e("CHILD_READER_PLATFORM_BLUEPRINT"), "selfservice-krateo"), "Blueprint the child's own pods are attributed to.")
 	// sandbox
@@ -126,6 +127,10 @@ func main() {
 		fail(err, "invalid configuration")
 	}
 	selectors, err := childreader.ParseSelectors(*platformSel)
+	if err != nil {
+		fail(err, "invalid configuration")
+	}
+	tagKeys, err := childreader.ParseTagKeysRef(*orderTags)
 	if err != nil {
 		fail(err, "invalid configuration")
 	}
@@ -180,8 +185,8 @@ func main() {
 			}
 			r := &childreader.Reader{
 				Cfg: childreader.Config{Org: *org, Source: *source, Poll: *poll, Jitter: *jitter, Refresh: *refresh, Concurrency: *concurrency,
-					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures, PlatformSelectors: selectors, UseCeiling: ceiling},
-				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index, SpecFields: childreader.SpecFields(selectors)},
+					Window: *interval, SampleWindow: sampleWindow, Grace: *grace, MaxLate: *maxLate, PlatformNamespaces: strings.Split(*platformNSList, ","), PlatformNamespace: *platformNS, PlatformBlueprint: *platformBP, DryRun: *dryRun, Since: since, Tenure: tenure, RequestDefaults: *requestDefaults, UseFigures: *useFigures, PlatformSelectors: selectors, UseCeiling: ceiling, OrderTags: tagKeys != nil},
+				Parent:  &childreader.KubeParent{CS: cs, Dyn: dyn, Disc: cs.Discovery(), Kind: *compKind, RecordsNamespace: *indexNS, RecordsOff: !*index, SpecFields: childreader.SpecFields(selectors), TagKeysFrom: tagKeys},
 				Open:    childreader.KubeOpener{Timeout: *childTimeout, QPS: 5, Burst: 10},
 				Sink:    sink,
 				Log:     log.WithName("child-reader"),

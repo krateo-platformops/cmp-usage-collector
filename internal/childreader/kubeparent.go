@@ -43,6 +43,8 @@ type KubeParent struct {
 	RecordsOff bool
 	// SpecFields are the composition spec fields kept on a Child (see SpecFields).
 	SpecFields []string
+	// TagKeysFrom is the published list of tag keys (order tags on), else nil.
+	TagKeysFrom *TagKeysRef
 }
 
 func (p *KubeParent) kind() string {

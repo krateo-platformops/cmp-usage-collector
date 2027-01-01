@@ -1,6 +1,7 @@
 package childreader
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"time"
@@ -22,6 +23,8 @@ const (
 type desired struct {
 	rev       showback.ResourceRevision
 	deletedAt *time.Time
+	// keepTags: the tags are not known now, so those of the open row stay.
+	keepTags bool
 }
 
 // externalSnapshot is what the child holds, as ledger rows, plus the observed denominator.
@@ -128,15 +131,10 @@ func buildExternal(tenant, org string, child Child, comps []unstructured.Unstruc
 
 func sameRevision(a, b showback.ResourceRevision) bool {
 	if a.Unit != b.Unit || a.Blueprint != b.Blueprint || a.BlueprintVersion != b.BlueprintVersion ||
-		a.CompositionID != b.CompositionID || math.Abs(a.Quantity-b.Quantity) > 1e-9 || len(a.Attributes) != len(b.Attributes) {
+		a.CompositionID != b.CompositionID || math.Abs(a.Quantity-b.Quantity) > 1e-9 || !maps.Equal(a.Attributes, b.Attributes) {
 		return false
 	}
-	for k, v := range a.Attributes {
-		if bv, ok := b.Attributes[k]; !ok || bv != v {
-			return false
-		}
-	}
-	return true
+	return maps.Equal(a.Tags, b.Tags)
 }
 
 // diffLedger compares the desired rows with showback's open rows and returns the revisions to
@@ -144,7 +142,7 @@ func sameRevision(a, b showback.ResourceRevision) bool {
 // the snapshot is ended, which is only true when the snapshot saw everything.
 //
 //   - new object: revision_start = max(creationTimestamp, the 5-minute window floor of now);
-//   - changed (quantity, unit, attributes, blueprint): a new revision starting now, and never at or before the open revision's start
+//   - changed (quantity, unit, attributes, blueprint, tags): a new revision starting now, and never at or before the open revision's start
 //     (max(now, open start + 1 ms));
 //   - object with a deletionTimestamp: the same key re-sent with ended_at = deletionTimestamp;
 //   - open row the snapshot no longer lists: ended now, ended_estimated.
@@ -164,6 +162,9 @@ func diffLedger(rows []desired, open []showback.ResourceRevision, now time.Time,
 		k := d.rev.Key()
 		seen[k] = true
 		o, isOpen := openBy[k]
+		if d.keepTags && isOpen {
+			d.rev.Tags = o.Tags
+		}
 		switch {
 		case d.deletedAt != nil:
 			if isOpen {

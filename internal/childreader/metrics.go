@@ -31,6 +31,9 @@ type Metrics struct {
 	visible     *prometheus.GaugeVec
 	above       *prometheus.GaugeVec
 	cut         *prometheus.GaugeVec
+	tagKeys     prometheus.Gauge
+	tagLedger   prometheus.Gauge
+	tagsLeft    *prometheus.CounterVec
 }
 
 // NewMetrics registers the counters on reg (nil registers nothing).
@@ -40,7 +43,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		children:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_children", Help: "Compositions that stand for a tenant child."}),
 		defs:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_meter_definitions", Help: "Valid MeterDefinitions in use."}),
 		defsInvalid: prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_meter_definitions_invalid", Help: "MeterDefinitions skipped because they do not parse."}),
-		refreshF:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_refresh_failures_total", Help: "Failed or doubtful reads of the parent: platform_programs, platform_programs_shared, platform_programs_none, children, meterdefinitions, records, records_empty (read empty where it was not, kept), records_partial (records not readable now, kept), children_unlabelled (a known child listed without its tenant label, kept), children_shrunk (a known child missing from one listing, kept until the next confirms)."}, []string{"what"}),
+		refreshF:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_refresh_failures_total", Help: "Failed or doubtful reads of the parent: platform_programs, platform_programs_shared, platform_programs_none, children, meterdefinitions, records, records_empty (read empty where it was not, kept), records_partial (records not readable now, kept), children_unlabelled (a known child listed without its tenant label, kept), children_shrunk (a known child missing from one listing, kept until the next confirms), limitranges, tag_keys (the list of tag keys), resource_tags (showback could not be asked whether ledger entries take tags)."}, []string{"what"}),
 		postF:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_post_failures_total", Help: "Failed calls to showback."}, []string{"kind"}),
 		windows:     prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_windows_written_total", Help: "Compute windows posted."}),
 		records:     prometheus.NewCounter(prometheus.CounterOpts{Name: "child_reader_records_posted_total", Help: "Compute usage records posted."}),
@@ -54,9 +57,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		visible:     prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_use_figures_children", Help: "Children by how many of their running programs had a use figure in the last snapshot: all, some, none. Without a figure a program is counted on its requests. A child with nothing running, or whose snapshot failed, is in none of the three."}, []string{"visible"}),
 		above:       prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_use_above_requests", Help: "By how much the larger of request and use was above the request alone in the last snapshot, per tenant (useFigures report or bill): resource cpu in cores, memory in GiB."}, []string{"tenant", "resource"}),
 		cut:         prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "child_reader_use_cut", Help: "Use of the last snapshot that was not counted because it was above a container's limit or the ceiling, per tenant: resource cpu in cores, memory in GiB."}, []string{"tenant", "resource"}),
+		tagKeys:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_order_tag_keys", Help: "Keys of the published list of tag keys in use (orderTags on)."}),
+		tagLedger:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "child_reader_order_tags_on_ledger", Help: "1 while the tags of orders are also put on ledger entries (orderTags on and showback announces resourceTags), else 0."}),
+		tagsLeft:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "child_reader_order_tags_left_out_total", Help: "Labels whose key is on the list of tag keys but that were not sent as a tag, counted at every snapshot, by reason: value (empty, too long or not text), too_many (more than the limit per order)."}, []string{"reason"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.cut, m.above, m.visible, m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB, m.reqDefaults)
+		reg.MustRegister(m.tagKeys, m.tagLedger, m.tagsLeft, m.cut, m.above, m.visible, m.samplesW, m.samplesSkip, m.polls, m.children, m.defs, m.defsInvalid, m.refreshF, m.postF, m.windows, m.records, m.gapsC, m.revs, m.extractF, m.metricsFB, m.reqDefaults)
 	}
 	return m
 }
@@ -96,4 +102,17 @@ func (m *Metrics) setAbove(above, cut map[string][2]float64) {
 			vec.WithLabelValues(tenant, "memory").Set(v[1])
 		}
 	}
+}
+
+func (m *Metrics) setOrderTags(keys int, ledger bool) {
+	m.tagKeys.Set(float64(keys))
+	v := 0.
+	if ledger {
+		v = 1
+	}
+	m.tagLedger.Set(v)
+}
+
+func (m *Metrics) orderTagsLeft(reason string, n int) {
+	m.tagsLeft.WithLabelValues(reason).Add(float64(n))
 }

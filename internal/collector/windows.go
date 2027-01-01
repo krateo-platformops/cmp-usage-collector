@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -619,10 +618,8 @@ func (c *Collector) resourceOptions() *openstack.ResourceOptions {
 // ParseTagKeys reads a published key list. An entry that is no tag key, or is reserved, is left out.
 func ParseTagKeys(raw string) map[string]bool {
 	out := map[string]bool{}
-	for _, k := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' }) {
-		if tags.ValidKey(k) && !tags.Reserved[k] {
-			out[k] = true
-		}
+	for _, k := range tags.KeyList(raw) {
+		out[k] = true
 	}
 	return out
 }

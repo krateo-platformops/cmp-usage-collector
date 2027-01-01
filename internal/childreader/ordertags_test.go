@@ -1,0 +1,462 @@
+package childreader
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/krateo-platformops/cmp-usage-collector/internal/showback"
+)
+
+// tagParent is a fake parent that can also read the list of tag keys.
+type tagParent struct {
+	*fakeParent
+	mu    sync.Mutex
+	keys  []string
+	err   error
+	reads int
+}
+
+func (p *tagParent) TagKeys(context.Context) ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reads++
+	return p.keys, p.err
+}
+
+// tagSink is a fake showback that is asked whether a ledger entry may carry tags. One that does not take them refuses an entry that has
+// some, as the real one does (an unknown field).
+type tagSink struct {
+	*fakeSink
+	mu      sync.Mutex
+	err     error
+	asked   int
+	refused int
+}
+
+func (s *tagSink) CheckResourceTags(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked++
+	return s.err
+}
+
+func (s *tagSink) PostResources(ctx context.Context, revs []showback.ResourceRevision) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range revs {
+		if len(r.Tags) > 0 && errors.Is(s.err, tooOld) {
+			s.refused++
+			return &showback.PermanentError{Status: 400, Body: `unknown field "tags"`}
+		}
+	}
+	return s.fakeSink.PostResources(ctx, revs)
+}
+
+var tooOld error = &showback.ResourceTagsBelowFloorError{Detail: "resourceTags is not announced"}
+
+func labelled(u unstructured.Unstructured, labels map[string]string) unstructured.Unstructured {
+	u.SetLabels(labels)
+	return u
+}
+
+func tagEnv(t *testing.T, on bool, keys ...string) (*env, *tagParent, *tagSink) {
+	t.Helper()
+	e := newEnv(t)
+	tp, ts := &tagParent{fakeParent: e.parent, keys: keys}, &tagSink{fakeSink: e.sink}
+	e.r.Parent, e.r.Sink, e.r.Cfg.OrderTags = tp, ts, on
+	e.parent.kinds = map[string]KindEntry{"WebApp": {Blueprint: "web-app"}}
+	e.parent.defs = []MeterDefinition{{Name: "a-repo", Metric: "git.repository", Unit: "repository", Group: "git.example", Kind: "Repo", Quantity: Quantity{Value: 1}}}
+	return e, tp, ts
+}
+
+// order puts one order into a child: a composition with the labels, a program of 1 core and 2 GiB, and a repository.
+func order(api *fakeAPI, id string, labels map[string]string) {
+	api.comps = append(api.comps, labelled(composition("WebApp", "app-"+id, id, "v1-0-0"), labels))
+	api.pods = append(api.pods, pod("apps", "pod-"+id, map[string]string{CompositionIDLabel: id}, "1", "2Gi", t0.Add(-time.Hour)))
+	api.objs["git.example/Repo"] = append(api.objs["git.example/Repo"], managed("git.example", "Repo", "repo-"+id, "repo-"+id, id, nil))
+}
+
+// keep makes the posted revisions the open rows of showback, as its ledger does, and returns what was posted since the last call.
+func keep(e *env, tenant string) map[string]showback.ResourceRevision {
+	e.sink.mu.Lock()
+	defer e.sink.mu.Unlock()
+	posted := map[string]showback.ResourceRevision{}
+	byKey := map[string]showback.ResourceRevision{}
+	for _, r := range e.sink.open[tenant] {
+		byKey[r.Key()] = r
+	}
+	for _, r := range e.sink.revs {
+		if r.Tenant == tenant {
+			posted[r.ResourceID] = r
+			byKey[r.Key()] = r
+		}
+	}
+	e.sink.revs = nil
+	e.sink.open[tenant] = nil
+	for _, r := range byKey {
+		if r.Open() {
+			e.sink.open[tenant] = append(e.sink.open[tenant], r)
+		}
+	}
+	return posted
+}
+
+func cpuRow(t *testing.T, e *env, tenant, id string, window time.Time) showback.UsageRecord {
+	t.Helper()
+	for _, u := range e.sink.usage {
+		if u.Tenant == tenant && u.ResourceID == id && u.Metric == MetricCPU && u.WindowStart.Equal(window) {
+			return u
+		}
+	}
+	t.Fatalf("no compute record of %s/%s for %s", tenant, id, window)
+	return showback.UsageRecord{}
+}
+
+// Two customers use the same key with different values: each value is on that customer's rows, and nowhere else. What is not a tag is on
+// no row: a key that is not on the list, a label without a value, a key of the platform, a label of the customer platform itself.
+func TestOrderTagsOfTwoCustomersAreNeverMixed(t *testing.T) {
+	// The reader is given reserved keys too, as if the list had not been filtered.
+	e, _, _ := tagEnv(t, true, "team", "basis", "composition_id", "env")
+	a, b := e.addChild("uid-a", "alice"), e.addChild("uid-b", "bob")
+	order(a, "a1", map[string]string{"team": "red", "secret-project": "x", "basis": "free", "composition_id": "b1", "env": ""})
+	order(a, "a2", nil)
+	order(b, "b1", map[string]string{"team": "blue"})
+	a.pods = append(a.pods, pod("krateo-system", "portal", map[string]string{"team": "red"}, "1", "1Gi", t0.Add(-time.Hour)),
+		pod("apps", "loose", map[string]string{"team": "red"}, "1", "1Gi", t0.Add(-time.Hour)))
+	runWindow(e)
+
+	want := map[string]string{"alice/a1": "red", "bob/b1": "blue"}
+	seen := map[string]int{}
+	for _, u := range e.sink.usage {
+		k := u.Tenant + "/" + u.ResourceID
+		if u.Tags["team"] != want[k] {
+			t.Errorf("%s %s: team=%q, want %q", k, u.Metric, u.Tags["team"], want[k])
+		}
+		if _, there := u.Tags["team"]; there != (want[k] != "") {
+			t.Errorf("%s: an order without the tag must not have the key: %v", k, u.Tags)
+		}
+		for _, key := range []string{"secret-project", "env"} {
+			if _, there := u.Tags[key]; there {
+				t.Errorf("%s: %s is not a tag: %v", k, key, u.Tags)
+			}
+		}
+		if u.Tags["basis"] == "free" || (u.CompositionID != "" && u.Tags["composition_id"] != u.CompositionID) {
+			t.Errorf("%s: a label replaced a key of the platform: %v", k, u.Tags)
+		}
+		seen[k]++
+	}
+	for _, k := range []string{"alice/a1", "alice/a2", "bob/b1", "alice/uid-a", "alice/_unattributed"} {
+		if seen[k] == 0 {
+			t.Errorf("no compute record of %s", k)
+		}
+	}
+	entries := map[string]string{"alice/a1": "red", "alice/repo-a1": "red", "bob/b1": "blue", "bob/repo-b1": "blue"}
+	found := 0
+	for _, r := range e.sink.revs {
+		k := r.Tenant + "/" + r.ResourceID
+		wantTags := map[string]string{}
+		if v := entries[k]; v != "" {
+			wantTags["team"] = v
+			found++
+		}
+		if !maps.Equal(r.Tags, wantTags) {
+			t.Errorf("ledger entry %s: %v, want %v", k, r.Tags, wantTags)
+		}
+	}
+	if found == 0 {
+		t.Error("no tagged ledger entry was posted")
+	}
+}
+
+// The amounts by tag and the amount without a tag together are the total, and the total is what it is with the setting off.
+func TestOrderTagsChangeNoAmount(t *testing.T) {
+	run := func(on bool) (rows map[string]float64, byTag map[string]float64, total float64) {
+		e, _, _ := tagEnv(t, on, "team")
+		api := e.addChild("uid-a", "alice")
+		order(api, "a1", map[string]string{"team": "red"})
+		order(api, "a2", map[string]string{"team": "green"})
+		order(api, "a3", nil)
+		runWindow(e)
+		rows, byTag = map[string]float64{}, map[string]float64{}
+		for _, u := range e.sink.usage {
+			rows[u.RecordID+"/"+u.Metric] = u.Quantity
+			if u.Metric == MetricCPU && u.WindowStart.Equal(t0) {
+				byTag[u.Tags["team"]] += u.Quantity
+				total += u.Quantity
+			}
+		}
+		return rows, byTag, total
+	}
+	offRows, _, offTotal := run(false)
+	onRows, byTag, total := run(true)
+	if !reflect.DeepEqual(offRows, onRows) {
+		t.Errorf("record ids or quantities differ:\noff %v\non  %v", offRows, onRows)
+	}
+	if total != offTotal || !near(byTag["red"]+byTag["green"]+byTag[""], total) || byTag["red"] != 1 || byTag["green"] != 1 || byTag[""] != 1 {
+		t.Errorf("by tag %v, total %v, off %v", byTag, total, offTotal)
+	}
+}
+
+// A changed or removed tag acts on compute from the next window on; the running window keeps what its first sample saw.
+func TestAnOrderTagChangeActsFromTheNextWindow(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+		want   string
+	}{{"changed", map[string]string{"team": "green"}, "green"}, {"removed", nil, ""}} {
+		t.Run(c.name, func(t *testing.T) {
+			e, _, _ := tagEnv(t, true, "team")
+			api := e.addChild("uid-a", "alice")
+			order(api, "a1", map[string]string{"team": "red"})
+			e.r.Step(ctxBG)
+			e.r.Wait()
+			for i := 0; i < 12; i++ {
+				if i == 2 {
+					api.comps[0] = labelled(api.comps[0], c.labels)
+				}
+				e.minute()
+			}
+			if got := cpuRow(t, e, "alice", "a1", t0).Tags["team"]; got != "red" {
+				t.Errorf("window of the change: team=%q, want red", got)
+			}
+			next := cpuRow(t, e, "alice", "a1", t0.Add(5*time.Minute))
+			if got, there := next.Tags["team"]; got != c.want || there != (c.want != "") {
+				t.Errorf("next window: %v, want team=%q", next.Tags, c.want)
+			}
+		})
+	}
+}
+
+// A change of a tag alone is a new ledger revision of the order and of what belongs to it; the same tags are none; an ended entry keeps
+// the tags it had.
+func TestOrderTagsOnTheLedger(t *testing.T) {
+	e, _, _ := tagEnv(t, true, "team", "env")
+	api := e.addChild("uid-a", "alice")
+	order(api, "a1", map[string]string{"team": "red", "env": "test"})
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	first := keep(e, "alice")
+	for _, id := range []string{"a1", "repo-a1"} {
+		if !maps.Equal(first[id].Tags, map[string]string{"team": "red", "env": "test"}) {
+			t.Fatalf("%s: %v", id, first[id].Tags)
+		}
+	}
+	e.minute()
+	if again := keep(e, "alice"); len(again) != 0 {
+		t.Fatalf("nothing changed, and %v was posted", again)
+	}
+	for _, c := range []struct {
+		name   string
+		labels map[string]string
+	}{{"changed", map[string]string{"team": "green", "env": "test"}}, {"one removed", map[string]string{"team": "green"}}, {"all removed", nil}, {"back", map[string]string{"team": "green"}}} {
+		api.comps[0] = labelled(api.comps[0], c.labels)
+		e.minute()
+		got := keep(e, "alice")
+		if len(got) != 2 {
+			t.Fatalf("%s: posted %v, want the order and its repository", c.name, got)
+		}
+		for id, r := range got {
+			if !maps.Equal(r.Tags, c.labels) || !r.RevisionStart.Equal(e.now) || r.EndedAt != nil || !r.StartedAt.Equal(first[id].StartedAt) {
+				t.Errorf("%s: %s %+v", c.name, id, r)
+			}
+		}
+	}
+	api.comps, api.pods, api.objs["git.example/Repo"] = nil, nil, nil
+	e.minute()
+	for id, r := range keep(e, "alice") {
+		if r.EndedAt == nil || r.Tags["team"] != "green" {
+			t.Errorf("ended entry %s lost its tags: %+v", id, r)
+		}
+	}
+}
+
+// More tags than an entry may have: the first ones in the order of the list are sent, the same at every reading.
+func TestTheOrderOfTheListDecidesWhichTagsAreSent(t *testing.T) {
+	var list []string
+	labels := map[string]string{}
+	for i := 20; i > 0; i-- { // not the alphabetical order
+		k := fmt.Sprintf("k%02d", i)
+		list, labels[k] = append(list, k), "v"
+	}
+	e, _, _ := tagEnv(t, true, list...)
+	api := e.addChild("uid-a", "alice")
+	order(api, "a1", labels)
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	got := keep(e, "alice")["repo-a1"].Tags
+	want := map[string]string{}
+	for _, k := range list[:MaxOrderTags] {
+		want[k] = "v"
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+	for i := 0; i < 6; i++ {
+		e.minute()
+		if again := keep(e, "alice"); len(again) != 0 {
+			t.Fatalf("tags come and go: %v", again)
+		}
+	}
+	rec := cpuRow(t, e, "alice", "a1", t0)
+	for k := range labels {
+		if rec.Tags[k] != want[k] {
+			t.Errorf("compute and ledger differ in %s", k)
+		}
+	}
+}
+
+// A showback that does not take tags on a ledger entry gets none, and everything else is as with the setting off; compute carries the tags.
+func TestAnOlderShowbackGetsLedgerEntriesWithoutTags(t *testing.T) {
+	run := func(on bool) (*env, *tagSink) {
+		e, _, ts := tagEnv(t, on, "team")
+		ts.err = tooOld
+		order(e.addChild("uid-a", "alice"), "a1", map[string]string{"team": "red"})
+		runWindow(e)
+		return e, ts
+	}
+	off, _ := run(false)
+	on, ts := run(true)
+	if ts.refused != 0 {
+		t.Errorf("%d posts were refused", ts.refused)
+	}
+	if len(on.sink.revs) == 0 || !reflect.DeepEqual(on.sink.revs, off.sink.revs) || !reflect.DeepEqual(on.sink.observed, off.sink.observed) || !reflect.DeepEqual(on.sink.hbs, off.sink.hbs) {
+		t.Error("ledger entries, observed totals or heartbeats differ from those with the setting off")
+	}
+	if got := cpuRow(t, on, "alice", "a1", t0).Tags["team"]; got != "red" {
+		t.Errorf("compute record: team=%q", got)
+	}
+	// showback is upgraded: the entries get their tags at the next refresh.
+	keep(on, "alice")
+	ts.err = nil
+	on.minute()
+	if got := keep(on, "alice"); got["repo-a1"].Tags["team"] != "red" {
+		t.Errorf("after the upgrade: %v", got)
+	}
+}
+
+// What cannot be read now changes nothing: after a start that reads neither the list nor showback's answer the open entries keep their
+// tags, and a list that was read stays in use.
+func TestAnUnreadableListChangesNoTags(t *testing.T) {
+	for _, what := range []string{"list", "showback"} {
+		t.Run(what, func(t *testing.T) {
+			e, tp, ts := tagEnv(t, true, "team")
+			api := e.addChild("uid-a", "alice")
+			order(api, "a1", map[string]string{"team": "red"})
+			e.r.Step(ctxBG)
+			e.r.Wait()
+			keep(e, "alice")
+
+			fail := func(err error) {
+				if what == "list" {
+					tp.err = err
+				} else {
+					ts.err = err
+				}
+			}
+			restarted := newEnv(t).r // a new process: nothing known
+			restarted.Cfg, restarted.Parent, restarted.Open, restarted.Sink, restarted.Now = e.r.Cfg, tp, e.open, ts, e.r.Now
+			e.r = restarted
+			fail(errors.New("no answer"))
+			e.minute()
+			e.minute()
+			if got := keep(e, "alice"); len(got) != 0 {
+				t.Fatalf("a failed read changed entries: %v", got)
+			}
+			fail(nil)
+			e.minute()
+			if got := keep(e, "alice"); len(got) != 0 {
+				t.Fatalf("nothing changed, and entries were posted: %v", got)
+			}
+			fail(errors.New("no answer"))
+			api.comps[0] = labelled(api.comps[0], map[string]string{"team": "green"})
+			e.minute()
+			if got := keep(e, "alice"); got["repo-a1"].Tags["team"] != "green" {
+				t.Errorf("the known list or answer must stay in use: %v", got)
+			}
+		})
+	}
+}
+
+// Off: neither the list nor showback is asked and no label goes anywhere. Entries that carry tags from before lose them in one new
+// revision, so that an older collector can take over afterwards.
+func TestOrderTagsOff(t *testing.T) {
+	e, tp, ts := tagEnv(t, true, "team")
+	api := e.addChild("uid-a", "alice")
+	order(api, "a1", map[string]string{"team": "red"})
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	keep(e, "alice")
+	e.r.Cfg.OrderTags = false
+	tp.reads, ts.asked = 0, 0
+	e.minute()
+	got := keep(e, "alice")
+	if len(got) != 2 || got["a1"].Tags != nil || got["repo-a1"].Tags != nil || got["a1"].EndedAt != nil {
+		t.Errorf("switched off: %v", got)
+	}
+	for i := 0; i < 11; i++ {
+		e.minute()
+	}
+	if again := keep(e, "alice"); len(again) != 0 {
+		t.Errorf("one revision is enough: %v", again)
+	}
+	if tp.reads != 0 || ts.asked != 0 {
+		t.Errorf("read while off: list %d, showback %d", tp.reads, ts.asked)
+	}
+	if _, there := cpuRow(t, e, "alice", "a1", t0.Add(5*time.Minute)).Tags["team"]; there {
+		t.Error("a compute record has a tag while the setting is off")
+	}
+}
+
+func TestKubeParentTagKeys(t *testing.T) {
+	cs := kubefake.NewSimpleClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "krateo-system", Name: "cmp-tag-properties"},
+		Data: map[string]string{"keys": "team, cost-center\nbasis bad/key team env", "other": "nothing"}})
+	p := &KubeParent{CS: cs, TagKeysFrom: &TagKeysRef{Namespace: "krateo-system", Name: "cmp-tag-properties", Key: "keys"}}
+	got, err := p.TagKeys(ctxBG)
+	if err != nil || !reflect.DeepEqual(got, []string{"team", "cost-center", "env"}) {
+		t.Errorf("%v %v", got, err)
+	}
+	for _, a := range cs.Actions() {
+		if a.GetVerb() != "get" || a.GetResource().Resource != "configmaps" {
+			t.Errorf("needs more than get on the ConfigMap: %s %s", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+	p.TagKeysFrom.Name = "absent"
+	if got, err := p.TagKeys(ctxBG); err != nil || len(got) != 0 {
+		t.Errorf("a list that does not exist holds no key: %v %v", got, err)
+	}
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "x", nil)
+	})
+	if _, err := p.TagKeys(ctxBG); err == nil {
+		t.Error("a refused read is not an empty list")
+	}
+}
+
+func TestParseTagKeysRef(t *testing.T) {
+	if r, err := ParseTagKeysRef(""); r != nil || err != nil {
+		t.Errorf("%v %v", r, err)
+	}
+	if r, err := ParseTagKeysRef("a/b/c"); err != nil || *r != (TagKeysRef{"a", "b", "c"}) {
+		t.Errorf("%v %v", r, err)
+	}
+	for _, s := range []string{"a", "a/b", "a//c", "a/b/c/d"} {
+		if _, err := ParseTagKeysRef(s); err == nil {
+			t.Errorf("%q accepted", s)
+		}
+	}
+}
