@@ -2,14 +2,20 @@ package childreader
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -316,6 +322,133 @@ func TestTheOrderOfTheListDecidesWhichTagsAreSent(t *testing.T) {
 	for k := range labels {
 		if rec.Tags[k] != want[k] {
 			t.Errorf("compute and ledger differ in %s", k)
+		}
+	}
+}
+
+// showbackTagKey and showbackReserved are showback's own rules for the tags of a ledger entry (ValidateTags, 0.17.0 to 0.18.1), written
+// down here a second time on purpose: the reader's must never allow more.
+var (
+	showbackTagKey   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	showbackReserved = map[string]bool{"basis": true, "composition_id": true, "blueprint_version": true, "registry": true, "storage_class": true,
+		"class": true, "sandbox_run_id": true, "charge": true, "charge_type": true, "krateo.io/request-defaults": true}
+)
+
+// throughShowback makes of the open entries what showback gives back: a post with a tag against its rules is refused whole, the rest
+// comes back as it was sent, and an entry without tags has no tags field.
+func throughShowback(t *testing.T, e *env, tenant string) {
+	t.Helper()
+	e.sink.mu.Lock()
+	defer e.sink.mu.Unlock()
+	for i, r := range e.sink.open[tenant] {
+		if len(r.Tags) > 16 {
+			t.Fatalf("showback refuses %s: %d tags", r.ResourceID, len(r.Tags))
+		}
+		for k, v := range r.Tags {
+			if len(k) > 63 || !showbackTagKey.MatchString(k) || showbackReserved[k] || v == "" || len(v) > 63 || !utf8.ValidString(v) || strings.IndexFunc(v, unicode.IsControl) >= 0 {
+				t.Fatalf("showback refuses %s: tag %q=%q", r.ResourceID, k, v)
+			}
+		}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back showback.ResourceRevision
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		e.sink.open[tenant][i] = back
+	}
+}
+
+// Whatever form a label may have, its entry is written once: a tag that showback refused or gave back in another form would make a new
+// revision at every reading, for ever.
+func TestEveryFormOfATagMakesOneRevision(t *testing.T) {
+	longKey, longValue := strings.Repeat("k", 63), strings.Repeat("v", 63)
+	full := map[string]string{longKey: longValue, "A.b_c-9": "Z.y_x-0", "9": "0", "UPPER": "UPPER", "a..b--c__d": "true"}
+	list := []string{longKey, "A.b_c-9", "9", "UPPER", "a..b--c__d", "krateo.io/request-defaults", "composition_id", "empty"}
+	for i := len(full); i < 17; i++ { // one more than an entry may have
+		k := fmt.Sprintf("x%02d", i)
+		full[k], list = k, append(list, k)
+	}
+	full["krateo.io/request-defaults"], full["composition_id"], full["empty"] = "x", "x", ""
+	e, _, _ := tagEnv(t, true, list...)
+	api := e.addChild("uid-a", "alice")
+	order(api, "full", full)
+	order(api, "only-empty", map[string]string{"empty": ""})
+	order(api, "none", nil)
+
+	revisions := map[string]int{}
+	read := func() {
+		e.sink.mu.Lock()
+		for _, r := range e.sink.revs {
+			revisions[r.ResourceID]++
+		}
+		e.sink.mu.Unlock()
+		keep(e, "alice")
+		throughShowback(t, e, "alice")
+	}
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	read()
+	for i := 0; i < 3; i++ {
+		e.minute()
+		read()
+	}
+	for _, id := range []string{"full", "repo-full", "only-empty", "repo-only-empty", "none", "repo-none"} {
+		if revisions[id] != 1 {
+			t.Errorf("%s: %d revisions, want 1", id, revisions[id])
+		}
+	}
+	want := maps.Clone(full)
+	for _, k := range []string{"krateo.io/request-defaults", "composition_id", "empty", "x16"} {
+		delete(want, k)
+	}
+	for _, r := range e.sink.open["alice"] {
+		if strings.HasSuffix(r.ResourceID, "full") && (len(want) != MaxOrderTags || !maps.Equal(r.Tags, want)) {
+			t.Errorf("%s: %v, want %v", r.ResourceID, r.Tags, want)
+		}
+		if !strings.HasSuffix(r.ResourceID, "full") && r.Tags != nil {
+			t.Errorf("%s: %v, want none", r.ResourceID, r.Tags)
+		}
+	}
+}
+
+// A list that is gone takes the tags off every open entry, once, and is said once; when it is back, so are they.
+func TestAListThatIsGoneIsSaid(t *testing.T) {
+	e, tp, _ := tagEnv(t, true, "team")
+	said := 0
+	e.r.Log = funcr.New(func(_, args string) {
+		if strings.Contains(args, "holds no key") {
+			said++
+		}
+	}, funcr.Options{})
+	order(e.addChild("uid-a", "alice"), "a1", map[string]string{"team": "red"})
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	keep(e, "alice")
+	if said != 0 {
+		t.Fatal("a list with a key is not gone")
+	}
+	for round := 1; round <= 2; round++ {
+		tp.keys = nil
+		e.minute()
+		if got := keep(e, "alice"); len(got) != 2 || len(got["a1"].Tags) != 0 || len(got["repo-a1"].Tags) != 0 || got["a1"].EndedAt != nil {
+			t.Fatalf("list gone: %v", got)
+		}
+		for i := 0; i < 5; i++ {
+			e.minute()
+		}
+		if got := keep(e, "alice"); len(got) != 0 {
+			t.Errorf("one revision is enough: %v", got)
+		}
+		if said != round {
+			t.Errorf("said %d times, want %d", said, round)
+		}
+		tp.keys = []string{"team"}
+		e.minute()
+		if got := keep(e, "alice"); got["repo-a1"].Tags["team"] != "red" {
+			t.Errorf("list back: %v", got)
 		}
 	}
 }

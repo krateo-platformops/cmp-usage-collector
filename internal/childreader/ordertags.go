@@ -94,6 +94,10 @@ func (r *Reader) refreshOrderTags(ctx context.Context, now time.Time) {
 	if log, since := r.gate("tag_keys", err != nil, now); log {
 		r.Log.Error(err, "cannot read the list of tag keys; the known keys stay in use (without any, usage is recorded without tags)", "known", s.keysKnown, "keys", len(s.keys), "since", since.Round(time.Second).String())
 	}
+	// Not an error: a list may be emptied on purpose. But every order loses its tags by it, so it is said.
+	if log, since := r.gate("tag_keys_empty", s.keysKnown && len(s.keys) == 0, now); log {
+		r.Log.Info("the list of tag keys holds no key (its ConfigMap or the key in it is missing, or it is empty): no order gets tags, and open ledger entries lose theirs", "since", since.Round(time.Second).String())
+	}
 
 	if !r.Cfg.DryRun {
 		err = errors.New("the sink cannot be asked")

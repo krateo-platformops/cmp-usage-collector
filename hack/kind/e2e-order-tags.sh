@@ -76,7 +76,10 @@ for c in alice bob; do crd $c WebApp webapps v1-0-0; on $c create ns apps >/dev/
 A1=$(order alice a1 '{cost-center: A, not-listed: stays-here, composition_id: spoof, basis: free, owner: ""}')
 A2=$(order alice a2 '{cost-center: B, owner: ada}')
 A3=$(order alice a3 '{not-listed: stays-here}')
-B1=$(order bob b1 '{cost-center: Z}')
+# b1 has every form a label may have, and one tag more than an order may: the longest key and value, all allowed characters, a number.
+XK=$(printf 'k%.0s' $(seq 63)) XV=$(printf 'v%.0s' $(seq 63)) XL="" XKEYS=""
+for i in $(seq -w 5 17); do XL="$XL, x$i: v$i" XKEYS="$XKEYS x$i"; done
+B1=$(order bob b1 "{cost-center: Z, $XK: $XV, A.b_c-9: Z.y_x-0, \"9\": \"0\"$XL}")
 on alice apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
@@ -93,7 +96,8 @@ done
 step "2. the platform: ClickHouse, showback $SHOWBACK_VERSION, prices, the customers' compositions and the one list of keys"
 k create ns $NS >/dev/null; k create ns krateo-blueprint-records >/dev/null
 k -n krateo-blueprint-records create configmap blueprint-record-web-app --from-literal=chart.url=oci://registry.example/charts/web-app --from-literal=approved.digest="sha256:$(printf 'a%.0s' $(seq 64))" >/dev/null
-k -n $NS create configmap tag-keys --from-literal=keys="cost-center, owner composition_id basis" >/dev/null
+make_list() { k -n $NS create configmap tag-keys --from-literal=keys="cost-center, owner composition_id basis $XK A.b_c-9 9$XKEYS" >/dev/null; }
+make_list
 k -n $NS apply -f - >/dev/null <<'YAML'
 apiVersion: apps/v1
 kind: Deployment
@@ -182,6 +186,12 @@ unplanted() { U=showback.usage_records; }
 # The ledger: entries that were ever posted, and what the open ones of the orders say.
 entries() { CH "SELECT count() FROM showback.resource_revisions FINAL"; }
 ledger_is() { CH "SELECT DISTINCT tenant, $NAMES AS o, $TAGS FROM (SELECT tenant, composition_id, t AS tags FROM (SELECT tenant, composition_id, argMax(tags, revision_start) AS t FROM showback.resource_revisions FINAL GROUP BY tenant, composition_id, resource_id, metric)) ORDER BY 1,2,3,4 FORMAT TSV" | same_as "${1/alice\\tnone\\t-\\t-\\n/}"; }
+# b1: 16 tags, unchanged, the seventeenth left out; $1 is the value of the longest key.
+X16="tags['$XK']='VALUE' AND tags['A.b_c-9']='Z.y_x-0' AND tags['9']='0' AND tags['x16']='v16' AND NOT mapContains(tags,'x17')"
+forms_on_compute() { [ "$(rows "$1" "composition_id='$B1'")" -gt 0 ] && [ "$(rows "$1" "composition_id='$B1' AND NOT (${X16/VALUE/$2})")" = 0 ]; }
+forms_on_ledger() { [ "$(CH "SELECT countIf(length(tags)=16 AND ${X16/VALUE/$1}), count() FROM (SELECT t AS tags FROM (SELECT argMax(tags, revision_start) AS t FROM showback.resource_revisions FINAL WHERE composition_id='$B1' GROUP BY resource_id, metric)) FORMAT TSV")" = "$(printf '2\t2')" ]; }
+# The most entries that b1 or its Service ever had.
+most_entries() { CH "SELECT max(n) FROM (SELECT count() AS n FROM showback.resource_revisions FINAL WHERE composition_id='$B1' GROUP BY resource_id, metric)"; }
 feeds_ok() { [ "$(CH "SELECT count() FROM showback.feed_state FINAL WHERE feed='external' AND status='ok' AND last_observed_at > now() - 60")" = 2 ]; }
 reader_says() { k -n $NS logs deploy/cmp-usage-collector-child-reader --tail=-1 | grep -c "$1" >/dev/null; }
 
@@ -204,6 +214,9 @@ plant "may read another one" can get configmap/other -n $NS
 W1=$(next_full)
 check "each order has its own tags; two customers, the same key, each with the own value; the platform and what is in no order have none" window_is "$W1" "$FIRST"
 check "no other key, no reserved key from a label" clean_rows "$W1"
+check "every form of a tag arrives unchanged, 16 of them" forms_on_compute "$W1" "$XV"
+plant "a shortened value" forms_on_compute "$W1" "${XV%v}"
+check "the reader says that a tag is left out" reader_says "tags of orders that are not sent"
 check "as many rows as before" test "$(rows "$W1")" = "$N0"
 check "the usage with and without a tag adds up to what was observed" sums_add_up "$W1"
 planted "$W1" "REPLACE(if(tenant='alice' AND composition_id='$A3', mapConcat(tags, map('cost-center','Z')), tags) AS tags)"; plant "the other customer's value on an order" window_is "$W1" "$FIRST"
@@ -222,6 +235,10 @@ fi
 check "the feeds of external resources are alive" feeds_ok
 E1=$(entries); k -n $NS rollout restart deploy/cmp-usage-collector-child-reader >/dev/null; k -n $NS rollout status deploy/cmp-usage-collector-child-reader --timeout=180s >/dev/null
 W2=$(next_full); check "after a restart of the reader: the same tags" window_is "$W2" "$FIRST"; check "and no new entry" test "$(entries)" = "$E1"
+if [ $LEDGER_TAGS = 1 ]; then # many readings (every 10 s) later
+  check "every form of a tag came back from showback as it was sent" forms_on_ledger "$XV"; plant "a shortened value on an entry" forms_on_ledger "${XV%v}"
+  check "and made one new entry, not one at every reading" test "$(most_entries)" = 2
+else check "no entry but the first" test "$(most_entries)" = 1; fi
 
 step "5. in the same hour: a1 goes from A to C, a2 loses its cost-center"
 middle() { local s=$(($(date -u +%s) % I)); [ $s -ge 40 ] && [ $s -le 60 ]; }
@@ -272,7 +289,18 @@ PY
   plant "the costs without the tag left out" report rest-lost; plant "a value of the other customer" report mixed
 fi
 
-step "7. the way back: off, then collector $FROM_VERSION"
+step "7. the list is gone, and back"
+plant "the reader says that the list is gone" reader_says "holds no key"
+E2=$(entries); k -n $NS delete configmap tag-keys >/dev/null
+check "the reader says so" until_ok 20 reader_says "holds no key"
+if [ $LEDGER_TAGS = 1 ]; then
+  check "the open entries lost their tags" until_ok 20 ledger_is "$NONE"; sleep 40
+  # a1, a2 and b1 with their Services.
+  check "with one new entry each" test "$(entries)" = $((E2 + 6)); make_list
+  check "the list is back, and so are the tags" until_ok 20 ledger_is "$LATER"; check "with one new entry each" test "$(entries)" = $((E2 + 12))
+else sleep 40; make_list; check "no entry for it" test "$(entries)" = "$E2"; fi
+
+step "8. the way back: off, then collector $FROM_VERSION"
 check "switched off" new
 W3=$(next_full); check "off again: no record has a tag of an order" window_is "$W3" "$NONE"; check "as many rows as at the start" test "$(rows "$W3")" = "$N0"
 [ $LEDGER_TAGS = 0 ] || check "the open entries lost their tags" ledger_is "$NONE"
