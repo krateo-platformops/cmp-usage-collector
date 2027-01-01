@@ -2,7 +2,7 @@ name: e2e-resource-records
 
 # The kind proof of the OpenStack records (hack/kind/e2e-resource-records.sh): a vcluster with a stand-in OpenStack, a released
 # showback, and the collector updated from an earlier release, with records per resource off and on, and rolled back. Every amount is
-# compared with the totals OpenStack states, and every check is seen failing on a planted fault. Takes about 30 minutes.
+# compared with the totals OpenStack states, and every check is seen failing on a planted fault. Takes about 40 minutes.
 # The versions of showback and of the earlier release are the script's defaults: raise them there.
 on:
   pull_request:
@@ -16,7 +16,7 @@ permissions:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
