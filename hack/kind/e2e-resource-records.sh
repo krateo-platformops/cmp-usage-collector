@@ -256,7 +256,9 @@ check "control: the window was sent by $FROM_VERSION, by the new version, and on
 check "the window of the update: each id is one rated record" one_each "$W1" 15
 check "the window of the update: it still costs 8.9" costs "$W1"
 CH "DROP TABLE IF EXISTS default.rated"; CH "CREATE TABLE default.rated ENGINE=ReplacingMergeTree ORDER BY record_id AS SELECT * FROM showback.showback_records FINAL WHERE toUnixTimestamp(window_start)=$W1"
-CH "INSERT INTO default.rated SELECT * REPLACE('x' AS record_id) FROM default.rated WHERE metric='vcpu.used' LIMIT 1"; RT=default.rated
+RT=default.rated; check "control: the copy of the rated records costs 8.9" costs "$W1"
+CH "INSERT INTO default.rated SELECT * REPLACE('x' AS record_id) FROM default.rated WHERE metric='vcpu.used' AND cost > 0 LIMIT 1"
+check "control: the doubled record costs something" test "$(CH "SELECT count() = 1 AND sum(cost) > 0 FROM default.rated FINAL WHERE record_id='x'")" = 1
 plant "one rated record under a second id: count" one_each "$W1" 15
 plant "one rated record under a second id: cost" costs "$W1"; RT=showback.showback_records
 sent_now; check "the daily rollup counts each id once" rollup_is FINAL
