@@ -12,8 +12,9 @@ HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 WORK=${WORK:-$ROOT/hack/.work/order-tags}; mkdir -p "$WORK"
 IMAGE=${IMAGE:?the image of this tree, e.g. cmp-usage-collector:rr}
 FROM_VERSION=${FROM_VERSION:-0.15.0} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.1}
-KINDNODE=mirror.gcr.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-PAUSE=registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
+KINDNODE=${KINDNODE:-mirror.gcr.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}
+PAUSE=registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+NODE_SETUP=${NODE_SETUP:-} # a command that gets each new cluster's name, for a machine that cannot reach every registry
 P=cmpuc-tags NS=krateo-system I=120
 PASS=0 FAIL=0
 pass() { PASS=$((PASS + 1)); echo "PASS  $*"; }
@@ -39,6 +40,7 @@ LEDGER_TAGS=1; [ "$(printf '%s\n0.17.0\n' "$SHOWBACK_VERSION" | sort -V | head -
 
 step "0. three clusters, image"
 for c in $P alice bob; do kind create cluster --name "$c" --image "$KINDNODE" --kubeconfig "$WORK/$c.kubeconfig" --wait 180s >/dev/null 2>&1 || { fail "kind create $c"; exit 1; }; done
+if [ -n "$NODE_SETUP" ]; then for c in $P alice bob; do $NODE_SETUP "$c" && pass "$c: nodes set up" || { fail "$c: node setup"; exit 1; }; done; fi
 kind load docker-image "$IMAGE" --name $P >/dev/null 2>&1 && pass "clusters up, image of this tree loaded" || { fail "kind load"; exit 1; }
 
 step "1. the customers' platforms: orders with a program, a Service (the external resource) and labels"
@@ -86,8 +88,12 @@ kind: Pod
 metadata: {name: loose, namespace: apps, labels: {cost-center: A}} # in no order
 spec: {containers: [{name: main, image: "$PAUSE", resources: {requests: {cpu: 100m, memory: 64Mi}}}]}
 YAML
+# Every program of an order runs the pinned image, wherever the node has it from.
+runs() { local ids; ids=$(on "$1" -n apps get pods -o jsonpath='{range .items[*]}{.status.containerStatuses[0].imageID}{"\n"}{end}'); [ -n "$ids" ] && ! grep -v "@$2\$" <<<"$ids"; }
 for c in alice bob; do
-  on $c -n apps wait --for=condition=Ready pod --all --timeout=180s >/dev/null && pass "$c: orders running" || fail "$c: pods"
+  on $c -n apps wait --for=condition=Ready pod --all --timeout=180s >/dev/null && pass "$c: orders running" || { fail "$c: pods"; exit 1; }
+  runs $c "${PAUSE#*@}" && pass "$c: with the pinned image" || { fail "$c: another image"; exit 1; }
+  plant "$c: another digest" runs $c "sha256:$(printf '0%.0s' $(seq 64))"
   on $c -n kube-system create serviceaccount showback-reader >/dev/null
   on $c create clusterrole showback-reader --verb=get,list,watch --resource=pods,persistentvolumeclaims,namespaces,services,webapps.composition.krateo.io >/dev/null
   on $c create clusterrolebinding showback-reader --clusterrole=showback-reader --serviceaccount=kube-system:showback-reader >/dev/null
