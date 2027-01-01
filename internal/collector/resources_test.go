@@ -309,6 +309,9 @@ func TestUnreadableTagsHoldOnlyThatServiceAndAreSentLater(t *testing.T) {
 	if ev := x.reasons(); !reflect.DeepEqual(ev, []string{"UsageTagsNotSent", "UsageTagsUnreadable", "UsageTagsReadable"}) {
 		t.Errorf("events: %v", ev)
 	}
+	if m := x.child.events[2].Message; m != "The tags of all services can be read again." {
+		t.Errorf("the end is reported as %q", m)
+	}
 }
 
 func (x *rrig) reasons() []string {
@@ -697,6 +700,9 @@ func TestOneEventPerConditionAndChange(t *testing.T) {
 	x.tick()
 	if ev := x.reasons(); !reflect.DeepEqual(ev, []string{"UsageTagsNotSent", "UsageTagsSent"}) || x.child.events[1].Warning {
 		t.Fatalf("%v", ev)
+	}
+	if m := x.child.events[1].Message; m != "All tags are sent again." {
+		t.Fatalf("the end is reported as %q", m)
 	}
 }
 
