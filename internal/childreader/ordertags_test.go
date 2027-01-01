@@ -527,12 +527,32 @@ func TestATagThatShowbackRefusesCostsNoEntry(t *testing.T) {
 	if got := read(); len(got) != 2 || !maps.Equal(got["repo-a1"].Tags, bad) {
 		t.Errorf("another showback: %v", got)
 	}
-	// And one that does not, when the order ends: it must end all the same.
+	// And one that does not, when the order ends and another one starts in the same post: the one must end all the same, when it was
+	// deleted, and the other has its tags.
 	ts.reserved, ts.caps = "project", "third"
-	api.comps, api.pods, api.objs["git.example/Repo"] = api.comps[1:], api.pods[1:], api.objs["git.example/Repo"][1:]
+	deleted := metav1.NewTime(e.now.Add(20 * time.Second))
+	api.comps[0].SetDeletionTimestamp(&deleted)
+	api.objs["git.example/Repo"][0].SetDeletionTimestamp(&deleted)
+	order(api, "a4", map[string]string{"team": "green"})
+	posts = ts.refused
 	e.minute()
-	if got := read(); len(got) != 2 || got["a1"].EndedAt == nil || got["repo-a1"].EndedAt == nil {
-		t.Errorf("the ended order: %v", got)
+	got := read()
+	if len(got) != 4 || ts.refused == posts {
+		t.Errorf("one order ends, one starts: %d refused, %v", ts.refused-posts, got)
+	}
+	for _, id := range []string{"a1", "repo-a1"} {
+		if r := got[id]; r.EndedAt == nil || !r.EndedAt.Equal(deleted.Time) || r.EndedEstimated || len(r.Tags) != 0 {
+			t.Errorf("ended entry %s: %+v", id, r)
+		}
+	}
+	for _, id := range []string{"a4", "repo-a4"} {
+		if r := got[id]; r.EndedAt != nil || !maps.Equal(r.Tags, map[string]string{"team": "green"}) {
+			t.Errorf("new entry %s: %+v", id, r)
+		}
+	}
+	e.minute()
+	if got := read(); len(got) != 0 {
+		t.Errorf("nothing changed: %v", got)
 	}
 }
 
