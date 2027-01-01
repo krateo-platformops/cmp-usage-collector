@@ -328,8 +328,11 @@ func TestCheckResourceTagsTellsBelowFloorFromUnknown(t *testing.T) {
 			w.WriteHeader(c.status)
 			_, _ = w.Write([]byte(c.body))
 		}))
-		err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckResourceTags(context.Background())
+		caps, err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckResourceTags(context.Background())
 		srv.Close()
+		if want := map[bool]string{true: c.body}[c.status == 200]; caps != want {
+			t.Errorf("%s: capabilities %q, want %q", c.name, caps, want)
+		}
 		var below *ResourceTagsBelowFloorError
 		if got := errors.As(err, &below); got != c.below || (err != nil) != c.err {
 			t.Errorf("%s: below=%v err=%v, want below=%v err=%v", c.name, got, err, c.below, c.err)

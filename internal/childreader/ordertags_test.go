@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-logr/logr/funcr"
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,13 +53,16 @@ type tagSink struct {
 	err     error
 	asked   int
 	refused int
+	caps    string
+	// reserved is a tag key this showback refuses, bad the id of a resource it refuses for another reason: the whole post each time.
+	reserved, bad string
 }
 
-func (s *tagSink) CheckResourceTags(context.Context) error {
+func (s *tagSink) CheckResourceTags(context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked++
-	return s.err
+	return s.caps, s.err
 }
 
 func (s *tagSink) PostResources(ctx context.Context, revs []showback.ResourceRevision) error {
@@ -68,6 +72,10 @@ func (s *tagSink) PostResources(ctx context.Context, revs []showback.ResourceRev
 		if len(r.Tags) > 0 && errors.Is(s.err, tooOld) {
 			s.refused++
 			return &showback.PermanentError{Status: 400, Body: `unknown field "tags"`}
+		}
+		if _, there := r.Tags[s.reserved]; there || (s.bad != "" && r.ResourceID == s.bad) {
+			s.refused++
+			return &showback.PermanentError{Status: 400, Body: "revision refused: " + s.reserved}
 		}
 	}
 	return s.fakeSink.PostResources(ctx, revs)
@@ -411,6 +419,136 @@ func TestEveryFormOfATagMakesOneRevision(t *testing.T) {
 		if !strings.HasSuffix(r.ResourceID, "full") && r.Tags != nil {
 			t.Errorf("%s: %v, want none", r.ResourceID, r.Tags)
 		}
+	}
+}
+
+// A label never costs the bill: a showback that reserves one key more refuses every post that has it. Every entry is there all the same,
+// with one revision, and only the order with that key has no tags on its entries. It is said once, and the tags are not tried again until
+// they change or showback does.
+func TestATagThatShowbackRefusesCostsNoEntry(t *testing.T) {
+	e, tp, ts := tagEnv(t, true, "team", "project")
+	ts.reserved, ts.caps = "project", "first"
+	reg := prometheus.NewRegistry()
+	e.r.Metrics = NewMetrics(reg)
+	said := 0
+	log := funcr.New(func(_, args string) {
+		if strings.Contains(args, "showback refused tags") {
+			said++
+		}
+		if strings.Contains(args, "project") || strings.Contains(args, "apollo") {
+			t.Errorf("the log names a tag: %s", args)
+		}
+	}, funcr.Options{})
+	e.r.Log = log
+	api := e.addChild("uid-a", "alice")
+	bad, good := map[string]string{"team": "red", "project": "apollo"}, map[string]string{"team": "blue"}
+	order(api, "a1", bad)
+	order(api, "a2", good)
+	order(api, "a3", nil)
+
+	revisions := map[string]int{}
+	read := func() map[string]showback.ResourceRevision {
+		e.sink.mu.Lock()
+		for _, r := range e.sink.revs {
+			revisions[r.ResourceID]++
+		}
+		e.sink.mu.Unlock()
+		return keep(e, "alice")
+	}
+	openTags := func(id string) map[string]string {
+		for _, r := range e.sink.open["alice"] {
+			if r.ResourceID == id {
+				return r.Tags
+			}
+		}
+		t.Fatalf("no open entry of %s", id)
+		return nil
+	}
+	e.r.Step(ctxBG)
+	e.r.Wait()
+	read()
+	posts := ts.refused
+	if posts == 0 {
+		t.Fatal("nothing was refused: the test proves nothing")
+	}
+	for i := 0; i < 6; i++ {
+		e.minute()
+		read()
+	}
+	for id, want := range map[string]map[string]string{"a1": nil, "repo-a1": nil, "a2": good, "repo-a2": good, "a3": nil, "repo-a3": nil} {
+		if got := openTags(id); !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", id, got, want)
+		}
+		if revisions[id] != 1 {
+			t.Errorf("%s: %d revisions, want 1", id, revisions[id])
+		}
+	}
+	if ts.refused != posts {
+		t.Errorf("refused tags were tried again: %d posts refused, %d at first", ts.refused, posts)
+	}
+	if said != 1 || counter(t, reg, "child_reader_order_tags_left_out_total", "reason", "refused") == 0 {
+		t.Errorf("said %d times, want 1, and counted", said)
+	}
+	if len(e.sink.heartbeats(showback.FeedExternal, showback.StatusOK)) != 7 {
+		t.Error("the external feed must stay alive")
+	}
+	if got := cpuRow(t, e, "alice", "a1", t0).Tags; got["project"] != "apollo" || got["team"] != "red" {
+		t.Errorf("compute record: %v", got)
+	}
+
+	// A new process does not know of it: it asks once more, and no entry changes.
+	restarted := newEnv(t).r
+	restarted.Cfg, restarted.Parent, restarted.Open, restarted.Sink, restarted.Now, restarted.Log = e.r.Cfg, tp, e.open, ts, e.r.Now, log
+	e.r = restarted
+	for i := 0; i < 3; i++ {
+		e.minute()
+		if got := read(); len(got) != 0 {
+			t.Errorf("after a restart: %v", got)
+		}
+	}
+	if ts.refused <= posts {
+		t.Error("a new process tries the tags")
+	}
+
+	// Other tags are tried, whether showback takes them or not.
+	api.comps[0] = labelled(api.comps[0], map[string]string{"team": "red"})
+	e.minute()
+	if got := read(); len(got) != 2 || got["repo-a1"].Tags["team"] != "red" {
+		t.Errorf("tags without the refused key: %v", got)
+	}
+	api.comps[0] = labelled(api.comps[0], bad)
+	e.minute()
+	if got := read(); len(got) != 2 || len(got["repo-a1"].Tags) != 0 {
+		t.Errorf("refused again: %v", got)
+	}
+	// Another showback takes them.
+	ts.reserved, ts.caps = "", "second"
+	e.minute()
+	if got := read(); len(got) != 2 || !maps.Equal(got["repo-a1"].Tags, bad) {
+		t.Errorf("another showback: %v", got)
+	}
+	// And one that does not, when the order ends: it must end all the same.
+	ts.reserved, ts.caps = "project", "third"
+	api.comps, api.pods, api.objs["git.example/Repo"] = api.comps[1:], api.pods[1:], api.objs["git.example/Repo"][1:]
+	e.minute()
+	if got := read(); len(got) != 2 || got["a1"].EndedAt == nil || got["repo-a1"].EndedAt == nil {
+		t.Errorf("the ended order: %v", got)
+	}
+}
+
+// A refusal that is not about tags stays what it is: an error, and the feed is not acknowledged.
+func TestARefusalThatIsNotAboutTagsStaysAnError(t *testing.T) {
+	for name, labels := range map[string]map[string]string{"with tags": {"team": "red"}, "without": nil} {
+		t.Run(name, func(t *testing.T) {
+			e, _, ts := tagEnv(t, true, "team")
+			ts.bad = "repo-a1"
+			order(e.addChild("uid-a", "alice"), "a1", labels)
+			e.r.Step(ctxBG)
+			e.r.Wait()
+			if _, there := keep(e, "alice")["repo-a1"]; there || len(e.sink.heartbeats(showback.FeedExternal, showback.StatusOK)) != 0 {
+				t.Error("the entry was refused, and the feed says ok")
+			}
+		})
 	}
 }
 

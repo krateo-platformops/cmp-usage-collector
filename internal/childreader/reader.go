@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -217,6 +218,11 @@ type childState struct {
 	// The one-minute sample accumulator and its closed minutes, nil/empty when SampleWindow is 0.
 	sacc     *Accumulator
 	spending []Closed
+
+	// refusedTags: the sets of tags (tagSet) that showback refused on ledger entries, and how many tags each has; refusedBy: the
+	// capabilities of the showback that did. Used by poll only, and a child has one poll at a time.
+	refusedTags map[string]int
+	refusedBy   string
 
 	// polled: a snapshot was attempted. kindObjs: objects listed per kind (KindKey) in the last
 	// poll, nil when that poll failed (the kinds could not be listed).
@@ -644,24 +650,32 @@ func (r *Reader) endTenant(ctx context.Context, tenant string, now time.Time) bo
 		return false
 	}
 	revs := diffLedger(nil, open, now, r.Cfg.Window)
-	if err := r.postRevisions(ctx, revs); err != nil {
+	refused, err := r.postRevisions(ctx, revs, open)
+	for _, n := range refused {
+		r.Metrics.orderTagsLeft(reasonRefused, n)
+	}
+	if err != nil {
 		r.Log.Error(err, "cannot end the rows of a removed child; retried", "tenant", tenant)
 		return false
 	}
-	r.Log.Info("ended the open rows of a removed child", "tenant", tenant, "rows", len(revs))
+	r.Log.Info("ended the open rows of a removed child", "tenant", tenant, "rows", len(revs), "tagSetsRefused", len(refused))
 	return true
 }
 
-func (r *Reader) postRevisions(ctx context.Context, revs []showback.ResourceRevision) error {
+// postRevisions posts ledger revisions; open are showback's open rows. refused: see postLedger.
+func (r *Reader) postRevisions(ctx context.Context, revs, open []showback.ResourceRevision) (refused map[string]int, err error) {
 	const batch = 500
+	refused = map[string]int{}
 	for len(revs) > 0 {
 		n := min(batch, len(revs))
-		if err := r.Sink.PostResources(ctx, revs[:n]); err != nil {
-			return err
+		ref, err := r.postLedger(ctx, revs[:n], open)
+		maps.Copy(refused, ref)
+		if err != nil {
+			return refused, err
 		}
 		revs = revs[n:]
 	}
-	return nil
+	return refused, nil
 }
 
 // snapshot is one complete read of a child.
@@ -808,8 +822,9 @@ func (r *Reader) poll(ctx context.Context, st *childState) {
 	if ext.extractFailed > 0 {
 		r.Metrics.extractFailed(ext.extractFailed)
 	}
-	r.tagLedger(&ext, orderTags, ledgerTags, ledgerTagsKnown)
-	extOK := r.syncLedger(ctx, child.Tenant, ext, now)
+	r.tagLedger(st, &ext, orderTags, ledgerTags, ledgerTagsKnown)
+	extOK := r.syncLedger(ctx, st, child.Tenant, ext, now)
+	r.noteRefused(st, child, orderTags, now)
 
 	r.Metrics.poll(showback.StatusOK)
 	r.heartbeatFeed(ctx, showback.FeedCompute, child.Tenant, showback.StatusOK, "", now)
@@ -990,7 +1005,7 @@ func (r *Reader) postBatches(ctx context.Context, recs []showback.UsageRecord) e
 // syncLedger diffs the snapshot against showback's open rows, posts the revisions and the
 // observed external counts. It reports whether everything was posted (the external heartbeat
 // waits for it).
-func (r *Reader) syncLedger(ctx context.Context, tenant string, ext externalSnapshot, now time.Time) bool {
+func (r *Reader) syncLedger(ctx context.Context, st *childState, tenant string, ext externalSnapshot, now time.Time) bool {
 	if r.Cfg.DryRun {
 		r.Log.Info("dry-run ledger", "tenant", tenant, "rows", len(ext.rows))
 		return true
@@ -1002,7 +1017,14 @@ func (r *Reader) syncLedger(ctx context.Context, tenant string, ext externalSnap
 		return false
 	}
 	revs := diffLedger(ext.rows, open, now, r.Cfg.Window)
-	if err := r.postRevisions(ctx, revs); err != nil {
+	refused, err := r.postRevisions(ctx, revs, open)
+	if len(refused) > 0 {
+		if st.refusedTags == nil {
+			st.refusedTags = map[string]int{}
+		}
+		maps.Copy(st.refusedTags, refused)
+	}
+	if err != nil {
 		r.Metrics.postFail("resources")
 		r.Log.Error(err, "cannot post the ledger revisions; the external feed is not acknowledged", "tenant", tenant)
 		return false

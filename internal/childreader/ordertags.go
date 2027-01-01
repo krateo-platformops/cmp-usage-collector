@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ type TagKeysReader interface {
 
 // ResourceTagsChecker is the part of a Sink that says whether showback takes tags on a ledger entry (showback.Client).
 type ResourceTagsChecker interface {
-	CheckResourceTags(ctx context.Context) error
+	CheckResourceTags(ctx context.Context) (capabilities string, err error)
 }
 
 // TagKeys implements TagKeysReader: a get of one ConfigMap by name. One that does not exist holds no key.
@@ -70,6 +71,8 @@ type orderTagState struct {
 	keysKnown bool
 	// ledger: showback takes tags on a ledger entry; ledgerKnown is false until it has answered once.
 	ledger, ledgerKnown bool
+	// caps is showback's last answer (GET /v1/capabilities).
+	caps string
 }
 
 // refreshOrderTags reads the key list and asks showback whether a ledger entry may carry tags. A read that fails keeps what was known.
@@ -100,16 +103,16 @@ func (r *Reader) refreshOrderTags(ctx context.Context, now time.Time) {
 	}
 
 	if !r.Cfg.DryRun {
-		err = errors.New("the sink cannot be asked")
+		caps, err := "", errors.New("the sink cannot be asked")
 		if c, ok := r.Sink.(ResourceTagsChecker); ok {
-			err = c.CheckResourceTags(ctx)
+			caps, err = c.CheckResourceTags(ctx)
 		}
 		var below *showback.ResourceTagsBelowFloorError
 		switch {
 		case err == nil:
-			s.ledger, s.ledgerKnown = true, true
+			s.ledger, s.ledgerKnown, s.caps = true, true, caps
 		case errors.As(err, &below):
-			s.ledger, s.ledgerKnown = false, true
+			s.ledger, s.ledgerKnown, s.caps = false, true, caps
 		default:
 			r.Metrics.refreshFail("resource_tags")
 		}
@@ -164,10 +167,12 @@ func (r *Reader) noteLeftOut(child Child, left tags.Dropped, now time.Time) {
 
 // tagLedger puts the tags on the ledger rows of a snapshot. Off, or a showback that does not take them: none. Not known yet (the list or
 // showback could not be read since the start): a row keeps the tags its open entry has, so that nothing comes and goes with a restart.
-func (r *Reader) tagLedger(ext *externalSnapshot, byID map[string]map[string]string, ledger, ledgerKnown bool) {
+// Tags that showback refused are not tried again.
+func (r *Reader) tagLedger(st *childState, ext *externalSnapshot, byID map[string]map[string]string, ledger, ledgerKnown bool) {
 	if !r.Cfg.OrderTags {
 		return
 	}
+	r.forgetRefused(st, byID)
 	for i := range ext.rows {
 		d := &ext.rows[i]
 		switch {
@@ -175,7 +180,134 @@ func (r *Reader) tagLedger(ext *externalSnapshot, byID map[string]map[string]str
 		case byID == nil || !ledgerKnown:
 			d.keepTags = true
 		default:
-			d.rev.Tags = byID[d.rev.CompositionID]
+			if t := byID[d.rev.CompositionID]; st.refusedTags[tagSet(t)] == 0 {
+				d.rev.Tags = t
+			}
 		}
 	}
+}
+
+// reasonRefused: showback refused the tags on a ledger entry, which was then sent without them. Compute records carry them.
+const reasonRefused = "refused"
+
+// tagSet is the identity of a set of tags ("" for none).
+func tagSet(t map[string]string) string {
+	keys := make([]string, 0, len(t))
+	for k := range t {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "\x00" + t[k] + "\x00")
+	}
+	return b.String()
+}
+
+// forgetRefused drops the refused sets that no order has any more, and all of them when showback answers differently about what it takes.
+func (r *Reader) forgetRefused(st *childState, byID map[string]map[string]string) {
+	r.mu.Lock()
+	caps := r.orderTags.caps
+	r.mu.Unlock()
+	if st.refusedBy != caps {
+		st.refusedTags, st.refusedBy = nil, caps
+	}
+	if byID == nil || len(st.refusedTags) == 0 {
+		return
+	}
+	live := map[string]bool{}
+	for _, t := range byID {
+		live[tagSet(t)] = true
+	}
+	for s := range st.refusedTags {
+		if !live[s] {
+			delete(st.refusedTags, s)
+		}
+	}
+}
+
+// noteRefused reports, at first and then once an hour, how many tags of a child's orders are not on its ledger entries because showback
+// refused them; never key or value, nor showback's answer, which names the key.
+func (r *Reader) noteRefused(st *childState, child Child, byID map[string]map[string]string, now time.Time) {
+	if !r.Cfg.OrderTags {
+		return
+	}
+	orders := map[string]int{}
+	for _, t := range byID {
+		orders[tagSet(t)]++
+	}
+	n := 0
+	for s, size := range st.refusedTags {
+		n += size * max(1, orders[s]) // 1: an entry that ended had them
+	}
+	if n > 0 {
+		r.Metrics.orderTagsLeft(reasonRefused, n)
+	}
+	if log, since := r.gate("order_tags_refused/"+child.UID, n > 0, now); log {
+		r.Log.Info("showback refused tags of orders on ledger entries; the entries are sent without them, compute records carry them", "tenant", child.Tenant, "tags", n, "since", since.Round(time.Second).String())
+	}
+}
+
+func refusedByShowback(err error) bool {
+	var perm *showback.PermanentError
+	return errors.As(err, &perm) && perm.Status == http.StatusBadRequest
+}
+
+// postLedger posts one batch of revisions. showback refuses a batch whole, so a tag it does not take would cost every entry of the batch:
+// then each set of tags is posted by itself, and one that is refused again is left off. An entry that is already open like that is not
+// sent a second time. refused: the sets that were left off, and how many tags each has. A refusal that is not about tags stays an error.
+func (r *Reader) postLedger(ctx context.Context, revs, open []showback.ResourceRevision) (refused map[string]int, err error) {
+	err = r.Sink.PostResources(ctx, revs)
+	if !refusedByShowback(err) {
+		return nil, err
+	}
+	var order []string
+	sets := map[string][]showback.ResourceRevision{}
+	for _, rev := range revs {
+		s := tagSet(rev.Tags)
+		if sets[s] == nil {
+			order = append(order, s)
+		}
+		sets[s] = append(sets[s], rev)
+	}
+	if len(order) == 1 && order[0] == "" {
+		return nil, err
+	}
+	openBy := make(map[string]showback.ResourceRevision, len(open))
+	for _, o := range open {
+		openBy[o.Key()] = o
+	}
+	refused = map[string]int{}
+	var failed error
+	for _, s := range order {
+		if len(order) > 1 {
+			err = r.Sink.PostResources(ctx, sets[s])
+		}
+		if s != "" && refusedByShowback(err) {
+			size := len(sets[s][0].Tags)
+			var bare []showback.ResourceRevision
+			for _, rev := range sets[s] {
+				rev.Tags = nil
+				if o, ok := openBy[rev.Key()]; ok && rev.EndedAt == nil && sameRevision(o, rev) {
+					continue
+				}
+				bare = append(bare, rev)
+			}
+			err = nil
+			if len(bare) > 0 {
+				err = r.Sink.PostResources(ctx, bare)
+			}
+			if err == nil {
+				refused[s] = size
+			}
+		}
+		switch {
+		case err == nil:
+		case !refusedByShowback(err):
+			return refused, err
+		case failed == nil:
+			failed = err
+		}
+	}
+	return refused, failed
 }
