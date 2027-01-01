@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/openstack/openstacktest"
 )
@@ -117,6 +118,7 @@ func main() {
 	}
 	f.Log = log.New(os.Stdout, "", log.LstdFlags)
 	log.Printf("fake openstack: %d projects, %d domains, admin %q", len(f.Projects), len(f.Domains), os.Getenv("OS_USERNAME"))
-	go func() { log.Fatal(http.ListenAndServe(":8081", control(f))) }()
+	ctl := &http.Server{Addr: ":8081", Handler: control(f), ReadHeaderTimeout: 10 * time.Second}
+	go func() { log.Fatal(ctl.ListenAndServe()) }()
 	log.Fatal(http.ListenAndServe(":8080", f))
 }
