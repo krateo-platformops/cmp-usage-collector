@@ -10,7 +10,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 CLUSTER=${CLUSTER:-cmpuc-rr}; WORK=${WORK:-$ROOT/hack/.work}; mkdir -p "$WORK"; KCFG="$WORK/rr.kubeconfig"
 IMAGE=${IMAGE:?the image of this tree, e.g. cmp-usage-collector:rr}
-FROM_VERSION=${FROM_VERSION:-0.14.2} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.1} VCLUSTER_VERSION=0.36.0
+FROM_VERSION=${FROM_VERSION:-0.14.2} SHOWBACK_VERSION=${SHOWBACK_VERSION:-0.18.1} VOLUME_BLUEPRINT_VERSION=${VOLUME_BLUEPRINT_VERSION:-0.1.1} VCLUSTER_VERSION=0.36.0
 KINDNODE=mirror.gcr.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 NS=krateo-system UIDRE='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' SECRET=hunter2-must-never-leave
 export I=120 # seconds of a usage window: an update inside one window needs the room
@@ -169,7 +169,7 @@ subjects: [{kind: ServiceAccount, name: cmp-usage-collector, namespace: krateo-s
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: tag-keys, namespace: krateo-system}
-data: {keys: "owner,costcenter"}
+data: {keys: "owner,costcenter,cost-center"}
 YAML
 rm -rf "$WORK/chart"; cp -r "$ROOT/helm/cmp-usage-collector" "$WORK/chart"; sed -i 's/CHART_VERSION/0.0.0-rr/g' "$WORK/chart/Chart.yaml" "$WORK/chart/values.yaml"
 COMMON=(--set showback.url=http://showback.$NS.svc:8080 --set collection.interval=${I}s --set collection.tick=5s --set reader.rotationPeriod=0s
@@ -354,6 +354,84 @@ over() { [ "$(st partsOverLimit)" -gt 0 ] 2>/dev/null && [ "$(rows "$1" "resourc
 check "reported, and the volumes stay in the project's total" over $W5
 evs >"$WORK/events.json"; check "reported as an Event" grep -q UsageResourceLimit "$WORK/events.json"
 check "back to the default maximum" new "${ON[@]}"
+
+step "7b. costs by tag: three volumes ordered with the volume blueprint $VOLUME_BLUEPRINT_VERSION, cost-center A, B and none; later A becomes C"
+# The released blueprint is installed in the child as the platform does it, with the label on the composition. It renders what the Cinder
+# provider has to write; the provider itself is not here: "ordered" puts exactly those volumes and that metadata into the stand-in.
+k -n alice create secret generic child-seed --from-file=order.sh=/dev/stdin >/dev/null <<'SH'
+set -e
+export KUBECONFIG=/tmp/kube HOME=/tmp; exec 3>&1 >/tmp/order.log 2>&1; trap 'rc=$?; [ $rc = 0 ] || tail -20 /tmp/order.log >&3' EXIT
+kubectl config set-cluster c --server=https://alice.alice.svc:443 --tls-server-name=alice.alice --certificate-authority=/kc/certificate-authority
+kubectl config set-credentials u --client-certificate=/kc/client-certificate --client-key=/kc/client-key
+kubectl config set-context x --cluster=c --user=u; kubectl config use-context x
+G=tenant.blockstorage.openstack.krateo.io
+crd() { # group version kind plural
+  printf 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: %s.%s}\nspec:\n  group: %s\n  scope: Namespaced\n  names: {kind: %s, plural: %s}\n  versions: [{name: %s, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]\n---\n' "$4" "$1" "$1" "$3" "$4" "$2"
+}
+{ crd $G v3-0 Volume volumes; crd $G v3-0 VolumeMetadataItem volumemetadataitems; crd composition.krateo.io v0-1-1 OpenstackVolume openstackvolumes; } | kubectl apply -f -
+kubectl wait --for=condition=Established --timeout=60s crd/volumes.$G crd/volumemetadataitems.$G crd/openstackvolumes.composition.krateo.io
+for n in krateo-system orders; do kubectl create ns $n --dry-run=client -o yaml | kubectl apply -f -; done
+kubectl -n krateo-system create configmap cmp-tag-properties --from-literal=keys=owner,cost-center --dry-run=client -o yaml | kubectl apply -f -
+echo "$ORDERS" | tr ';' '\n' | while read -r name size tag id; do
+  label=""; [ "$tag" = - ] || label=", cost-center: \"$tag\""
+  printf 'apiVersion: composition.krateo.io/v0-1-1\nkind: OpenstackVolume\nmetadata: {name: %s, namespace: orders, labels: {not-listed: stays-here%s}}\n' "$name" "$label" | kubectl apply -f -
+  order() { helm upgrade --install "$name" oci://ghcr.io/krateo-blueprints/charts/openstack-volume --version "$VERSION" -n orders --set volume.name="$name" --set volume.size="$size" \
+    --set global.compositionApiVersion=composition.krateo.io/v0-1-1 --set global.compositionKind=OpenstackVolume --set global.compositionNamespace=orders --set global.compositionName="$name" --set global.compositionId="$id" </dev/null; }
+  order
+  kubectl -n orders patch volumes.$G "$name" --type=merge -p "{\"status\":{\"volume\":{\"id\":\"$id\"}}}" # the cloud answers with the id
+  order
+done
+kubectl -n orders get volumes.$G,volumemetadataitems.$G -o json | jq -c '.items as $i | [$i[] | select(.kind == "Volume") | .status.volume.id as $id
+  | {id: $id, size: .spec.volume.size, metadata: ([$i[] | select(.kind == "VolumeMetadataItem" and .spec.volume_id == $id) | {(.spec.key): .spec.value}] | add // {})}] | sort_by(.id)' >&3
+SH
+VA=d0000000-0000-4000-8000-00000000000a VB=d0000000-0000-4000-8000-00000000000b VN=d0000000-0000-4000-8000-00000000000c
+orders() { childjob order "VERSION=$VOLUME_BLUEPRINT_VERSION ORDERS=\"disk-a 10 $1 $VA;disk-b 20 B $VB;disk-n 5 - $VN\"; . /seed/order.sh" | tail -1; }
+project() { docker exec -i "$NODE" curl -fsS -X POST --data-binary @- "http://$FIP:8081/project"; }
+# The project "web" with these volumes and nothing else; its total is theirs, 35 GiB.
+ordered() { python3 -I -c 'import json,sys; print(json.dumps({"id":"a1000000000000000000000000000001","name":"web","tags":["team:core"],"gb":35,"volumes":json.loads(sys.argv[1])}))' "$1" | project; }
+metadata_is() { [ "$(python3 -I -c 'import json,sys; print(" ".join(str(v["size"])+":"+",".join(k+"="+x for k,x in sorted(v["metadata"].items())) for v in json.loads(sys.argv[1])))' "$1" 2>/dev/null)" = "$2" ]; }
+FIRST=$(orders A); echo "$FIRST"; SECOND=$(orders C); echo "$SECOND"
+check "the blueprint writes the listed label of each order on its volume, and no other label" metadata_is "$FIRST" "10:cost-center=A 20:cost-center=B 5:"
+check "after the change of the label it writes C" metadata_is "$SECOND" "10:cost-center=C 20:cost-center=B 5:"
+center() { [ "$(CH "SELECT arrayStringConcat(groupUniqArray(if(mapContains(tags,'cost-center'),tags['cost-center'],'-')),',') FROM $T FINAL WHERE resource_id='$2' AND metric='storage.used' AND toUnixTimestamp(window_start)=$1")" = "$3" ]; }
+sent_now; check "ordered" ordered "$FIRST"; WT=$(($(now_window) + I)); until_ok 50 center $WT $VA A; until_ok 50 complete $((WT + I))
+check "changed in the middle of the month" ordered "$SECOND"; WC=$(($(now_window) + I)); until_ok 50 center $WC $VA C; sent_now
+check "the window before the change keeps A" center $((WC - I)) $VA A
+check "the window after the change has C" center $WC $VA C
+check "the volume without the tag has a record without it" center $WC $VN -
+for v in daily daily_by_tag daily_by_tags; do CH "SYSTEM REFRESH VIEW showback.mv_showback_$v"; CH "SYSTEM WAIT VIEW showback.mv_showback_$v"; done
+# The report, as the costs page asks for it, and what it must say: GiB of the usage records times the price, per tag.
+D0=$(date -u -d '-3 days' +%F) D1=$(date -u -d '+2 days' +%F)
+api() { k get --raw "/api/v1/namespaces/$NS/services/showback:8080/proxy/v1/$1?tenant=alice&metric=storage.used&from=$D0&to=$D1${2:-}"; }
+api showback "&granularity=daily&tagKey=cost-center" >"$WORK/by-tag.json"; api showback "&granularity=daily" >"$WORK/total.json"; api showback "&granularity=daily&tag=cost-center:B" >"$WORK/only-b.json"; api tags >"$WORK/tags.json"
+CH "SELECT if(mapContains(tags,'cost-center'),tags['cost-center'],'without') AS c, sum(quantity), countIf(resource_id='$VA'), countIf(resource_id='$VB'), countIf(resource_id='$VN') FROM $T FINAL WHERE tenant='alice' AND metric='storage.used' GROUP BY c ORDER BY c FORMAT TSV" >"$WORK/by-tag-records.txt"
+cat >"$WORK/report.py" <<'PY'
+import json, sys
+d, fault = sys.argv[1], sys.argv[2]
+load = lambda n: json.load(open(f"{d}/{n}.json"))["items"]
+got, price = {}, 0.005
+for i in load("by-tag"):
+    key = "without" if i.get("untagged") else i["tagValue"]
+    got[key] = got.get(key, 0) + i["cost"]
+rec = {c: (float(q), int(a), int(b), int(n)) for c, q, a, b, n in (l.rstrip("\n").split("\t") for l in open(f"{d}/by-tag-records.txt"))}
+a, c, b, n = rec["A"][1], rec["C"][1], rec["B"][2], rec["without"][3]  # windows of each volume, by its tag at that time
+want = {"A": a * 10 * price, "B": b * 20 * price, "C": c * 10 * price, "without": rec["without"][0] * price}
+if fault == "without-lost": want["without"] -= n * 5 * price
+if fault == "whole-month-C": want["C"] += want.pop("A")
+total = sum(i["cost"] for i in load("total"))
+only_b = sum(i["cost"] for i in load("only-b"))
+offered = sorted(v["value"] for e in load("tags") if e["key"] == "cost-center" for v in e["values"])
+same = lambda x, y: abs(x - y) < 1e-6
+print("windows: A", a, "C", c, "B", b, "without", n, "| report", {k: round(v, 6) for k, v in sorted(got.items())}, "| wanted", {k: round(v, 6) for k, v in sorted(want.items())}, "| total", round(total, 6))
+ok = (min(a, b, c, n) >= 1 and a + c == b == n and set(got) == set(want) and all(same(got[k], want[k]) for k in want)
+      and same(sum(got.values()), total) and same(only_b, want["B"]) and offered == ["A", "B", "C"])
+sys.exit(0 if ok else 1)
+PY
+report() { python3 -I "$WORK/report.py" "$WORK" "$1"; }
+check "costs by tag: A, B and C have their amounts, the rest is \"without\", together the total; C counts from the change on" report none
+plant "the volume without the tag missing from the report" report without-lost
+plant "the new tag taken for the whole month" report whole-month-C
+k -n alice delete secret child-seed >/dev/null; sent_now; project <<<"$WEB"; WR=$(($(now_window) + I)); until_ok 50 sum_is_total $WR; check "the project is as before" sum_is_total $WR
 
 step "8. rights"
 can() { [ "$(k auth can-i "$@" --as=system:serviceaccount:$NS:cmp-usage-collector 2>/dev/null)" = yes ]; }
