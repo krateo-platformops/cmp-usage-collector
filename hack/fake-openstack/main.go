@@ -8,7 +8,8 @@
 //	FAKE_NAMESPACE            the child namespace its Services live in (catalog hosts)
 //	FAKE_FAIL                 "/neutron=503,...": a status answered for a path prefix
 //	FAKE_CATALOG_OMIT         "image,...": catalog types left out
-//	FAKE_DATA                 {"projects":[{id,name,domain,tags,instances,cores,ram,gb,fips}],
+//	FAKE_DATA                 {"projects":[{id,name,domain,tags,instances,cores,ram,gb,fips,
+//	                           servers,volumes,snapshots,floating_ips}],
 //	                           "domains":[...],"vcpus":n,"memory_mb":n,"pools_gb":[...]}
 //
 // Every request is logged as "AUDIT <user> <METHOD> <path> <status>".
@@ -21,21 +22,59 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/openstack/openstacktest"
 )
 
+// project is one entry of FAKE_DATA's projects.
+type project struct {
+	ID, Name, Domain string
+	Tags             []string
+	Instances        int `json:"instances"`
+	Cores            int `json:"cores"`
+	RAM              int `json:"ram"`
+	GB               int `json:"gb"`
+	FIPs             int `json:"fips"`
+	// The single resources: {id,vcpus,ram,tags,metadata,created}, {id,size,metadata,created}, {id,tags,created}.
+	Servers     []openstacktest.Server         `json:"servers"`
+	Volumes     []openstacktest.Volume         `json:"volumes"`
+	Snapshots   []openstacktest.Volume         `json:"snapshots"`
+	FloatingIPs []openstacktest.FloatingIPItem `json:"floating_ips"`
+}
+
+func (p project) fake() openstacktest.Project {
+	return openstacktest.Project{ID: p.ID, Name: p.Name, DomainID: p.Domain, Tags: p.Tags,
+		Instances: p.Instances, Cores: p.Cores, RAMMiB: p.RAM, StorageGiB: p.GB, FloatingIP: p.FIPs,
+		Servers: p.Servers, Volumes: p.Volumes, Snapshots: p.Snapshots, FloatingIPs: p.FloatingIPs}
+}
+
+// control changes the fake while it serves, for the proofs (port 8081, never one of the child's Services): POST /fail?prefix=&code=
+// (0 clears it) and POST /project with one project, which replaces the one with its id.
+func control(f *openstacktest.Fake) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /fail", func(w http.ResponseWriter, r *http.Request) {
+		code, err := strconv.Atoi(r.URL.Query().Get("code"))
+		if err != nil {
+			http.Error(w, "code", http.StatusBadRequest)
+			return
+		}
+		f.SetFail(r.URL.Query().Get("prefix"), code)
+	})
+	mux.HandleFunc("POST /project", func(w http.ResponseWriter, r *http.Request) {
+		var p project
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f.SetProject(p.ID, func(cur *openstacktest.Project) { *cur = p.fake() })
+	})
+	return mux
+}
+
 func main() {
 	var data struct {
-		Projects []struct {
-			ID, Name, Domain string
-			Tags             []string
-			Instances        int `json:"instances"`
-			Cores            int `json:"cores"`
-			RAM              int `json:"ram"`
-			GB               int `json:"gb"`
-			FIPs             int `json:"fips"`
-		} `json:"projects"`
+		Projects []project `json:"projects"`
 		Domains  []string  `json:"domains"`
 		VCPUs    int       `json:"vcpus"`
 		MemoryMB int       `json:"memory_mb"`
@@ -46,8 +85,7 @@ func main() {
 	}
 	f := openstacktest.NewHandlerOnly(os.Getenv("OS_USERNAME"), os.Getenv("OS_PASSWORD"))
 	for _, p := range data.Projects {
-		f.Projects = append(f.Projects, openstacktest.Project{ID: p.ID, Name: p.Name, DomainID: p.Domain, Tags: p.Tags,
-			Instances: p.Instances, Cores: p.Cores, RAMMiB: p.RAM, StorageGiB: p.GB, FloatingIP: p.FIPs})
+		f.Projects = append(f.Projects, p.fake())
 	}
 	if len(data.Domains) > 0 {
 		f.Domains = data.Domains
@@ -80,5 +118,8 @@ func main() {
 	}
 	f.Log = log.New(os.Stdout, "", log.LstdFlags)
 	log.Printf("fake openstack: %d projects, %d domains, admin %q", len(f.Projects), len(f.Domains), os.Getenv("OS_USERNAME"))
+	ctl := &http.Server{Addr: ":8081", Handler: control(f), ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	go func() { log.Fatal(ctl.ListenAndServe()) }()
 	log.Fatal(http.ListenAndServe(":8080", f))
 }

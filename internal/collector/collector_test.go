@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -75,6 +76,39 @@ type childFake struct {
 	ann     map[string]map[string]string
 	openErr map[string]error
 	opens   int // how many times a child was opened, i.e. its kubeconfig read
+
+	instances map[string][]child.Instance // by host namespace; missing: one made-up instance
+	instErr   map[string]error
+	onOpen    func()
+	eventErr  error
+	events    []child.Event
+}
+
+const aliceUID = "a11ce000-0000-4000-8000-000000000001"
+
+func (s *sess) Instances(_ context.Context, ns string, gr schema.GroupResource) ([]child.Instance, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if gr.String() != "openstacks.composition.krateo.io" || ns != "openstack" {
+		return nil, nil
+	}
+	if err := s.c.instErr[s.ns]; err != nil {
+		return nil, err
+	}
+	if l, ok := s.c.instances[s.ns]; ok {
+		return l, nil
+	}
+	return []child.Instance{{APIVersion: "composition.krateo.io/v1-0-0", Kind: "Openstack", Namespace: ns, Name: "os", UID: aliceUID}}, nil
+}
+
+func (s *sess) CreateEvent(_ context.Context, e child.Event) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.c.eventErr != nil {
+		return s.c.eventErr
+	}
+	s.c.events = append(s.c.events, e)
+	return nil
 }
 
 type sess struct {
@@ -86,6 +120,9 @@ func (c *childFake) Open(_ context.Context, ch discovery.Child) (child.Session, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.opens++
+	if c.onOpen != nil {
+		c.onOpen()
+	}
 	if err := c.openErr[ch.HostNamespace]; err != nil {
 		return nil, err
 	}
@@ -161,6 +198,26 @@ func (f *readersFake) Put(_ context.Context, k store.Key, data map[string][]byte
 		return f.err
 	}
 	f.data[k], f.ann[k] = data, ann
+	return nil
+}
+
+func (f *readersFake) Annotate(_ context.Context, k store.Key, ann map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	if _, ok := f.data[k]; !ok {
+		return store.ErrMissing
+	}
+	cp := map[string]string{}
+	for a, v := range f.ann[k] {
+		cp[a] = v
+	}
+	for a, v := range ann {
+		cp[a] = v
+	}
+	f.ann[k] = cp
 	return nil
 }
 
@@ -307,7 +364,8 @@ func newRig(t *testing.T, capacity string, integ *integrity.Config) *rig {
 
 	s := newShowback()
 	t.Cleanup(s.srv.Close)
-	cf := &childFake{secrets: map[string]map[string][]byte{}, ann: map[string]map[string]string{}, openErr: map[string]error{}}
+	cf := &childFake{secrets: map[string]map[string][]byte{}, ann: map[string]map[string]string{}, openErr: map[string]error{},
+		instances: map[string][]child.Instance{}, instErr: map[string]error{}}
 	cf.set("alice", "openstack", "keystone-keystone-admin", openrc())
 	cf.set("tenant-bob", "openstack", "keystone-keystone-admin", openrc())
 	rf := &readersFake{data: map[store.Key]map[string][]byte{}, ann: map[store.Key]map[string]string{}}
@@ -318,8 +376,10 @@ func newRig(t *testing.T, capacity string, integ *integrity.Config) *rig {
 			Discovery: discovery.Options{KeystoneService: "keystone-api"},
 			Reader: collector.ReaderConfig{Username: "krateo-usage-reader", DomainID: "default", Role: "reader",
 				OpenRCSecret: "keystone-keystone-admin", RotationPeriod: 24 * time.Hour},
+			Instance:  schema.GroupResource{Group: "composition.krateo.io", Resource: "openstacks"},
 			Integrity: integ, IntegrityServiceName: "cmp-usage-collector"},
 		Cache: k, Host: k, Child: cf, Readers: rf,
+		Windows: &store.SecretStore{Reader: k, Writer: k, Namespace: "cmp-usage-readers"},
 		Sink:    &showback.Client{BaseURL: s.srv.URL},
 		HTTP:    dialTo(map[string]string{"alice": a.Server.Listener.Addr().String(), "tenant-bob": b.Server.Listener.Addr().String()}),
 		Log:     logr.Discard(),
@@ -439,6 +499,8 @@ func TestRotation(t *testing.T) {
 // opens the child (never reads its kubeconfig). Bootstrap and rotation do, once each.
 func TestRoutineCollectionNeverReadsTheKubeconfig(t *testing.T) {
 	r := newRig(t, collector.CapacityTenant, nil)
+	// Nothing to report on the instance: writing an Event opens the child too (TestOneEventPerConditionAndChange).
+	r.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = []string{"env:prod"} })
 	r.col.Tick(context.Background())
 	if n := r.child.openCount(); n != 2 { // first contact: alice and bob bootstrap
 		t.Fatalf("first contact opened %d children, want 2", n)
@@ -559,7 +621,7 @@ func TestRecollectingAWindowDoesNotDouble(t *testing.T) {
 	r.col.Tick(context.Background())
 	first := r.sb.records("")
 	c := r.col
-	fresh := &collector.Collector{Cfg: c.Cfg, Cache: c.Cache, Child: c.Child, Readers: c.Readers, Sink: c.Sink, HTTP: c.HTTP, Log: c.Log,
+	fresh := &collector.Collector{Cfg: c.Cfg, Cache: c.Cache, Child: c.Child, Readers: c.Readers, Windows: c.Windows, Sink: c.Sink, HTTP: c.HTTP, Log: c.Log,
 		Metrics: collector.NewMetrics(nil), Now: c.Now}
 	before := r.sb.received
 	fresh.Tick(context.Background())

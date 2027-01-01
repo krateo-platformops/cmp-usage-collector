@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/child"
@@ -78,6 +79,10 @@ type Config struct {
 	IntegrityServiceName string
 	// Health is the health emission (nil = off); it runs as its own loop (HealthRunnable).
 	Health *HealthConfig
+	// Instance is the kind of the blueprint instance an installation belongs to, in the child.
+	Instance schema.GroupResource
+	// ResourceRecords is one record per server, volume, snapshot and floating IP.
+	ResourceRecords ResourceRecordsConfig
 	// Samples is the one-minute utilization emission (nil = off); it runs as its own loop (SamplesRunnable).
 	Samples *SamplesConfig
 }
@@ -91,6 +96,8 @@ type Collector struct {
 	// Readers keeps every installation's reader credential in the parent. Routine collections
 	// read only it; the child (through its kubeconfig) is opened only to bootstrap or rotate.
 	Readers store.Store
+	// Windows keeps the usage windows that wait to be sent, in the parent, apart from the credentials.
+	Windows store.Windows
 	Sink    *showback.Client
 	HTTP    *http.Client // for OpenStack APIs
 	Log     logr.Logger
@@ -104,6 +111,12 @@ type Collector struct {
 	mu     sync.Mutex
 	state  map[string]*InstallState
 	health HealthState
+	// resources is, per tenant and installation, how many resources have rows of their own.
+	resources map[string]map[string]int
+	// published are the tag keys of the published list; nil until it was read once.
+	published map[string]bool
+	// later is what this tick still has to ask the children, after every installation's records were sent.
+	later []func(context.Context)
 }
 
 // IntegrityState is one check's verdict plus its debounce.
@@ -148,7 +161,35 @@ type InstallState struct {
 	HostSignals     *integrity.Host  `json:"hostSignals,omitempty"`
 	Integrity       []IntegrityState `json:"integrity,omitempty"`
 
+	// Instance says what is known of the blueprint instance (known, none, ambiguous, refused, unknown); CompositionID is its UID.
+	Instance      string `json:"instance,omitempty"`
+	CompositionID string `json:"compositionId,omitempty"`
+	// Resources have rows of their own; PartsOverLimit are the project totals kept whole because of the maximum per tenant.
+	Resources      int `json:"resources"`
+	PartsOverLimit int `json:"partsOverLimit"`
+	// TagsNotSent counts the tags left out, by reason. HeldParts wait for their tags or their instance, the oldest since HeldSince;
+	// SentWhole were held until the tags of their resources could no longer be waited for; NotDelivered are lost, since the process started.
+	TagsNotSent  map[string]int `json:"tagsNotSent,omitempty"`
+	HeldParts    int            `json:"heldParts"`
+	HeldSince    *time.Time     `json:"heldSince,omitempty"`
+	SentWhole    *WholeParts    `json:"sentWhole,omitempty"`
+	NotDelivered int            `json:"notDelivered"`
+
 	seen bool
+
+	loop *loopState
+}
+
+// loopState belongs to the collection loop alone (it is behind a pointer because Status copies InstallState).
+type loopState struct {
+	win    *windowState
+	rev    string
+	stored []byte
+	dirty  bool        // win could not be stored yet
+	read   bool        // the stored windows were read once, so what an earlier process sent is known
+	first  time.Time   // the first window this process collects here
+	lost   int         // parts lost in this window: no room to store them and showback did not take them, or stored content that does not decode
+	whole  *WholeParts // held parts sent whole in this window
 }
 
 // Window returns the usage window containing t: [start, start+interval).
@@ -187,7 +228,7 @@ func (c *Collector) now() time.Time {
 
 // Tick attempts the current window for every install that has not completed it yet.
 func (c *Collector) Tick(ctx context.Context) {
-	ws, we := Window(c.now(), c.Cfg.Interval)
+	ws, _ := Window(c.now(), c.Cfg.Interval)
 	children, skipped, err := discovery.Discover(ctx, c.Cache, c.Cfg.Discovery)
 	if err != nil {
 		c.Log.Error(err, "discovery failed; nothing collected this tick")
@@ -207,6 +248,7 @@ func (c *Collector) Tick(ctx context.Context) {
 		st.seen = false
 	}
 	c.mu.Unlock()
+	c.refreshPublished(ctx)
 
 	for _, ch := range children {
 		if len(ch.Installs) == 0 {
@@ -218,14 +260,16 @@ func (c *Collector) Tick(ctx context.Context) {
 			if st.Complete {
 				continue
 			}
-			c.collectOne(ctx, ch, in, ws, we, st)
+			c.collectOne(ctx, ch, in, ws, st)
 		}
 	}
+	c.askChildren(ctx, ws)
 
 	c.mu.Lock()
 	for k, st := range c.state {
 		if !st.seen {
 			delete(c.state, k)
+			delete(c.resources[st.Tenant], k)
 		}
 	}
 	c.mu.Unlock()
@@ -237,7 +281,7 @@ func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.T
 	k := ch.Key(in)
 	st := c.state[k]
 	if st == nil {
-		st = &InstallState{Tenant: ch.Tenant, HostNamespace: ch.HostNamespace, VCluster: ch.VCluster, Install: in.Namespace, Window: ws}
+		st = &InstallState{Tenant: ch.Tenant, HostNamespace: ch.HostNamespace, VCluster: ch.VCluster, Install: in.Namespace, Window: ws, loop: &loopState{win: &windowState{}, first: ws}}
 		c.state[k] = st
 	}
 	st.seen = true
@@ -253,7 +297,7 @@ func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.T
 			c.Log.Info("usage window ended incomplete", "tenant", st.Tenant, "namespace", st.HostNamespace, "vcluster", st.VCluster,
 				"install", st.Install, "window", st.Window.Format(time.RFC3339), "gap", kind, "reason", st.LastReason, "error", st.LastError)
 		}
-		st.Window, st.Complete, st.Posted, st.Attempts = ws, false, false, 0
+		st.Window, st.Complete, st.Posted, st.Attempts, st.loop.lost, st.loop.whole = ws, false, false, 0, 0, nil
 	}
 	return st
 }
@@ -270,8 +314,10 @@ const (
 	ReasonPartial        = "partial"
 	ReasonShowback       = "showback_unreachable"
 	ReasonShowbackRef    = "showback_refused"
+	ReasonWindowStore    = "window_store_failed"
 	annRotatedAt         = "cmp.krateo.io/rotated-at"
 	annUserID            = "cmp.krateo.io/keystone-user-id"
+	annInstance          = "cmp.krateo.io/composition-id"
 	bootstrapMissing     = "missing"
 	bootstrapInvalid     = "invalid"
 	bootstrapRotation    = "rotation"
@@ -319,7 +365,7 @@ func readerKey(ch discovery.Child, in discovery.Install) store.Key {
 // missing, refused by Keystone (401), or due for rotation. A Keystone that cannot be reached, or
 // a store that cannot be read, is never a reason to read the kubeconfig or the admin credential.
 func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, in discovery.Install,
-	osc *openstack.Client, st *InstallState, log logr.Logger) (openstack.Credentials, string, error) {
+	osc *openstack.Client, st *InstallState, log logr.Logger) (openstack.Credentials, string, string, error) {
 	rc := c.Cfg.Reader
 	key := readerKey(ch, in)
 	data, ann, err := c.Readers.Get(ctx, key)
@@ -328,7 +374,7 @@ func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, i
 	case errors.Is(err, store.ErrMissing):
 		cause = bootstrapMissing
 	case err != nil:
-		return openstack.Credentials{}, "", fail(ReasonReaderStore, err)
+		return openstack.Credentials{}, "", "", fail(ReasonReaderStore, err)
 	default:
 		cr, perr := openstack.CredentialsFromOpenRC(data)
 		cr.UserDomainID = strings.TrimSpace(string(data[readerSecretDomainID]))
@@ -345,10 +391,10 @@ func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, i
 				c.mu.Lock()
 				st.ReaderRotatedAt = rotated
 				c.mu.Unlock()
-				return cr, ModeReader, nil
+				return cr, ModeReader, ann[annInstance], nil
 			}
 			if !errors.Is(err, openstack.ErrInvalidCredential) {
-				return openstack.Credentials{}, "", fail(ReasonOpenStack, err)
+				return openstack.Credentials{}, "", "", fail(ReasonOpenStack, err)
 			}
 			cause = bootstrapInvalid
 		}
@@ -358,33 +404,43 @@ func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, i
 	c.Metrics.KubeconfigReads.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, cause).Inc()
 	sess, err := c.Child.Open(ctx, ch)
 	if err != nil {
-		return openstack.Credentials{}, "", fail(childReason(err), err)
+		return openstack.Credentials{}, "", "", fail(childReason(err), err)
 	}
 	adminData, _, err := sess.GetSecret(ctx, in.Namespace, rc.OpenRCSecret)
 	if err != nil {
 		if errors.Is(err, child.ErrSecretMissing) {
-			return openstack.Credentials{}, "", fail(ReasonOpenRC, err)
+			return openstack.Credentials{}, "", "", fail(ReasonOpenRC, err)
 		}
-		return openstack.Credentials{}, "", fail(childReason(err), err)
+		return openstack.Credentials{}, "", "", fail(childReason(err), err)
 	}
 	admin, err := openstack.CredentialsFromOpenRC(adminData)
 	clear(adminData)
 	if err != nil {
-		return openstack.Credentials{}, "", fail(ReasonOpenRC, err)
+		return openstack.Credentials{}, "", "", fail(ReasonOpenRC, err)
 	}
 	c.Metrics.AdminReads.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, cause).Inc()
 	pw, err := openstack.NewPassword()
 	if err != nil {
-		return openstack.Credentials{}, "", fail(ReasonBootstrap, err)
+		return openstack.Credentials{}, "", "", fail(ReasonBootstrap, err)
 	}
 	userID, err := osc.Bootstrap(ctx, admin, openstack.Reader{Username: rc.Username, DomainID: rc.DomainID, Role: rc.Role}, pw)
 	authURL := admin.AuthURL
 	admin.Password = ""
 	if err != nil {
 		if errors.Is(err, openstack.ErrInvalidCredential) {
-			return openstack.Credentials{}, "", fail(ReasonAuth, err)
+			return openstack.Credentials{}, "", "", fail(ReasonAuth, err)
 		}
-		return openstack.Credentials{}, "", fail(ReasonBootstrap, err)
+		return openstack.Credentials{}, "", "", fail(ReasonBootstrap, err)
+	}
+	// The child is open: read the instance too. Not being able to is no reason to go without a credential.
+	askCtx, stop := context.WithTimeout(ctx, childAsk)
+	found, ierr := c.lookupInstance(askCtx, sess, in)
+	stop()
+	if ierr != nil {
+		log.Error(ierr, "the blueprint instance could not be read")
+		if cause == bootstrapRotation {
+			found = ann[annInstance] // the same installation: what was known still holds
+		}
 	}
 	now := c.now().UTC()
 	// Keystone first, then the store: if the store write fails, the stored password is the old
@@ -392,8 +448,8 @@ func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, i
 	if err := c.Readers.Put(ctx, key, map[string][]byte{
 		"OS_AUTH_URL": []byte(authURL), "OS_USERNAME": []byte(rc.Username), "OS_PASSWORD": []byte(pw),
 		readerSecretDomainID: []byte(rc.DomainID),
-	}, map[string]string{annRotatedAt: now.Format(time.RFC3339), annUserID: userID}); err != nil {
-		return openstack.Credentials{}, "", fail(ReasonReaderStore, err)
+	}, map[string]string{annRotatedAt: now.Format(time.RFC3339), annUserID: userID, annInstance: found}); err != nil {
+		return openstack.Credentials{}, "", "", fail(ReasonReaderStore, err)
 	}
 	reader := openstack.Credentials{AuthURL: authURL, Username: rc.Username, Password: pw, UserDomainID: rc.DomainID}
 	c.Metrics.Bootstraps.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, cause).Inc()
@@ -417,7 +473,7 @@ func (c *Collector) readerCredentials(ctx context.Context, ch discovery.Child, i
 	if len(missing) > 0 {
 		log.Error(errors.New("the reader cannot make calls the collection needs"), "reader call matrix", "refused", strings.Join(missing, ", "))
 	}
-	return reader, ModeAdminBootstrap, nil
+	return reader, ModeAdminBootstrap, found, nil
 }
 
 func b2f(b bool) float64 {
@@ -427,7 +483,7 @@ func b2f(b bool) float64 {
 	return 0
 }
 
-func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in discovery.Install, ws, we time.Time, st *InstallState) {
+func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in discovery.Install, ws time.Time, st *InstallState) {
 	ctx, cancel := context.WithTimeout(ctx, c.Cfg.PerChildTimeout)
 	defer cancel()
 	log := c.Log.WithValues("tenant", ch.Tenant, "namespace", ch.HostNamespace, "vcluster", ch.VCluster, "install", in.Namespace, "window", ws.Format(time.RFC3339))
@@ -442,8 +498,35 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		log.Error(err, "collection failed; nothing written for this install", "reason", reason)
 	}
 
-	osc := &openstack.Client{HTTP: c.HTTP, Map: ch.Mapper(), Interface: c.Cfg.OpenStackInterface}
-	creds, mode, err := c.readerCredentials(ctx, ch, in, osc, st, log)
+	lostBefore := st.loop.lost
+	on := c.Cfg.ResourceRecords.Enabled
+	if err := c.loadState(ctx, readerKey(ch, in), st, log); err != nil {
+		c.Metrics.WindowStoreErrors.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Inc()
+		if !on && !st.loop.read && ws.Equal(st.loop.first) {
+			// The process before this one may have sent this window resource by resource. The total next to that would count twice.
+			log.Info("it cannot be decided whether this window was already sent resource by resource; not sent until the stored windows can be read")
+			failed(ReasonWindowStore, err)
+			return
+		}
+		if on {
+			failed(ReasonWindowStore, err)
+			return
+		}
+		// Without records per resource no later window needs the stored ones, so they are no reason to send nothing. What is in memory stays.
+		log.Error(err, "the stored windows could not be read; the totals are sent all the same")
+	}
+	if d := st.loop.win.Done; d != nil && d.Window == ws.Unix() && len(d.Pending) == 0 {
+		// An earlier process sent this window, resource by resource. Reading it again could count a resource twice.
+		c.setResources(ch.Tenant, ch.Key(in), d.Resources)
+		c.mu.Lock()
+		st.Complete, st.Posted, st.LastResult, st.LastReason, st.LastError = true, true, "success", "", ""
+		c.mu.Unlock()
+		log.Info("window was already sent by an earlier process; not read again")
+		return
+	}
+
+	osc := &openstack.Client{HTTP: c.HTTP, Map: ch.Mapper(), Interface: c.Cfg.OpenStackInterface, Resources: c.resourceOptions()}
+	creds, mode, found, err := c.readerCredentials(ctx, ch, in, osc, st, log)
 	if err != nil {
 		c.setMode(ch, st, ModeFailed)
 		var f *failure
@@ -455,6 +538,14 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		return
 	}
 	c.setMode(ch, st, mode)
+	ask := found == "" && mode == ModeReader
+	if ask && on {
+		found = c.findInstance(ctx, ch, in, log)
+	}
+	inst := instanceFrom(found)
+	if !on {
+		inst.wait = false // the totals go out when they always did; a record whose instance is unknown carries none
+	}
 
 	res, err := osc.Collect(ctx, creds)
 	creds.Password = ""
@@ -473,8 +564,8 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		c.Metrics.Forbidden.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, f).Inc()
 	}
 
-	records := c.records(ch, in, ws, we, res.Samples)
-	if err := c.Sink.Post(ctx, records); err != nil {
+	records, fnd, err := c.deliver(ctx, ch, in, ws, st, res, inst, log)
+	if err != nil {
 		var pe *showback.PermanentError
 		if errors.As(err, &pe) {
 			failed(ReasonShowbackRef, err)
@@ -483,14 +574,40 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		}
 		return
 	}
-	c.Metrics.Records.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(len(records)))
+	c.Metrics.Records.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(records))
 	c.mu.Lock()
 	st.Attempts++
-	st.Records = len(records)
-	if len(records) > 0 {
+	st.Records = records
+	if records > 0 {
 		st.Posted = true
 	}
 	c.mu.Unlock()
+
+	c.saveState(ctx, readerKey(ch, in), st, log)
+	if n := st.loop.lost - lostBefore; n > 0 {
+		c.Metrics.NotDelivered.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(n))
+		c.mu.Lock()
+		st.NotDelivered += n
+		c.mu.Unlock()
+		log.Error(errors.New("held usage given up"), "held usage is lost and missing from the costs", "parts", n)
+	}
+	c.show(ch, st, inst, fnd)
+	conds := c.conditions(st, fnd, len(res.Missing) == 0)
+	c.later = append(c.later, func(ctx context.Context) {
+		if ask && !on {
+			if inst = instanceFrom(c.findInstance(ctx, ch, in, log)); inst.uid != "" {
+				// The same records once more, now with the instance: their ids don't depend on it, so each takes the place of the one sent before.
+				if _, _, err := c.deliver(ctx, ch, in, ws, st, res, inst, log); err != nil {
+					log.Error(err, "this window's records stay without the instance; the next ones carry it")
+				}
+				c.saveState(ctx, readerKey(ch, in), st, log)
+			}
+			c.show(ch, st, inst, fnd)
+		}
+		if c.report(ctx, ch, in, ws, st, inst, conds, log) {
+			c.saveState(ctx, readerKey(ch, in), st, log)
+		}
+	})
 
 	c.crossCheck(ctx, ch, in, ws, st, res, log)
 
@@ -506,7 +623,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		c.Metrics.Collections.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, "partial").Inc()
 		c.Metrics.Failures.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, ReasonPartial).Inc()
 		log.Info("partial collection: measured records posted, failed parts not written (retried this window)",
-			"records", len(records), "failures", strings.Join(msgs, "; "))
+			"records", records, "failures", strings.Join(msgs, "; "))
 		return
 	}
 
@@ -517,7 +634,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	c.mu.Unlock()
 	c.Metrics.Collections.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, "success").Inc()
 	c.Metrics.LastSuccess.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Set(float64(now.Unix()))
-	log.Info("window collected", "records", len(records), "credential", mode, "projects", res.Projects,
+	log.Info("window collected", "records", records, "credential", mode, "projects", res.Projects,
 		"forbidden", strings.Join(res.Forbidden, ","), "absent", strings.Join(res.Absent, ","))
 }
 
@@ -612,42 +729,10 @@ func (c *Collector) crossCheck(ctx context.Context, ch discovery.Child, in disco
 const (
 	TagChild   = "cmp.krateo.io/child"
 	TagProject = "cmp.krateo.io/openstack-project"
+	// TagResourceTags says that a project's total was not split among its resources because their tags could not be read in time.
+	TagResourceTags     = "cmp.krateo.io/resource-tags"
+	ResourceTagsNotRead = "not-read"
 )
-
-func (c *Collector) records(ch discovery.Child, in discovery.Install, ws, we time.Time, samples []openstack.Sample) []showback.UsageRecord {
-	out := make([]showback.UsageRecord, 0, len(samples))
-	for _, s := range samples {
-		resource := s.ResourceID
-		tags := map[string]string{}
-		for k, v := range s.Tags {
-			tags[k] = v
-		}
-		if s.Capacity {
-			if c.Cfg.Capacity == CapacityOff {
-				continue
-			}
-			resource = ch.VCluster + "/" + in.Namespace + "/" + s.ResourceID
-		} else {
-			tags[TagProject] = s.Project
-		}
-		tags[TagChild] = ch.VCluster
-		out = append(out, showback.UsageRecord{
-			RecordID:    showback.RecordID(c.Cfg.Source, c.Cfg.Org, ch.Tenant, c.Cfg.Blueprint, resource, s.Metric, ws),
-			Org:         c.Cfg.Org,
-			Tenant:      ch.Tenant,
-			Blueprint:   c.Cfg.Blueprint,
-			ResourceID:  resource,
-			Metric:      s.Metric,
-			Quantity:    s.Quantity,
-			Unit:        s.Unit,
-			WindowStart: ws,
-			WindowEnd:   we,
-			Tags:        tags,
-			Source:      c.Cfg.Source,
-		})
-	}
-	return out
-}
 
 // Status is the per-install state, for /status.
 func (c *Collector) Status() []InstallState {

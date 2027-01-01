@@ -23,6 +23,10 @@ reporting path.
 - **Cross-checked**: reported usage is compared with what the host measures the child's compute
   pods using; implausible ratios are flagged (metrics, `/status`, a platform Alert), never billed
   differently.
+- **Blueprint instance**: every record names the `Openstack` object it belongs to (`composition_id`).
+  Otherwise the records are as in 0.14.x, sent at the same moment, without the platform's reserved
+  tag keys. Optional, off by default: one record per server, volume, snapshot and floating IP with
+  its own tags (`collection.resourceRecords`, [docs/usage.md](docs/usage.md#records-per-resource)).
 - **Health**: the service contract's health rows, as the OpenStack blueprint's emitter wrote them
   (each catalog component's unauthenticated answer mapped onto OK/Warning/Critical/Unknown, plus
   `_service`, the worst), now with the CMP tenant and expected components; written to ClickHouse

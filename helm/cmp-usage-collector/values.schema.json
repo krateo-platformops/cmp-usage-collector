@@ -124,6 +124,48 @@
             "tenant",
             "off"
           ]
+        },
+        "resourceRecords": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "One usage record per server, volume, snapshot and floating IP, with its own tags.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxPerTenant": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000
+            },
+            "metadataTagKeys": {
+              "type": "array",
+              "maxItems": 100,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$"
+              }
+            },
+            "publishedTagKeys": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$"
+                },
+                "name": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)?$"
+                },
+                "key": {
+                  "type": "string",
+                  "pattern": "^[-._a-zA-Z0-9]{1,253}$"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -158,6 +200,11 @@
             "public",
             "admin"
           ]
+        },
+        "instanceResource": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$",
+          "description": "<plural>.<group> of the blueprint instance."
         }
       }
     },
@@ -473,14 +520,20 @@
               "minLength": 1
             },
             "tls": {
-              "type": ["object", "null"],
+              "type": [
+                "object",
+                "null"
+              ],
               "additionalProperties": false,
               "properties": {
                 "serverName": {
                   "type": "string"
                 },
                 "caBundle": {
-                  "type": ["object", "null"],
+                  "type": [
+                    "object",
+                    "null"
+                  ],
                   "additionalProperties": false,
                   "properties": {
                     "configMap": {

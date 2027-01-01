@@ -174,3 +174,18 @@ func TestProgramWithHealthWritesRows(t *testing.T) {
 		t.Fatalf("still running 60s after SIGTERM\n%s", out)
 	}
 }
+
+func TestResourceRecordSettings(t *testing.T) {
+	rr, err := resourceRecords(true, 300, "owner, cost.center", "krateo-system/cmp-tag-properties/keys")
+	if err != nil || len(rr.MetadataKeys) != 2 || rr.Published == nil || rr.Published.Key != "keys" {
+		t.Fatalf("%+v %v", rr, err)
+	}
+	for _, c := range []struct {
+		most            int
+		keys, published string
+	}{{0, "", ""}, {5001, "", ""}, {300, "bad key", ""}, {300, "composition_id", ""}, {300, "", "only/two"}, {300, "", "a//c"}} {
+		if _, err := resourceRecords(true, c.most, c.keys, c.published); err == nil {
+			t.Errorf("accepted: %+v", c)
+		}
+	}
+}

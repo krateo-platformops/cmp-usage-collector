@@ -14,12 +14,14 @@ timestamp: 2026-11-01T00:00:00Z
 | Where | What |
 |---|---|
 | parent | Namespaces labelled `krateo.io/tenant=true`; Services labelled `vcluster.loft.sh/managed-by` (cached); the installation's reader credential in `<reader.store.namespace>` (one `get`, uncached, every collection; **writes** it on bootstrap and rotation); Secret `vc-<vcluster>` (one `get`, uncached, only to bootstrap or rotate); with integrity: the child's Pods, PVCs and `metrics.k8s.io` PodMetrics in its host namespace (uncached list, once per window) |
-| child API (only to bootstrap or rotate) | Secret `<openrcSecret>`; nothing written |
+| child API (to bootstrap or rotate) | Secret `<openrcSecret>`; the metadata of the `child.instanceResource` objects in the installation's namespace (also once after an upgrade, and before an Event) |
 | Keystone, as the reader | `POST /v3/auth/tokens` (unscoped, then one project-scoped token per project), `GET /v3/auth/projects` |
 | Keystone, as admin (bootstrap only) | `POST /v3/auth/tokens`, `GET /v3/roles?name=`, `GET /v3/users?name=&domain_id=`, `POST /v3/users` or `PATCH /v3/users/{id}`, `GET /v3/domains`, `PUT /v3/OS-INHERIT/domains/{d}/users/{u}/roles/{r}/inherited_to_projects` |
 | Nova (reader, project token) | `GET /limits`; `GET /os-hypervisors/statistics` (403 to a reader: capacity not written) |
 | Cinder (reader, project token) | `GET /os-quota-sets/<project>?usage=True`; `GET /scheduler-stats/get_pools?detail=True` (403 to a reader) |
 | Neutron (reader, project token) | `GET /v2.0/floatingips?project_id=<project>` |
+| with `collection.resourceRecords` (reader, project token) | Nova `GET /servers/detail` at version 2.47; Cinder `GET /volumes/detail`, `GET /snapshots/detail`; pages of 500, at most `maxPerTenant` resources; in the parent `get` on the ConfigMap of `publishedTagKeys` |
+| the store of waiting totals | Secret `cuc-windows-<id>` in `<reader.store.namespace>`: read at every collection, written when it changes; project ids, windows and quantities, no credential, name or tag |
 | the probe, after each bootstrap | the matrix in [design.md](design.md#the-readers-call-matrix), including the admin-only reads it must be refused |
 | Keystone, as the reader (health, every window) | `POST /v3/auth/tokens` (unscoped), `GET /v3/auth/projects`, `POST /v3/auth/tokens` scoped to the first project: its catalog |
 | every catalog endpoint of the interface (health) | one **unauthenticated** `GET` of the advertised URL (redirects followed onto the child's own Services only) |
@@ -33,10 +35,24 @@ One JSON array per installation and attempt, of showback's `UsageRecord`:
 | `recordId` | showback's `deterministicID(source, org, tenant, blueprint, resourceId, metric, windowStart)` (showback >= 0.4.0) |
 | `org`, `blueprint`, `source` | from configuration (`record.blueprint`) |
 | `tenant` | the child's host namespace label `krateo.io/tenant-user` |
-| `resourceId` | Keystone project id; capacity: `<vcluster>/<namespace>/hypervisors` or `…/cinder-pools` |
+| `compositionId` | the UID of the blueprint instance; absent when there is none, several, or the child refuses. It is not part of `recordId` |
+| `resourceId` | Keystone project id, or with `collection.resourceRecords` the id of the server, volume, snapshot or floating IP; capacity: `<vcluster>/<namespace>/hypervisors` or `…/cinder-pools` |
 | `metric`, `unit` | `instances.count` count, `vcpu.used` cores, `ram.used` MiB, `storage.used` GiB, `floating_ips.count` count, `vcpu.capacity` cores, `ram.capacity` MiB, `storage.capacity` GiB |
 | `windowStart`, `windowEnd` | the aligned window |
-| `tags` | the project's Keystone tags split on `:`, plus `cmp.krateo.io/child` (vcluster) and, per project, `cmp.krateo.io/openstack-project` (project name); collector keys win |
+| `tags` | the project's Keystone tags split on `:`; on a resource's record its own tags too, split at the first `=`, which win over the project's, and the known metadata keys, which win over a server's tags. Tags that may not be sent are left out ([design.md](design.md#tags-instance-and-single-resources)). Plus `cmp.krateo.io/child` (vcluster) and, per project, `cmp.krateo.io/openstack-project` (project name), and `cmp.krateo.io/resource-tags: not-read` on a total that was not split because the tags of its resources could not be read in time; collector keys win |
+
+## Writes: Events in the child
+
+About the blueprint instance (`involvedObject`: its apiVersion, kind, namespace, name and uid), when a
+condition starts, changes or ends. They hold counts and reasons, never a tag's key or value.
+
+| Condition | Reason (Warning) | Reason when it ended (Normal) |
+|---|---|---|
+| tags left out of the records, with the count per reason | `UsageTagsNotSent` | `UsageTagsSent` |
+| the tags of a service cannot be read; its usage waits | `UsageTagsUnreadable` | `UsageTagsReadable` |
+| more resources than `maxPerTenant` | `UsageResourceLimit` | `UsageResourceLimitCleared` |
+| usage kept for 24 hours and then recorded whole on its project; the message names the tenant and the window | `UsageNotSplit` | `UsageSplitAgain` |
+| held usage that is lost | `UsageNotDelivered` | `UsageDeliveredAgain` |
 
 ## Writes: ClickHouse `cmp.health_records`
 
@@ -59,7 +75,7 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 | Metric | Labels |
 |---|---|
 | `cmp_usage_collector_collections_total` | tenant, namespace, vcluster, result (`success`, `partial`, `failed`) |
-| `cmp_usage_collector_failures_total` | tenant, namespace, vcluster, reason (`kubeconfig_missing`, `child_unreachable`, `credential_missing`, `openstack_auth`, `openstack_unreachable`, `partial`, `showback_unreachable`, `showback_refused`) |
+| `cmp_usage_collector_failures_total` | tenant, namespace, vcluster, reason (`kubeconfig_missing`, `child_unreachable`, `credential_missing`, `openstack_auth`, `openstack_unreachable`, `partial`, `showback_unreachable`, `showback_refused`, `window_store_failed`) |
 | `cmp_usage_collector_window_gaps_total` | tenant, namespace, vcluster, kind (`missed`, `partial`) |
 | `cmp_usage_collector_records_posted_total` | tenant, namespace, vcluster |
 | `cmp_usage_collector_last_success_timestamp_seconds` | tenant, namespace, vcluster |
@@ -67,10 +83,17 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 | `cmp_usage_collector_discovery_errors_total` | – |
 | `cmp_usage_collector_credential_mode` | tenant, namespace, vcluster, mode (`reader`, `admin-bootstrap`, `failed`): 1 for the current one |
 | `cmp_usage_collector_admin_credential_reads_total` | tenant, namespace, vcluster, cause (`missing`, `invalid`, `rotation`) |
-| `cmp_usage_collector_kubeconfig_reads_total` | tenant, namespace, vcluster, cause: the child opened (its kubeconfig read), at bootstrap and rotation only |
+| `cmp_usage_collector_kubeconfig_reads_total` | tenant, namespace, vcluster, cause: the child opened (its kubeconfig read), at bootstrap and rotation, once to look up an instance not known yet (`instance`), and to write Events (`event`) |
 | `cmp_usage_collector_reader_bootstraps_total` | tenant, namespace, vcluster, cause |
 | `cmp_usage_collector_reader_call_allowed` | tenant, namespace, vcluster, call (the probed matrix: 1/0) |
 | `cmp_usage_collector_reader_forbidden_total` | tenant, namespace, vcluster, call (403 during collection) |
+| `cmp_usage_collector_instance` | tenant, namespace, vcluster, state (`known`, `none`, `ambiguous`, `refused`, `unknown`): 1 for the current one |
+| `cmp_usage_collector_tags_not_sent` | tenant, namespace, vcluster, reason (`reserved`, `key`, `value`, `duplicate`, `too_many`) |
+| `cmp_usage_collector_resources`, `cmp_usage_collector_parts_over_limit` | tenant, namespace, vcluster: resources with records of their own; totals kept whole because of the maximum |
+| `cmp_usage_collector_held_parts`, `cmp_usage_collector_parts_sent_whole_total`, `cmp_usage_collector_parts_not_delivered_total` | tenant, namespace, vcluster: totals waiting; totals sent whole after 24 hours; totals lost |
+| `cmp_usage_collector_list_exceeds_total_total` | tenant, namespace, vcluster, service (`compute`, `volume`, `network`) |
+| `cmp_usage_collector_window_store_errors_total` | tenant, namespace, vcluster |
+| `cmp_usage_collector_events_total` | tenant, namespace, vcluster, result (`written`, `refused`, `failed`) |
 | `cmp_usage_collector_integrity_host` | tenant, namespace, vcluster, signal (`compute_pods`, `compute_cpu_cores`, `compute_mem_mib`, `compute_cpu_request_cores`, `compute_mem_request_mib`, `backing_pvc_gib`) |
 | `cmp_usage_collector_integrity_reported` | tenant, namespace, vcluster, metric (`instances`, `vcpu_used`, `ram_used_mib`, `storage_used_gib`) |
 | `cmp_usage_collector_integrity_flagged` | tenant, namespace, vcluster, check |
@@ -90,7 +113,8 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 `{"installs": [{tenant, hostNamespace, vcluster, installNamespace, window, complete, posted,
 attempts, lastResult, lastReason, lastError, lastSuccess, records, gaps, credential,
 bootstrapCause, lastBootstrap, readerRotatedAt, readerCalls[], overprivileged[], forbidden[],
-projects, integrityWindow, hostSignals, integrity[]}], "health": {interval, window, written,
+projects, integrityWindow, hostSignals, integrity[], instance, compositionId, resources,
+partsOverLimit, tagsNotSent, heldParts, heldSince, sentWhole {parts, firstWindow, lastWindow}, notDelivered}], "health": {interval, window, written,
 attempts, lastResult, lastReason, lastError, lastWrite, rows, gaps, tenants: [{tenant, service,
 installs[], components[{component, status, reason}]}]}}`. No credential. `integrity[]` carries,
 per check, the host value, the reported value and the limit it was compared with.

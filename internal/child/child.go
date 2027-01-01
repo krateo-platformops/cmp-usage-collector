@@ -2,10 +2,12 @@
 // kubeconfig vcluster writes into the host namespace (Secret vc-<vcluster>), dialled at the
 // vcluster Service in that namespace.
 //
-// Inside the child it touches exactly one Secret of an OpenStack installation's namespace: the
-// OpenStack-Helm admin openrc, read only, and only to bootstrap or rotate the reader. A child is
-// opened only then; the reader credential itself lives in the parent (package store), so routine
-// collections never read the kubeconfig. Everything stays in memory: nothing is cached across
+// Inside the child it reads exactly one Secret of an OpenStack installation's namespace, the
+// OpenStack-Helm admin openrc (only to bootstrap or rotate the reader), and the metadata of the
+// blueprint instance the installation belongs to. It writes one thing: Events about that instance,
+// when a condition starts, changes or ends. A child is opened only for these; the reader
+// credential itself lives in the parent (package store), so routine collections never read the
+// kubeconfig. Everything stays in memory: nothing is cached across
 // collections, written to disk or logged.
 package child
 
@@ -18,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -32,12 +35,18 @@ var (
 	ErrKubeconfigMissing = errors.New("child kubeconfig Secret missing")
 	ErrChildUnreachable  = errors.New("child API server unreachable")
 	ErrSecretMissing     = errors.New("Secret missing in the child")
+	// ErrForbidden: the child's API answered and refused the call. It is never asked with another credential.
+	ErrForbidden = errors.New("refused by the child")
 )
 
 // Session is one collection's access to one child.
 type Session interface {
 	// GetSecret returns the Secret's data and annotations, or ErrSecretMissing.
 	GetSecret(ctx context.Context, namespace, name string) (data map[string][]byte, annotations map[string]string, err error)
+	// Instances lists the blueprint instances of a kind in a namespace: metadata only, never their spec.
+	Instances(ctx context.Context, namespace string, gr schema.GroupResource) ([]Instance, error)
+	// CreateEvent writes one Event about an instance. An Event that exists already is no error; ErrForbidden when the credential may not.
+	CreateEvent(ctx context.Context, e Event) error
 }
 
 // Opener opens a Session on a child.

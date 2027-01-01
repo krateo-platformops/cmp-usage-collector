@@ -24,6 +24,11 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | `collection.perChildTimeout` | `PER_CHILD_TIMEOUT` | `90s` | bound for one installation's collection |
 | `collection.httpTimeout` | `HTTP_TIMEOUT` | `15s` | per request (child API, OpenStack, showback) |
 | `collection.capacity` | `CAPACITY` | `tenant` | capacity rows: `tenant` (stamped with the child's tenant) or `off` |
+| `collection.resourceRecords.enabled` | `RESOURCE_RECORDS` | `false` | one record per server, volume, snapshot and floating IP, with its own tags ([design.md](design.md#tags-instance-and-single-resources)). Before a rollback, see [usage.md](usage.md#records-per-resource) |
+| `collection.resourceRecords.maxPerTenant` | `RESOURCE_RECORDS_MAX` | `300` | most resources of one tenant with records of their own (1 to 5000). Planning figure for showback's store, windows of 5 minutes, usage and rated records together: a project with 300 resources, 100 of them servers, makes 145,440 records and about 15 MB a day, about 6 GB in 13 months; with the setting off a project makes 1,440 records and 0.15 MB a day, about 60 MB in 13 months. Measured with made-up records in completely merged tables; more and longer tags take more |
+| `collection.resourceRecords.metadataTagKeys` | `METADATA_TAG_KEYS` | `[]` | the metadata keys of servers, volumes and snapshots that are tags; nothing else is taken from metadata |
+| `collection.resourceRecords.publishedTagKeys` `{namespace, name, key}` | `PUBLISHED_TAG_KEYS` (`namespace/name/key`) | none (`key`: `keys`) | a ConfigMap of this cluster with more such keys, separated by commas or blanks; a Role gives `get` on it alone |
+| `child.instanceResource` | `INSTANCE_RESOURCE` | `openstacks.composition.krateo.io` | the kind of the blueprint instance an installation belongs to, `<plural>.<group>` |
 | `child.keystoneService` | `KEYSTONE_SERVICE` | `keystone-api` | child Service marking an installation |
 | `child.openrcSecret` | `OPENRC_SECRET` | `keystone-keystone-admin` | admin openrc in the installation's namespace; read only to bootstrap or rotate the reader |
 | `child.kubeconfigSecretPrefix` | `KUBECONFIG_SECRET_PREFIX` | `vc-` | vcluster kubeconfig Secret prefix |

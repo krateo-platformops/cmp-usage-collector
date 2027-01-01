@@ -77,11 +77,34 @@ collection:
   # showback refuses an empty tenant, so the emitter's org-level form (tenant "") cannot be
   # sent through its API.
   capacity: tenant
+  # One record per server, volume, snapshot and floating IP, each with its own tags; the project's
+  # record then carries the rest of the project's total (docs/design.md, "Single resources").
+  # Before you roll back to a release without this setting: switch it off, wait until the next
+  # window has started, then roll back (docs/usage.md).
+  resourceRecords:
+    enabled: false
+    # Most resources of one tenant with records of their own (1 to 5000). A project's servers,
+    # its storage or its floating IPs that do not fit stay in the project's record, and that is
+    # reported. A server is 3 rows a window, everything else 1.
+    maxPerTenant: 300
+    # Metadata of servers, volumes and snapshots can hold anything, passwords included. Only
+    # these keys are read out of it as tags; with no key here and no published list, none.
+    metadataTagKeys: []
+    # A ConfigMap of this cluster with more such keys: data[key] holds them, separated by commas
+    # or blanks. name "" reads none. With a name, a Role allows `get` on that one ConfigMap.
+    publishedTagKeys:
+      namespace: ""
+      name: ""
+      key: keys
 
 # How a child and its OpenStack are found and reached.
 child:
   # Child Service that marks an OpenStack installation (OpenStack-Helm keystone).
   keystoneService: keystone-api
+  # The kind of the blueprint instance an installation belongs to, <plural>.<group>, in the
+  # installation's child namespace. Its UID is the composition_id of the records, and conditions
+  # are reported as Events on it.
+  instanceResource: openstacks.composition.krateo.io
   # OpenStack-Helm admin openrc Secret, in the installation's child namespace. Read ONLY to
   # bootstrap or rotate the reader below, never to collect.
   openrcSecret: keystone-keystone-admin
