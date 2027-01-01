@@ -198,6 +198,8 @@ forms_on_compute() { [ "$(rows "$1" "composition_id='$B1'")" -gt 0 ] && [ "$(row
 forms_on_ledger() { [ "$(CH "SELECT countIf(length(tags)=16 AND ${X16/VALUE/$1}), count() FROM (SELECT t AS tags FROM (SELECT argMax(tags, revision_start) AS t FROM showback.resource_revisions FINAL WHERE composition_id='$B1' GROUP BY resource_id, metric)) FORMAT TSV")" = "$(printf '2\t2')" ]; }
 # The most entries that b1 or its Service ever had.
 most_entries() { CH "SELECT max(n) FROM (SELECT count() AS n FROM showback.resource_revisions FINAL WHERE composition_id='$B1' GROUP BY resource_id, metric)"; }
+# No entry ever written to the ledger has a key that is not on the list. $1: the planted tags, "tags" for none.
+clean_entries() { [ "$(CH "SELECT count() > 0 AND countIf(arrayExists(k -> NOT (k IN ('cost-center','owner','$XK','A.b_c-9','9') OR match(k,'^x[01][0-9]\$')), mapKeys(t))) = 0 FROM (SELECT $1 AS t FROM showback.resource_revisions FINAL)")" = 1 ]; }
 feeds_ok() { [ "$(CH "SELECT count() FROM showback.feed_state FINAL WHERE feed='external' AND status='ok' AND last_observed_at > now() - 60")" = 2 ]; }
 reader_says() { k -n $NS logs deploy/cmp-usage-collector-child-reader --tail=-1 | grep -c "$1" >/dev/null; }
 
@@ -232,6 +234,7 @@ unplanted
 if [ $LEDGER_TAGS = 1 ]; then
   check "the ledger entries of each order have its tags" until_ok 20 ledger_is "$FIRST"
   plant "ledger entries without tags" ledger_is "$NONE"
+  check "and no other label of an order" clean_entries tags; plant "a label that is not on the list on the entries" clean_entries "mapConcat(tags, map('not-listed','x'))"
   # a1, a2 and b1 got tags: the order and its Service, one new entry each.
   check "one new entry for each that got a tag, no more" test "$(entries)" = $((E0 + 6))
 else
@@ -313,5 +316,6 @@ W3=$(next_full); check "off again: no record has a tag of an order" window_is "$
 E3=$(entries); check "rolled back" old
 W4=$(next_full); check "$FROM_VERSION: as at the start" window_is "$W4" "$NONE"; check "no new entry" test "$(entries)" = "$E3"; check "the feeds of external resources are alive" feeds_ok
 check "the hour that was rated keeps its tags" hour_is "$LAST"
+[ $LEDGER_TAGS = 0 ] || check "no label that is not on the list was ever written to the ledger" clean_entries tags
 
 echo; echo "RESULT pass=$PASS fail=$FAIL"; [ "$FAIL" = 0 ]

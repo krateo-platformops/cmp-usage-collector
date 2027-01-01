@@ -197,6 +197,100 @@ func TestOrderTagsOfTwoCustomersAreNeverMixed(t *testing.T) {
 	}
 }
 
+// A label whose key is not on the list can hold anything, a person's name too. It must not leave the customer's platform, whichever of the
+// listed keys the order has: all, one, or none. Everything that leaves the reader is searched: records, samples, ledger entries, observed
+// totals, heartbeats, the log and the metrics.
+func TestALabelThatIsNotListedGoesNowhere(t *testing.T) {
+	const person = "jane-doe"
+	private := func(listed map[string]string) map[string]string {
+		l := map[string]string{"contact": person, "Team": person + "-1", "team2": person + "-2", "example.com/team": person + "-3", "tea": person + "-4"}
+		maps.Copy(l, listed)
+		return l
+	}
+	listed := map[string]map[string]string{"all": {"team": "red", "env": "test"}, "one": {"env": "prod"}, "none": nil}
+	run := func(on bool) *env {
+		e, _, _ := tagEnv(t, on, "team", "env")
+		e.r.Cfg.SampleWindow = time.Minute
+		reg := prometheus.NewRegistry()
+		e.r.Metrics = NewMetrics(reg)
+		e.r.Log = funcr.New(func(_, args string) {
+			if strings.Contains(args, person) {
+				t.Errorf("the log names a private label: %s", args)
+			}
+		}, funcr.Options{Verbosity: 10})
+		api := e.addChild("uid-a", "alice")
+		for id, l := range listed {
+			order(api, id, private(l))
+		}
+		// Listed, but too long to be a tag: left out whole, and not named in the log.
+		order(api, "long", private(map[string]string{"team": strings.Repeat(person, 8)}))
+		// What belongs to an order has labels of its own.
+		for i := range api.pods {
+			maps.Copy(api.pods[i].Labels, private(nil))
+		}
+		repos := api.objs["git.example/Repo"]
+		for i := range repos {
+			l := repos[i].GetLabels()
+			maps.Copy(l, private(nil))
+			repos[i].SetLabels(l)
+		}
+		runWindow(e)
+		if len(e.sink.usage) == 0 || len(e.sink.samples) == 0 || len(e.sink.revs) == 0 || len(e.sink.observed) == 0 || len(e.sink.hbs) == 0 {
+			t.Fatal("something was not sent: the search proves nothing")
+		}
+		mfs, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal([]any{e.sink.usage, e.sink.samples, e.sink.revs, e.sink.observed, e.sink.hbs, e.sink.rosters})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, text := range map[string]string{"what was sent": string(raw), "the metrics": fmt.Sprint(mfs)} {
+			if i := strings.Index(text, person); i >= 0 {
+				t.Errorf("orderTags %v: %s has a private label: ...%s", on, what, text[max(0, i-120):min(len(text), i+20)])
+			}
+		}
+		return e
+	}
+	// The keys the platform writes itself are those of the records with the setting off.
+	own := map[string]bool{}
+	for _, u := range run(false).sink.usage {
+		for k := range u.Tags {
+			own[k] = true
+		}
+	}
+	e := run(true)
+	if own["team"] || own["env"] {
+		t.Fatalf("a tag of an order with the setting off: %v", own)
+	}
+	checked := map[string]int{}
+	for _, u := range e.sink.usage {
+		got := map[string]string{}
+		for k, v := range u.Tags {
+			if !own[k] {
+				got[k] = v
+			}
+		}
+		if !maps.Equal(got, listed[u.ResourceID]) {
+			t.Errorf("compute record of %s: %v, want %v", u.ResourceID, got, listed[u.ResourceID])
+		}
+		checked[u.ResourceID]++
+	}
+	for _, r := range e.sink.revs {
+		id := strings.TrimPrefix(r.ResourceID, "repo-")
+		if !maps.Equal(r.Tags, listed[id]) {
+			t.Errorf("ledger entry %s: %v, want %v", r.ResourceID, r.Tags, listed[id])
+		}
+		checked["ledger "+id]++
+	}
+	for _, id := range []string{"all", "one", "none", "long"} {
+		if checked[id] == 0 || checked["ledger "+id] == 0 {
+			t.Errorf("order %s was not checked: %v", id, checked)
+		}
+	}
+}
+
 // The amounts by tag and the amount without a tag together are the total, and the total is what it is with the setting off.
 func TestOrderTagsChangeNoAmount(t *testing.T) {
 	run := func(on bool) (rows map[string]float64, byTag map[string]float64, total float64) {
