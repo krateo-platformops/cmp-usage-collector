@@ -210,6 +210,8 @@ per_resource() { [ "$(rows "$1" "resource_id='$SRV1'")" = 3 ] && [ "$(rows "$1" 
 tags_of() { CH "SELECT tags['cmp.krateo.io/openstack-project'], metric, toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags)), mapValues(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY 1, 2"; }
 # Everything a record says, but for the instance, the tag that marks a project's own record (checked apart: project_rows) and the moment it was written.
 records_of() { CH "SELECT * EXCEPT (ingested_at, composition_id, tags), toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags)), mapValues(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY record_id FORMAT TSV"; }
+# The same with nothing left out but when it was written and the instance's column: what an update changes, for the log.
+raw_of() { CH "SELECT tags['cmp.krateo.io/openstack-project'], metric, k, tags[k] FROM $T FINAL ARRAY JOIN mapKeys(tags) AS k WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY ALL"; }
 project_rows() { [ "$(rows "$1" "tags['cmp.krateo.io/project-row']='true'")" = "$2" ]; }
 same_records() { [ -s "$WORK/records-before.txt" ] && diff "$WORK/records-before.txt" <(records_of "$1") >"$WORK/diff-records.txt" 2>&1; }
 same_tags() { [ -s "$WORK/tags-before.txt" ] && diff "$WORK/tags-before.txt" <(tags_of "$1") >"$WORK/diff-tags.txt" 2>&1; }
@@ -238,7 +240,7 @@ check "$FROM_VERSION: the window costs 8.9" costs $W0
 CH "SYSTEM STOP MERGES showback.usage_records"; CH "SYSTEM STOP MERGES showback.showback_records" # keeps every sending visible
 
 step "3. update inside a window, setting off"
-early; W1=$(now_window); until_ok 15 sum_is_total "$W1"; N1=$(rows "$W1"); tags_of "$W1" >"$WORK/tags-before.txt"; records_of "$W1" >"$WORK/records-before.txt"; cat "$WORK/tags-before.txt"
+early; W1=$(now_window); until_ok 15 sum_is_total "$W1"; N1=$(rows "$W1"); tags_of "$W1" >"$WORK/tags-before.txt"; records_of "$W1" >"$WORK/records-before.txt"; raw_of "$W1" >"$WORK/raw-before.txt"; cat "$WORK/tags-before.txt"
 check "before the update the window costs 8.9" costs "$W1"
 check "control: $FROM_VERSION sends the odd project tags" grep -q "cost.center.*sp ace.*team/unit" "$WORK/tags-before.txt"
 check "control: $FROM_VERSION lets a project tag stand for composition_id" spoofed "$W1"
@@ -249,6 +251,10 @@ same_rows() { [ "$(rows "$1")" = "$2" ]; }
 check "the window of the update: every record has the instance" all_have_instance "$W1"
 check "the window of the update: sums unchanged" sum_is_total "$W1"
 check "the window of the update: $N1 records before and after" same_rows "$W1" "$N1"
+raw_of "$W1" >"$WORK/raw-after.txt"; echo "every tag that differs from $FROM_VERSION, by project, metric, key and value (< before, > after):"; diff "$WORK/raw-before.txt" "$WORK/raw-after.txt" | grep '^[<>]'
+only_known() { [ -s "$WORK/raw-after.txt" ] && [ "$(diff "$WORK/raw-before.txt" "$1" | grep '^[<>]' | cut -f3 | sort -u | tr '\n' ' ')" = "cmp.krateo.io/project-row composition_id " ]; }
+check "the window of the update: no key differs but project-row (new) and composition_id (reserved since 0.15.0)" only_known "$WORK/raw-after.txt"
+sed '1s/\t[^\t]*$/\tx/' "$WORK/raw-after.txt" >"$WORK/raw-planted.txt"; plant "one more key with another value" only_known "$WORK/raw-planted.txt"
 check "the window of the update: every project tag as in $FROM_VERSION" same_tags "$W1"
 planted "$W1"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='cost.center', tags) WHERE 1 SETTINGS mutations_sync=2"
 plant "one tag key dropped" same_tags "$W1"; unplanted
