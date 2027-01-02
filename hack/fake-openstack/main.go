@@ -127,12 +127,14 @@ func main() {
 	ctl := &http.Server{Addr: ":8081", Handler: control(f, &hang), ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { log.Fatal(ctl.ListenAndServe()) }()
-	log.Fatal(http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// No write timeout: a hanging answer is what the stand-in is for.
+	api := &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hang.Load() {
 			_, _ = io.Copy(io.Discard, r.Body) // only then the server notices that the caller is gone
 			<-r.Context().Done()
 			return
 		}
 		f.ServeHTTP(w, r)
-	})))
+	})}
+	log.Fatal(api.ListenAndServe())
 }
