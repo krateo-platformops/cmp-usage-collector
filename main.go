@@ -40,6 +40,7 @@ import (
 const (
 	serviceName  = "cmp-usage-collector"
 	envVarPrefix = "CMP_USAGE_COLLECTOR"
+	leaseName    = "leader-election-cmp-usage-collector"
 )
 
 // build is stamped at link time (-ldflags "-X main.build=...").
@@ -254,7 +255,7 @@ func main() {
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		LeaderElection:   *leaderElection,
-		LeaderElectionID: "leader-election-cmp-usage-collector",
+		LeaderElectionID: leaseName,
 		// The process exits right after the manager stops, so releasing the lease on the way out
 		// is safe, and a replacement pod takes over at once instead of after the lease expires.
 		LeaderElectionReleaseOnCancel: true,
@@ -285,6 +286,13 @@ func main() {
 	// The reader credentials, in the parent: uncached named reads, writes straight to the API.
 	secrets := &store.SecretStore{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: *readerStoreNS}
 	col.Readers, col.Windows = secrets, secrets
+	if *leaderElection {
+		host, err := os.Hostname() // the name the manager signs the Lease with
+		if err != nil {
+			fail(err, "hostname")
+		}
+		col.Turn = collector.LeaseTurn(mgr.GetAPIReader(), os.Getenv("POD_NAMESPACE"), leaseName, host)
+	}
 	// Pods, PVCs and pod metrics of one tenant namespace, read once per window: uncached.
 	col.Host = mgr.GetAPIReader()
 	if err := mgr.Add(col); err != nil {

@@ -441,6 +441,17 @@ collector itself was down. The figure of a window is the state at its start.
   they are kept is recorded as `minimum`. A job that takes all of them whatever their
   age keeps them for no certain time: set `1s`, and every filled window is a minimum. Empty means that no
   such job runs, which is the default of OpenStack-Helm.
+- **Only the time in which nobody measured is filled.** What is kept is a beginning only if no other
+  process or release measured after it; an earlier release leaves the Secret as it is. Whoever
+  collects holds the Lease, and the Lease counts its holders (`leaseTransitions`). The number is
+  kept with the measurement, and a new process uses the measurement only if it holds the Lease right
+  after the one that wrote it. Otherwise it is forgotten, the log and a metric say so, and counting begins anew:
+  windows that another release measured stay as they are, and windows nobody measured before that start
+  stay without figures. So going back to an earlier release needs no step for this, by the chart or by
+  the image alone. A collector that was only stopped for a time (no replica) fills that time.
+  Limits: with `controller.leaderElection: false` nothing from before a start is filled. An earlier
+  release that runs without leader election holds no Lease, so it is not noticed. And if a process ends
+  after it took the Lease and before it wrote its number, the windows before it stay without figures.
 - **Limits**: at most 20,000 records are sent per attempt; a long gap takes several windows.
 - **Rights**: the same reader. The server list with `changes-since` and a server's actions are open to
   a project reader under the default policies (nova `policies/servers.py`, `instance_actions.py`).

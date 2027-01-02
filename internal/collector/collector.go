@@ -104,6 +104,8 @@ type Collector struct {
 	Readers store.Store
 	// Windows keeps the usage windows that wait to be sent, in the parent, apart from the credentials.
 	Windows store.Windows
+	// Turn says which holder of the Lease this process is (turn.go); nil: there is no leader election.
+	Turn    func(context.Context) (Turn, error)
 	Sink    *showback.Client
 	HTTP    *http.Client // for OpenStack APIs
 	Log     logr.Logger
@@ -129,6 +131,9 @@ type Collector struct {
 	resources map[string]map[string]int
 	// published are the tag keys of the published list; nil until it was read once.
 	published map[string]bool
+
+	turnMu sync.Mutex
+	myTurn *Turn
 
 	poolsOnce sync.Once
 	pool      *pools

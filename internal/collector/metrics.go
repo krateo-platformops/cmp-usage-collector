@@ -73,7 +73,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, l),
 		Filled: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_windows_filled_total",
-			Help: "Past windows without figures, per project and service: recorded in full (complete), with the least that is certain (minimum), or given up (final).",
+			Help: "Past windows without figures, per project and service: recorded in full (complete), with the least that is certain (minimum), given up (final), or not filled because another process or release may have measured them (unknown).",
 		}, []string{"tenant", "namespace", "vcluster", "how"}),
 		OpenGaps: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "cmp_usage_collector_windows_open",

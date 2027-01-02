@@ -126,7 +126,9 @@ kubectl -n krateo-system get --raw /api/v1/namespaces/krateo-system/services/cmp
 - `cmp_usage_collector_windows_open`: past windows still to be filled.
 - `cmp_usage_collector_windows_filled_total{how=…}`: past windows per project and service, recorded in
   full (`complete`), with the least that is certain (`minimum`), or given up (`final`: missing from the
-  costs). The Alert `<release>-windows-gap` fires on the last two.
+  costs). The Alert `<release>-windows-gap` fires on these last two. `unknown`: not filled, because
+  another process or release may have measured them, for example after you went back to an earlier release
+  and updated again. Whether they have figures is in showback's records.
 - `cmp_usage_collector_failures_total{reason=…}`: why (see [api.md](api.md)).
 - `cmp_usage_collector_last_success_timestamp_seconds`: staleness per child.
 - `cmp_usage_collector_credential_mode{mode="reader"}` should be 1 for every child in steady

@@ -50,6 +50,10 @@ func webProject() openstacktest.Project {
 type rrig struct {
 	*rig
 	logs *strings.Builder
+	// The holders of the Lease before the present process, and the Lease; noLease: there is no leader election.
+	turns   int64
+	lease   string
+	noLease bool
 }
 
 // newRR is a rig with one OpenStack (alice's); on switches the records per resource.
@@ -60,10 +64,20 @@ func newRR(t *testing.T, on bool) *rrig {
 		t.Fatal(err)
 	}
 	r.alice.Projects = []openstacktest.Project{{ID: "a-admin", Name: "admin"}, webProject()}
-	x := &rrig{rig: r, logs: &strings.Builder{}}
+	x := &rrig{rig: r, logs: &strings.Builder{}, lease: "lease"}
 	r.col.Log = funcr.New(func(p, a string) { fmt.Fprintln(x.logs, p, a) }, funcr.Options{Verbosity: 5})
+	x.col.Turn = x.turnNow()
 	x.set(on)
 	return x
+}
+
+// turnNow is the turn of a process that takes the Lease now.
+func (x *rrig) turnNow() func(context.Context) (collector.Turn, error) {
+	if x.noLease {
+		return nil
+	}
+	t := collector.Turn{Lease: x.lease, N: x.turns}
+	return func(context.Context) (collector.Turn, error) { return t, nil }
 }
 
 func (x *rrig) set(on bool) {
@@ -72,8 +86,9 @@ func (x *rrig) set(on bool) {
 
 // restart is a new process with the same settings and the same stored state.
 func (x *rrig) restart() {
+	x.turns++
 	c := x.col
-	x.col = &collector.Collector{Cfg: c.Cfg, Cache: c.Cache, Host: c.Host, Child: c.Child, Readers: c.Readers, Windows: c.Windows, Sink: c.Sink,
+	x.col = &collector.Collector{Cfg: c.Cfg, Cache: c.Cache, Host: c.Host, Child: c.Child, Readers: c.Readers, Windows: c.Windows, Sink: c.Sink, Turn: x.turnNow(),
 		HTTP: c.HTTP, Log: c.Log, Metrics: collector.NewMetrics(prometheus.NewRegistry()), Now: c.Now}
 }
 

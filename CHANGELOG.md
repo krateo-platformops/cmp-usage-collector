@@ -9,7 +9,7 @@
 - **Two more tags on OpenStack records**: `cmp.krateo.io/project-row` on a project's own records, and `cmp.krateo.io/ended` on the last ones of a project or service that is gone. A consumer can tell "gone" from "not measured". Both keys are reserved. **The first one comes with the update, without setting anything**, because filling is on by default: every record of a project has one tag more; ids, quantities and the number of records stay the same. With `collection.fillMaxAge: 0s` neither is written.
 - **Two Alerts** (`collection.gapAlert`, on by default, only where the cluster serves the Alert kind): windows without figures, and windows that stay without or have a minimum only. The same is an Event (`UsageGap`) on the `Openstack` object, and in `/status` (`windowsOpen`, `windowsFilled`, `windowsMinimum`, `windowsNotRecorded`) and the metrics.
 - The Secret `cuc-windows-<id>` now exists for every installation and is written once per window. Nothing new is granted, neither here nor in OpenStack.
-- **Going back** to an earlier release needs no step for this: it ignores what it does not know, and open windows stay without figures.
+- **Going back** to an earlier release needs no step, unless `collection.fillMaxAge`, `deletedServersKept`, `concurrency` or `gapAlert` is set: take them out first, an earlier chart refuses them. The windows it measures are not filled when you update again: a measurement is used as the beginning of a gap only by the process that holds the Lease right after the one that wrote it. Windows that were still open at that moment stay without figures. This needs `controller.leaderElection` (on by default); without it nothing from before a start of the collector is filled.
 
 ## 0.16.0
 

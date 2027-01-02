@@ -24,7 +24,8 @@ const (
 	TagFilled      = "cmp.krateo.io/filled"
 	FilledComplete = "complete"
 	FilledMinimum  = "minimum"
-	filledFinal    = "final" // not recorded and never will be (metric and log only)
+	filledFinal    = "final"   // not recorded and never will be (metric and log only)
+	filledUnknown  = "unknown" // somebody else may have measured them (metric only)
 )
 
 // TagProjectRow marks a project's own record, as against those of its resources. TagEnded marks the last record of a project and service:

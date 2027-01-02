@@ -93,6 +93,8 @@ type windowState struct {
 	Gaps     []gapPart           `json:"gaps,omitempty"`
 	// Ended are parts that are no longer there and whose end is not sent yet.
 	Ended []endPart `json:"ended,omitempty"`
+	// Turn is whose those five are (turn.go).
+	Turn *Turn `json:"turn,omitempty"`
 
 	began int64 // the first window noted when nothing was known before
 }
@@ -191,6 +193,10 @@ func (c *Collector) loadState(ctx context.Context, k store.Key, st *InstallState
 	if st.loop.dirty {
 		return nil
 	}
+	mine, err := c.turn(ctx)
+	if err != nil {
+		return err
+	}
 	data, rev, err := c.Windows.LoadWindows(ctx, k)
 	if err != nil {
 		return err
@@ -202,7 +208,13 @@ func (c *Collector) loadState(ctx context.Context, k store.Key, st *InstallState
 		st.loop.lost++
 		w = &windowState{}
 	}
+	took := w.Turn == nil || *w.Turn != mine
+	c.trust(st, w, mine, log)
 	st.loop.win, st.loop.rev, st.loop.stored, st.loop.read = w, rev, data, true
+	if took && rev != "" {
+		// Now, and not with the next measurement: if this process ends before that, the one after it must not find the turn of the one before.
+		c.saveState(ctx, k, st, log)
+	}
 	return nil
 }
 
@@ -225,6 +237,14 @@ func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState
 		st.loop.dirty = false
 		return true
 	}
+	mine, err := c.turn(ctx)
+	if err != nil {
+		st.loop.dirty = true
+		c.Metrics.WindowStoreErrors.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster).Inc()
+		log.Error(err, "the windows could not be stored; kept in memory until the next attempt")
+		return false
+	}
+	st.loop.win.Turn = &mine
 	data, fits, err := encodeState(st.loop.win)
 	for err == nil && !fits && len(st.loop.win.Held) > 0 {
 		n := len(st.loop.win.Held)/10 + 1 // the oldest first
@@ -262,6 +282,7 @@ func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState
 		if st.loop.win.Whole == nil {
 			st.loop.win.Whole = before.Whole
 		}
+		c.trust(st, before, mine, log)
 		c.joinSeen(st.loop.win, before)
 		st.loop.rev, st.loop.read, st.loop.dirty = rev, true, true
 		return c.saveState(ctx, k, st, log)
