@@ -366,6 +366,28 @@ what the old pod holds. The sandbox meter and the child reader do both of these:
 A single process without a Lease (`lease.enabled: false`, or run by hand) samples as before; a
 restart then posts its pieces and the next process posts its own, with distinct ids.
 
+## Installations are asked independently
+
+Every installation is collected on its own. A tick starts an attempt for each one that still has a
+window to complete, waits for none of them and leaves alone those still being collected.
+
+- **Bounded:** at most `collection.concurrency` are asked at once (default 8), and up to four times as
+  many of those that do not answer.
+- **A deadline each:** `collection.perChildTimeout` (90 s), and never more than a third of the window.
+- **A first deadline that frees the slot.** After a tenth of that time (9 s) an installation that has
+  not answered leaves its slot to the others. It goes on in a slow slot; when none is free it is stopped
+  and asked again with the next tick. An installation that did not complete and took that long is asked
+  in a slow slot from the start, until it answers (`slow` in `/status`). How long showback takes does
+  not count.
+- **So the others complete the same window,** also when many begin to hang in the same moment: they wait
+  at most (hanging / `concurrency`) x the first deadline, once. With the defaults that is 27 s for 24
+  hanging installations, and it stays below the window of 5 minutes up to about 260.
+- **Slow ones share the slow slots.** More than four times `concurrency` of them can cost each other a
+  window, never one of the others.
+- Installations of one tenant send one after the other, because they share `maxPerTenant`.
+- What is asked of a child after its records were sent (the instance, Events) has slots of its own
+  and at most 10 seconds; without a free slot it is asked in the next window.
+
 ## Tags, instance and single resources
 
 **The instance.** Every record names the blueprint instance the installation belongs to: the one

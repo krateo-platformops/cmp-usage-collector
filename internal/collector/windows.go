@@ -605,10 +605,11 @@ func (c *Collector) resourceOptions() *openstack.ResourceOptions {
 		o.MetadataKeys[k] = true
 	}
 	if rr.Published != nil {
-		for k := range c.published {
+		known := c.publishedKeys()
+		for k := range known {
 			o.MetadataKeys[k] = true
 		}
-		if c.published == nil {
+		if known == nil {
 			o.KeysErr = fmt.Errorf("the list of tag keys %s/%s could not be read yet", rr.Published.Namespace, rr.Published.Name)
 		}
 	}

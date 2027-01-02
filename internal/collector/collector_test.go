@@ -79,7 +79,7 @@ type childFake struct {
 
 	instances map[string][]child.Instance // by host namespace; missing: one made-up instance
 	instErr   map[string]error
-	onOpen    func()
+	onOpenOf  func(hostNS string) // called without the lock, so it may wait
 	eventErr  error
 	events    []child.Event
 }
@@ -118,11 +118,14 @@ type sess struct {
 
 func (c *childFake) Open(_ context.Context, ch discovery.Child) (child.Session, error) {
 	c.mu.Lock()
+	on := c.onOpenOf
+	c.mu.Unlock()
+	if on != nil {
+		on(ch.HostNamespace)
+	}
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.opens++
-	if c.onOpen != nil {
-		c.onOpen()
-	}
 	if err := c.openErr[ch.HostNamespace]; err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Installations are collected independently of each other.** Each has its own attempt with a deadline of at most a third of the window, `collection.concurrency` (default 8) are asked at once, and one that has not answered after a tenth of its time leaves its slot (`slow` in `/status`).
 - **Optional: the labels of an order as tags on its costs** (`childReader.orderTags.enabled`, off by default). For every order (composition) inside a customer's platform, the labels whose key is on the list `collection.resourceRecords.publishedTagKeys` names go on its compute and storage records and on its ledger entries (the order itself and its external resources), at most 16 per order, the first ones in the order of the list. Compute has a changed tag from the next window on; for external resources the whole hour gets the last tags of that hour. Record ids, quantities and the number of usage records do not change; an entry of the ledger gets a new revision when its tags change.
 - **Tags on ledger entries need showback 0.17.0 or later.** An older one gets the entries without tags, the log says so, and everything else works as before. If showback refuses a tag, the entry is sent without tags: a label never costs an entry.
 - **One right more, only when you switch it on:** the child reader may `get` the one ConfigMap with the list. The render refuses the switch without a list.

@@ -137,6 +137,7 @@ func TestProgramWithHealthWritesRows(t *testing.T) {
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Env = []string{runMain + "=1", "KUBECONFIG=" + kubeconfig, "HOME=" + t.TempDir(), "POD_NAMESPACE=krateo-system",
 		e("SHOWBACK_URL") + "=" + showback.URL, e("SHOWBACK_TOKEN_FILE") + "=", e("READER_STORE_NAMESPACE") + "=readers",
+		e("CONCURRENCY") + "=3",
 		e("HEALTH") + "=true", e("HEALTH_INTERVAL") + "=10s", e("HEALTH_TICK") + "=1s",
 		e("HEALTH_CLICKHOUSE_URL") + "=" + ch.URL, e("HEALTH_CLICKHOUSE_DATABASE") + "=cmp",
 		e("HEALTH_CLICKHOUSE_USERNAME") + "=usage_collector", e("HEALTH_CLICKHOUSE_PASSWORD") + "=not-a-secret"}
@@ -161,6 +162,12 @@ func TestProgramWithHealthWritesRows(t *testing.T) {
 		t.Fatalf("no health row within 60s\n%s", out)
 	}
 
+	// The settings reach the loop, not only the check at the start.
+	for _, want := range []string{`"concurrency":3`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the log of the start lacks %s\n%s", want, out)
+		}
+	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

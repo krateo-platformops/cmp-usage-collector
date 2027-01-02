@@ -40,24 +40,6 @@ var instanceStates = []string{InstanceKnown, InstanceNone, InstanceAmbiguous, In
 // collection.
 const childAsk = 10 * time.Second
 
-// askChildren runs what the tick left for later: it opens children, and no record waits for it. All of it together gets one tick's
-// time; it begins with another installation every window, so a child that hangs cannot keep the others from their turn for good.
-func (c *Collector) askChildren(ctx context.Context, ws time.Time) {
-	todo := c.later
-	c.later = nil
-	ctx, cancel := context.WithTimeout(ctx, c.Cfg.Tick)
-	defer cancel()
-	for i := range todo {
-		if ctx.Err() != nil {
-			c.Log.Info("no time left to ask the children; tried again next window", "left", len(todo)-i)
-			return
-		}
-		one, done := context.WithTimeout(ctx, childAsk)
-		todo[(i+int(ws.Unix()/int64(c.Cfg.Interval/time.Second)))%len(todo)](one)
-		done()
-	}
-}
-
 type instance struct {
 	state string
 	uid   string
@@ -122,12 +104,25 @@ func (c *Collector) refreshPublished(ctx context.Context) {
 	err := c.Host.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &cm)
 	switch {
 	case err == nil:
-		c.published = ParseTagKeys(cm.Data[p.Key])
+		c.setPublished(ParseTagKeys(cm.Data[p.Key]))
 	case apierrors.IsNotFound(err):
-		c.published = map[string]bool{}
+		c.setPublished(map[string]bool{})
 	default:
-		c.Log.Error(err, "the published list of tag keys could not be read", "keptKeys", len(c.published), "known", c.published != nil)
+		c.Log.Error(err, "the published list of tag keys could not be read", "keptKeys", len(c.publishedKeys()), "known", c.publishedKeys() != nil)
 	}
+}
+
+func (c *Collector) setPublished(keys map[string]bool) {
+	c.mu.Lock()
+	c.published = keys
+	c.mu.Unlock()
+}
+
+// publishedKeys are not changed once read: a new list is a new map.
+func (c *Collector) publishedKeys() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.published
 }
 
 // condition is something to report on the instance. mark is empty while it does not hold; otherwise it changes when the content does.

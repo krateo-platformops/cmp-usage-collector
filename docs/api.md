@@ -114,7 +114,7 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 attempts, lastResult, lastReason, lastError, lastSuccess, records, gaps, credential,
 bootstrapCause, lastBootstrap, readerRotatedAt, readerCalls[], overprivileged[], forbidden[],
 projects, integrityWindow, hostSignals, integrity[], instance, compositionId, resources,
-partsOverLimit, tagsNotSent, heldParts, heldSince, sentWhole {parts, firstWindow, lastWindow}, notDelivered}], "health": {interval, window, written,
+slow, partsOverLimit, tagsNotSent, heldParts, heldSince, sentWhole {parts, firstWindow, lastWindow}, notDelivered}], "health": {interval, window, written,
 attempts, lastResult, lastReason, lastError, lastWrite, rows, gaps, tenants: [{tenant, service,
 installs[], components[{component, status, reason}]}]}}`. No credential. `integrity[]` carries,
 per check, the host value, the reported value and the limit it was compared with.

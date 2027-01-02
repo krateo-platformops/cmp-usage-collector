@@ -64,12 +64,14 @@ type ReaderConfig struct {
 
 // Config is the collector's behaviour.
 type Config struct {
-	Org                string
-	Blueprint          string
-	Source             string
-	Interval           time.Duration
-	Tick               time.Duration
-	PerChildTimeout    time.Duration
+	Org             string
+	Blueprint       string
+	Source          string
+	Interval        time.Duration
+	Tick            time.Duration
+	PerChildTimeout time.Duration
+	// Concurrency is how many installations are asked at once (see loop.go).
+	Concurrency        int
 	Capacity           string
 	Discovery          discovery.Options
 	OpenStackInterface string
@@ -115,8 +117,9 @@ type Collector struct {
 	resources map[string]map[string]int
 	// published are the tag keys of the published list; nil until it was read once.
 	published map[string]bool
-	// later is what this tick still has to ask the children, after every installation's records were sent.
-	later []func(context.Context)
+
+	poolsOnce sync.Once
+	pool      *pools
 }
 
 // IntegrityState is one check's verdict plus its debounce.
@@ -175,7 +178,8 @@ type InstallState struct {
 	SentWhole    *WholeParts    `json:"sentWhole,omitempty"`
 	NotDelivered int            `json:"notDelivered"`
 
-	seen bool
+	// Slow: the last attempt took long and did not complete, so the installation is asked in slots of its own.
+	Slow bool `json:"slow"`
 
 	loop *loopState
 }
@@ -187,6 +191,7 @@ type loopState struct {
 	stored []byte
 	dirty  bool        // win could not be stored yet
 	read   bool        // the stored windows were read once, so what an earlier process sent is known
+	slot   *slot       // the one this attempt runs in
 	first  time.Time   // the first window this process collects here
 	lost   int         // parts lost in this window: no room to store them and showback did not take them, or stored content that does not decode
 	whole  *WholeParts // held parts sent whole in this window
@@ -202,23 +207,6 @@ func Window(t time.Time, interval time.Duration) (time.Time, time.Time) {
 	return start, start.Add(time.Duration(sec) * time.Second)
 }
 
-// Start runs the loop until ctx ends (a controller-runtime Runnable, leader-elected).
-func (c *Collector) Start(ctx context.Context) error {
-	c.Log.Info("collector started", "interval", c.Cfg.Interval.String(), "tick", c.Cfg.Tick.String(), "org", c.Cfg.Org,
-		"capacity", c.Cfg.Capacity, "reader", c.Cfg.Reader.Username, "rotation", c.Cfg.Reader.RotationPeriod.String(), "integrity", c.Cfg.Integrity != nil)
-	c.Tick(ctx)
-	t := time.NewTicker(c.Cfg.Tick)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-t.C:
-			c.Tick(ctx)
-		}
-	}
-}
-
 func (c *Collector) now() time.Time {
 	if c.Now != nil {
 		return c.Now()
@@ -226,65 +214,18 @@ func (c *Collector) now() time.Time {
 	return time.Now()
 }
 
-// Tick attempts the current window for every install that has not completed it yet.
-func (c *Collector) Tick(ctx context.Context) {
-	ws, _ := Window(c.now(), c.Cfg.Interval)
-	children, skipped, err := discovery.Discover(ctx, c.Cache, c.Cfg.Discovery)
-	if err != nil {
-		c.Log.Error(err, "discovery failed; nothing collected this tick")
-		c.Metrics.DiscoveryErrors.Inc()
-		return
-	}
-	for _, s := range skipped {
-		c.Log.Info("tenant namespace skipped", "namespace", s.Namespace, "reason", s.Reason)
-		c.Metrics.Skipped.WithLabelValues(s.Namespace, "no_tenant").Inc()
-	}
-
-	c.mu.Lock()
-	if c.state == nil {
-		c.state = map[string]*InstallState{}
-	}
-	for _, st := range c.state {
-		st.seen = false
-	}
-	c.mu.Unlock()
-	c.refreshPublished(ctx)
-
-	for _, ch := range children {
-		if len(ch.Installs) == 0 {
-			c.Log.V(1).Info("child has no OpenStack installation", "tenant", ch.Tenant, "namespace", ch.HostNamespace, "vcluster", ch.VCluster)
-			continue
-		}
-		for _, in := range ch.Installs {
-			st := c.stateFor(ch, in, ws)
-			if st.Complete {
-				continue
-			}
-			c.collectOne(ctx, ch, in, ws, st)
-		}
-	}
-	c.askChildren(ctx, ws)
-
-	c.mu.Lock()
-	for k, st := range c.state {
-		if !st.seen {
-			delete(c.state, k)
-			delete(c.resources[st.Tenant], k)
-		}
-	}
-	c.mu.Unlock()
-}
-
 func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.Time) *InstallState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state == nil {
+		c.state = map[string]*InstallState{}
+	}
 	k := ch.Key(in)
 	st := c.state[k]
 	if st == nil {
 		st = &InstallState{Tenant: ch.Tenant, HostNamespace: ch.HostNamespace, VCluster: ch.VCluster, Install: in.Namespace, Window: ws, loop: &loopState{win: &windowState{}, first: ws}}
 		c.state[k] = st
 	}
-	st.seen = true
 	st.Tenant = ch.Tenant
 	if !st.Window.Equal(ws) {
 		if !st.Complete {
@@ -483,9 +424,11 @@ func b2f(b bool) float64 {
 	return 0
 }
 
-func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in discovery.Install, ws time.Time, st *InstallState) {
-	ctx, cancel := context.WithTimeout(ctx, c.Cfg.PerChildTimeout)
+// collectOne attempts one window of one installation. What it returns still has to be asked of the child, after the records were sent.
+func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in discovery.Install, ws time.Time, st *InstallState) func(context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, c.attemptTimeout())
 	defer cancel()
+	began := time.Now()
 	log := c.Log.WithValues("tenant", ch.Tenant, "namespace", ch.HostNamespace, "vcluster", ch.VCluster, "install", in.Namespace, "window", ws.Format(time.RFC3339))
 
 	failed := func(reason string, err error) {
@@ -506,11 +449,11 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 			// The process before this one may have sent this window resource by resource. The total next to that would count twice.
 			log.Info("it cannot be decided whether this window was already sent resource by resource; not sent until the stored windows can be read")
 			failed(ReasonWindowStore, err)
-			return
+			return nil
 		}
 		if on {
 			failed(ReasonWindowStore, err)
-			return
+			return nil
 		}
 		// Without records per resource no later window needs the stored ones, so they are no reason to send nothing. What is in memory stays.
 		log.Error(err, "the stored windows could not be read; the totals are sent all the same")
@@ -522,11 +465,14 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		st.Complete, st.Posted, st.LastResult, st.LastReason, st.LastError = true, true, "success", "", ""
 		c.mu.Unlock()
 		log.Info("window was already sent by an earlier process; not read again")
-		return
+		return nil
 	}
 
 	osc := &openstack.Client{HTTP: c.HTTP, Map: ch.Mapper(), Interface: c.Cfg.OpenStackInterface, Resources: c.resourceOptions()}
-	creds, mode, found, err := c.readerCredentials(ctx, ch, in, osc, st, log)
+	// From here to the answer the installation is waited for; the sending below is not its doing.
+	asked, answered := st.loop.slot.reading(ctx, c.slowAfter())
+	defer answered()
+	creds, mode, found, err := c.readerCredentials(asked, ch, in, osc, st, log)
 	if err != nil {
 		c.setMode(ch, st, ModeFailed)
 		var f *failure
@@ -535,28 +481,33 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		} else {
 			failed(ReasonOpenStack, err)
 		}
-		return
+		c.setSlow(st, time.Since(began) >= c.slowAfter(), log)
+		return nil
 	}
 	c.setMode(ch, st, mode)
 	ask := found == "" && mode == ModeReader
 	if ask && on {
-		found = c.findInstance(ctx, ch, in, log)
+		found = c.findInstance(asked, ch, in, log)
 	}
 	inst := instanceFrom(found)
 	if !on {
 		inst.wait = false // the totals go out when they always did; a record whose instance is unknown carries none
 	}
 
-	res, err := osc.Collect(ctx, creds)
+	res, err := osc.Collect(asked, creds)
 	creds.Password = ""
+	answered()
 	if err != nil {
 		if errors.Is(err, openstack.ErrInvalidCredential) {
 			failed(ReasonAuth, err)
 		} else {
 			failed(ReasonOpenStack, err)
 		}
-		return
+		c.setSlow(st, time.Since(began) >= c.slowAfter(), log)
+		return nil
 	}
+	// Measured up to here: how long showback takes says nothing about the installation.
+	c.setSlow(st, len(res.Failures) > 0 && time.Since(began) >= c.slowAfter(), log)
 	c.mu.Lock()
 	st.Forbidden, st.Projects = res.Forbidden, res.Projects
 	c.mu.Unlock()
@@ -564,7 +515,10 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		c.Metrics.Forbidden.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, f).Inc()
 	}
 
+	lock := c.tenantLock(ch.Tenant)
+	lock.Lock()
 	records, fnd, err := c.deliver(ctx, ch, in, ws, st, res, inst, log)
+	lock.Unlock()
 	if err != nil {
 		var pe *showback.PermanentError
 		if errors.As(err, &pe) {
@@ -572,7 +526,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		} else {
 			failed(ReasonShowback, err)
 		}
-		return
+		return nil
 	}
 	c.Metrics.Records.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(records))
 	c.mu.Lock()
@@ -593,7 +547,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	}
 	c.show(ch, st, inst, fnd)
 	conds := c.conditions(st, fnd, len(res.Missing) == 0)
-	c.later = append(c.later, func(ctx context.Context) {
+	later := func(ctx context.Context) {
 		if ask && !on {
 			if inst = instanceFrom(c.findInstance(ctx, ch, in, log)); inst.uid != "" {
 				// The same records once more, now with the instance: their ids don't depend on it, so each takes the place of the one sent before.
@@ -607,7 +561,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		if c.report(ctx, ch, in, ws, st, inst, conds, log) {
 			c.saveState(ctx, readerKey(ch, in), st, log)
 		}
-	})
+	}
 
 	c.crossCheck(ctx, ch, in, ws, st, res, log)
 
@@ -624,7 +578,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		c.Metrics.Failures.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, ReasonPartial).Inc()
 		log.Info("partial collection: measured records posted, failed parts not written (retried this window)",
 			"records", records, "failures", strings.Join(msgs, "; "))
-		return
+		return later
 	}
 
 	now := c.now()
@@ -636,6 +590,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	c.Metrics.LastSuccess.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Set(float64(now.Unix()))
 	log.Info("window collected", "records", records, "credential", mode, "projects", res.Projects,
 		"forbidden", strings.Join(res.Forbidden, ","), "absent", strings.Join(res.Absent, ","))
+	return later
 }
 
 // crossCheck evaluates the integrity checks once per window per install.

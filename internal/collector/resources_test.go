@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -913,27 +914,29 @@ func TestOffAnUnreadableInstanceDelaysNothing(t *testing.T) {
 	}
 }
 
-func TestOffNoChildIsAskedBeforeEveryRecordIsSent(t *testing.T) {
+// Each installation is on its own: its child is asked after its records, and TestAHangingChildDelaysNoRecordOfAnother holds for the rest.
+func TestOffNoChildIsAskedBeforeItsRecordsAreSent(t *testing.T) {
 	r := newRig(t, collector.CapacityOff, nil)
 	r.child.instErr["alice"], r.child.instErr["tenant-bob"] = errUnreachable, errUnreachable
 	r.col.Tick(context.Background()) // first contact opens the children for the credential, as ever
 	r.nextWindow()
-	opens := 0
-	r.child.onOpen = func() {
-		opens++
-		n := 0
-		for _, rec := range r.sb.records("") {
+	var opens atomic.Int32
+	want := map[string]int{"alice": 15, "bob": 10} // three and two projects
+	r.child.onOpenOf = func(ns string) {
+		opens.Add(1)
+		tenant, n := strings.TrimPrefix(ns, "tenant-"), 0
+		for _, rec := range r.sb.records(tenant) {
 			if rec.WindowStart.Format("15:04") == "10:05" {
 				n++
 			}
 		}
-		if n != 25 { // five projects of two tenants
-			t.Errorf("a child was opened when %d of 25 records were sent", n)
+		if n != want[tenant] {
+			t.Errorf("the child of %s was opened when %d of its %d records were sent", tenant, n, want[tenant])
 		}
 	}
 	r.col.Tick(context.Background())
-	if opens != 2 {
-		t.Fatalf("control: %d children opened, want 2", opens)
+	if opens.Load() != 2 {
+		t.Fatalf("control: %d children opened, want 2", opens.Load())
 	}
 }
 

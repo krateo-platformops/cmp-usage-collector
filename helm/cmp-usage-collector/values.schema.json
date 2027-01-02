@@ -114,6 +114,12 @@
           "type": "string",
           "pattern": "^[0-9]+(s|m)$"
         },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "description": "Installations asked at once; those that do not answer have as many slots of their own."
+        },
         "httpTimeout": {
           "type": "string",
           "pattern": "^[0-9]+(s|m)$"

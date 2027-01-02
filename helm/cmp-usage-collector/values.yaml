@@ -70,7 +70,11 @@ collection:
   # How often the current window is attempted, for installs that have not completed it.
   # A complete window is not collected again.
   tick: 30s
+  # The time one installation has per attempt. Never more than a third of the window is used.
   perChildTimeout: 90s
+  # How many installations are asked at once. Each is on its own, and one that does not answer is
+  # asked in slots apart from the others after a tenth of its time (4 slots for each of these), so it cannot hold them up.
+  concurrency: 8
   httpTimeout: 15s
   # Capacity rows (vcpu/ram/storage capacity, priced 0): `tenant` writes them with the child's
   # tenant, resource "<vcluster>/<namespace>/hypervisors|cinder-pools"; `off` drops them.

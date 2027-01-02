@@ -21,7 +21,8 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | `record.source` | `SOURCE` | `cmp-usage-collector` | `UsageRecord.source` |
 | `collection.interval` | `INTERVAL` | `5m` | the usage window; **must equal** the OpenStack chart's `serviceContract.usage.interval` (the price list prices one sample per window) |
 | `collection.tick` | `TICK` | `30s` | how often incomplete windows are attempted |
-| `collection.perChildTimeout` | `PER_CHILD_TIMEOUT` | `90s` | bound for one installation's collection |
+| `collection.perChildTimeout` | `PER_CHILD_TIMEOUT` | `90s` | bound for one installation's collection; at most a third of `collection.interval` is used |
+| `collection.concurrency` | `CONCURRENCY` | `8` | installations asked at once (1 to 64); up to four times as many that do not answer are asked beside them ([design.md](design.md#installations-are-asked-independently)) |
 | `collection.httpTimeout` | `HTTP_TIMEOUT` | `15s` | per request (child API, OpenStack, showback) |
 | `collection.capacity` | `CAPACITY` | `tenant` | capacity rows: `tenant` (stamped with the child's tenant) or `off` |
 | `collection.resourceRecords.enabled` | `RESOURCE_RECORDS` | `false` | one record per server, volume, snapshot and floating IP, with its own tags ([design.md](design.md#tags-instance-and-single-resources)). Before a rollback, see [usage.md](usage.md#records-per-resource) |
