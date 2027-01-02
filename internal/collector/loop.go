@@ -170,8 +170,12 @@ func (c *Collector) attempt(ctx context.Context, ch discovery.Child, in discover
 	later(one)
 }
 
-// setSlow says in which slots the installation is asked next time.
-func (c *Collector) setSlow(st *InstallState, slow bool, log logr.Logger) {
+// setSlow says in which slots the installation is asked next time. An attempt that was cut short because the collector stops (ctx) says
+// nothing about the installation: neither that it is slow nor that it answers again.
+func (c *Collector) setSlow(ctx context.Context, st *InstallState, slow bool, log logr.Logger) {
+	if ctx.Err() != nil {
+		return
+	}
 	c.mu.Lock()
 	was := st.Slow
 	st.Slow = slow

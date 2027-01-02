@@ -384,7 +384,7 @@ window to complete, waits for none of them and leaves alone those still being co
   not answered leaves its slot to the others. It goes on in a slow slot; when none is free it is stopped
   and asked again with the next tick. An installation that did not complete and took that long is asked
   in a slow slot from the start, until it answers (`slow` in `/status`). How long showback takes does
-  not count.
+  not count, and neither does an attempt that is cut short because the collector stops.
 - **So the others complete the same window,** also when many begin to hang in the same moment: they wait
   at most (hanging / `concurrency`) x the first deadline, once. With the defaults that is 27 s for 24
   hanging installations, and it stays below the window of 5 minutes up to about 260.

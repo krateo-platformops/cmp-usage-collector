@@ -56,7 +56,14 @@ jobs:
       - name: unit
         run: |
           set -euo pipefail
-          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log" | grep -E '^(--- (FAIL|SKIP)|FAIL|ok)'
+          rc=0
+          go test -race -count=1 -v ./... | tee "$RUNNER_TEMP/test.log" | grep -E '^(--- (FAIL|SKIP)|FAIL|ok)' || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "What the tests said (=== NAME stands before the lines of a test):"
+            grep -E '^ *(=== NAME|--- FAIL|[A-Za-z0-9_]+_test\.go:[0-9]+:)' "$RUNNER_TEMP/test.log" || true
+            grep -E -A40 '^(panic|fatal error|WARNING: DATA RACE)' "$RUNNER_TEMP/test.log" | head -200 || true
+            exit "$rc"
+          fi
           # The migration tests need ClickHouse: a skipped one means the service container is missing.
           if grep -q '^--- SKIP.*Migrate' "$RUNNER_TEMP/test.log"; then echo "::error::a migration test was skipped"; exit 1; fi
 
