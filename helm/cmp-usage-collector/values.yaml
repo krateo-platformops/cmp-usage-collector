@@ -20,8 +20,8 @@ serviceAccount:
   name: cmp-usage-collector
 
 # The showback engine (krateo-platformops/showback) the records are posted to. Required.
-# Its ingress NetworkPolicy must admit this collector's pods (label
-# app.kubernetes.io/name: cmp-usage-collector): see docs/configuration.md.
+# Its ingress NetworkPolicy, where it is on, must admit this release's pods by the labels
+# app.kubernetes.io/name and app.kubernetes.io/component: see docs/usage.md, "Around it".
 #
 # showback authenticates writes with the ServiceAccount token of this release, projected with
 # the audience below (expirationSeconds 3600, rotated by the kubelet; the collector re-reads the

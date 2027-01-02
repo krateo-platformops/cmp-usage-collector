@@ -39,10 +39,24 @@ It must run in `krateo-system`: tenant namespaces admit ingress from there only.
 
 ## Around it (CMP assembly configuration)
 
-- **showback ingress**: add the collector to `assembly/showback/tenant-view/05-showback-ingress.yaml`
-  (namespace `krateo-system`, pod label `app.kubernetes.io/name: cmp-usage-collector`). Without it,
-  on a cluster that enforces NetworkPolicy, every post fails and is counted as
-  `showback_unreachable`.
+- **showback ingress**: with showback's `networkPolicy.ingress.enabled`, each program of this chart
+  that is on must be among its peers: namespace `krateo-system`, pod labels
+  `app.kubernetes.io/name: cmp-usage-collector` and `app.kubernetes.io/component: collector`,
+  `host-meter` or `child-reader`. The default peers of showback 0.18.3 and earlier have `collector`
+  and `host-meter`; add `child-reader` in `networkPolicy.ingress.extraPeers`:
+
+  ```yaml
+  networkPolicy:
+    ingress:
+      extraPeers:
+        - namespace: krateo-system
+          podLabels:
+            app.kubernetes.io/name: cmp-usage-collector
+            app.kubernetes.io/component: child-reader
+  ```
+
+  Without its peer, on a cluster that enforces NetworkPolicy, a program's posts do not get through;
+  the collector counts them as `showback_unreachable`.
 - **usage sources**: `assembly/showback/config/usage-sources.yaml` should describe OpenStack as
   posted through the API with the CMP tenant and `recordSource: cmp-usage-collector`.
 
