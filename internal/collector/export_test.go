@@ -92,3 +92,14 @@ func SlotsInUse(c *Collector) (normal, slow int) { return len(c.pools().normal),
 func NewRun(n int) func(context.Context, string, time.Duration, func(context.Context)) bool {
 	return newLanes(n).run
 }
+
+// DispatchSamples and DispatchHealth start one round of their loop. They wait for nothing; what they return waits for all that was started.
+func DispatchSamples(ctx context.Context, c *Collector, minute time.Time) (wait func()) {
+	c.dispatchSamples(ctx, minute)
+	return c.samplesLanes().running.Wait
+}
+
+func DispatchHealth(ctx context.Context, c *Collector) (wait func()) {
+	c.dispatchHealth(ctx)
+	return c.healthLanes().running.Wait
+}

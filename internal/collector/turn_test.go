@@ -134,14 +134,20 @@ func TestEveryProcessOfAnOutageTakesItsTurn(t *testing.T) {
 	}
 }
 
-// TestATurnThatCannotBeReadDecidesNothing: until the Lease can be read, nothing is filled and nothing forgotten.
+// TestATurnThatCannotBeReadDecidesNothing: until the Lease can be read, nothing is filled and nothing forgotten. A window that was not
+// sent in that time is filled afterwards, or counted as unknown if somebody was there in between.
 func TestATurnThatCannotBeReadDecidesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		on   bool
 		more int64 // holders in between
 		want string
-	}{{"the process right after", 0, "7 7c 7 7 -"}, {"somebody in between", 1, "7 - 7 7 -"}} {
-		x := newRR(t, false)
+		left float64 // windows counted as unknown: 10:05 and 10:10 of two projects and three services
+	}{
+		{"the process right after", false, 0, "7 7c 7 7 -", 0}, {"somebody in between", false, 1, "7 - 7 7 -", 12},
+		{"per resource, the process right after", true, 0, "7 7c 7c 7 -", 0}, {"per resource, somebody in between", true, 1, "7 - - 7 -", 12},
+	} {
+		x := newRR(t, tc.on)
 		x.alice.SetProject("p-web", func(p *openstacktest.Project) { *p = fullProject() })
 		x.tick() // 10:00
 		x.turns += tc.more
@@ -156,7 +162,7 @@ func TestATurnThatCannotBeReadDecidesNothing(t *testing.T) {
 		x.nextWindow()
 		x.tick() // 10:05: the first window of a process that does not know what was sent before is not sent
 		x.nextWindow()
-		x.tick() // 10:10
+		x.tick() // 10:10: sent, unless every resource has a record (what was sent before must be known then)
 		if stored := x.windows(t); !strings.Contains(stored, `"turn":{"lease":"lease","n":0}`) {
 			t.Errorf("%s: written without knowing the turn: %s", tc.name, stored)
 		}
@@ -165,6 +171,9 @@ func TestATurnThatCannotBeReadDecidesNothing(t *testing.T) {
 		x.tick() // 10:15
 		if got := x.figures("vcpu.used"); got != tc.want {
 			t.Errorf("%s: vCPU %s, want %s", tc.name, got, tc.want)
+		}
+		if got := testutil.ToFloat64(x.col.Metrics.Filled.WithLabelValues("alice", "alice", "acme", "unknown")); got != tc.left {
+			t.Errorf("%s: %v windows counted as unknown, want %v", tc.name, got, tc.left)
 		}
 	}
 }

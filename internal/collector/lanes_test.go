@@ -3,12 +3,17 @@ package collector_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/collector"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/health"
@@ -130,6 +135,148 @@ func TestHangingInstallationsChangeNoHealthOfTheOthers(t *testing.T) {
 	}
 	if hs := c.HealthStatus(); hs.Gaps != 0 {
 		t.Errorf("%+v", hs)
+	}
+}
+
+// order notes, for the requests to one service, how many hanging ones were asked and have ended, and who else was answered before the
+// first of them ended. Tests that use it are decided by this order and not by how fast the machine is.
+type order struct {
+	mu           sync.Mutex
+	asked, ended int
+	early        map[string]bool
+}
+
+func watch(c *collector.Collector, service string) *order {
+	o := &order{early: map[string]bool{}}
+	inner := c.HTTP.Transport
+	c.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(r.URL.Host, service) {
+			return inner.RoundTrip(r)
+		}
+		hangs := strings.Contains(r.URL.Host, ".hang")
+		if hangs {
+			o.mu.Lock()
+			o.asked++
+			o.mu.Unlock()
+		}
+		res, err := inner.RoundTrip(r)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if hangs {
+			o.ended++
+		} else if err == nil && o.ended == 0 {
+			o.early[r.URL.Host] = true
+		}
+		return res, err
+	})}
+	return o
+}
+
+func (o *order) now() (asked, ended, early int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.asked, o.ended, len(o.early)
+}
+
+// until waits for a condition. The limit is only there so that a broken test ends.
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for limit := time.Now().Add(3 * time.Minute); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(limit) {
+			t.Fatalf("never: %s", what)
+		}
+	}
+}
+
+// without is a cluster that does not show the namespaces with a prefix.
+type without struct {
+	client.Reader
+	prefix string
+}
+
+func (w without) List(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	err := w.Reader.List(ctx, l, opts...)
+	if nss, ok := l.(*corev1.NamespaceList); ok {
+		nss.Items = slices.DeleteFunc(nss.Items, func(n corev1.Namespace) bool { return strings.HasPrefix(n.Name, w.prefix) })
+	}
+	return err
+}
+
+// slotsAreLeft lets hanging installations take both slots of a loop before the others are there. The others must be answered before the
+// first hanging attempt has ended, so the slots were left while these attempts went on.
+func slotsAreLeft(t *testing.T, c *collector.Collector, service string, well int, dispatch func(context.Context) (wait func())) {
+	t.Helper()
+	o := watch(c, service)
+	all := c.Cache
+	c.Cache = without{all, "well"}
+	ctx, stop := context.WithCancel(context.Background())
+	wait := dispatch(ctx)
+	defer func() { stop(); wait() }()
+	until(t, "two hanging ones are asked", func() bool { asked, _, _ := o.now(); return asked >= 2 })
+	c.Cache = all
+	dispatch(ctx)
+	until(t, "the others are answered or a hanging attempt has ended", func() bool { _, ended, early := o.now(); return early == well || ended > 0 })
+	if asked, ended, early := o.now(); early != well {
+		t.Fatalf("%d of %d were answered before the first hanging attempt ended (%d asked, %d ended)", early, well, asked, ended)
+	}
+}
+
+func TestHangingInstallationsLeaveTheSlotsOfTheSamples(t *testing.T) {
+	t.Parallel()
+	c, _, well, _ := hangingAndWell(t, "nova-api")
+	c.Cfg.PerChildTimeout = 30 * time.Second
+	c.Cfg.Samples = &collector.SamplesConfig{Interval: 2 * time.Minute, Concurrency: 2}
+	minute := time.Now().UTC().Truncate(time.Minute)
+	slotsAreLeft(t, c, "nova-api", len(well), func(ctx context.Context) func() { return collector.DispatchSamples(ctx, c, minute) })
+}
+
+func TestHangingInstallationsLeaveTheSlotsOfTheHealth(t *testing.T) {
+	t.Parallel()
+	c, _, well, _ := hangingAndWell(t, "keystone-api")
+	exp, err := health.ParseExpected("identity=keystone-api,compute=nova-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Cfg.Health = &collector.HealthConfig{Interval: 2 * time.Minute, Tick: time.Second, PerChildTimeout: 30 * time.Second, ProbeTimeout: 2 * time.Second, Concurrency: 2, Expected: exp}
+	start := time.Now().UTC().Truncate(2 * time.Minute)
+	c.Now = func() time.Time { return start } // both rounds are in one window, with all of it left
+	slotsAreLeft(t, c, "keystone-api", len(well), func(ctx context.Context) func() { return collector.DispatchHealth(ctx, c) })
+}
+
+// TestNoTickWaitsForAHangingOne runs the real loop through three windows while the same hanging attempts go on. A tick that waited for
+// them could still serve the second window, if it began in it, but never the third.
+func TestNoTickWaitsForAHangingOne(t *testing.T) {
+	t.Parallel()
+	c, s, well, _ := hangingAndWell(t, "nova-api")
+	o := watch(c, "nova-api")
+	var clock atomic.Int64
+	clock.Store(time.Now().Truncate(5*time.Minute).Unix() + 600)
+	c.Now = func() time.Time { return time.Unix(clock.Load(), 0).UTC() }
+	c.Cfg.Tick, c.Cfg.PerChildTimeout = 50*time.Millisecond, 30*time.Second
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- c.Start(ctx) }()
+	defer func() {
+		stop()
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+	}()
+	for window := 1; window <= 3; window++ {
+		served := func() bool {
+			for _, tenant := range well {
+				if len(s.records(tenant)) < 10*(window+1) { // ten are from before
+					return false
+				}
+			}
+			return true
+		}
+		over := func() bool { _, n, _ := o.now(); return n > 0 }
+		until(t, "the window is served or a hanging attempt has ended", func() bool { return served() || over() })
+		if over() {
+			t.Fatalf("window %d: a hanging attempt ended before the others were served", window)
+		}
+		clock.Add(300)
 	}
 }
 
