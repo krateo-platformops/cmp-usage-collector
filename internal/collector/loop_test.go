@@ -193,6 +193,51 @@ func TestAQuickFailureIsNotSlow(t *testing.T) {
 	}
 }
 
+// TestAnAttemptCutShortSaysNothing: when the collector stops in the middle of an attempt, a hanging installation does not count as one that
+// answers again, however short the attempt was, and a healthy one does not count as slow, however long it was.
+func TestAnAttemptCutShortSaysNothing(t *testing.T) {
+	for _, slow := range []bool{true, false} {
+		t.Run(fmt.Sprintf("slow before: %t", slow), func(t *testing.T) {
+			var down atomic.Bool
+			asked := make(chan struct{}, 64)
+			c, _, _ := many(t, []string{"alice/acme"}, func(host string) bool {
+				hangs := down.Load() && strings.HasPrefix(host, "nova-api")
+				if hangs {
+					asked <- struct{}{}
+				}
+				return hangs
+			})
+			var clock atomic.Int64
+			clock.Store(time.Now().Unix())
+			c.Now = func() time.Time { return time.Unix(clock.Load(), 0).UTC() }
+			down.Store(slow)
+			c.Cfg.PerChildTimeout = 2 * time.Second
+			c.Tick(context.Background())
+			if st := c.Status()[0]; st.Slow != slow || st.Complete == slow {
+				t.Fatalf("control: %+v", st)
+			}
+			for len(asked) > 0 {
+				<-asked
+			}
+			clock.Add(300)
+			down.Store(true)
+			c.Cfg.PerChildTimeout = 20 * time.Second // the first deadline is two seconds
+			ctx, stop := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { c.Tick(ctx); close(done) }()
+			<-asked
+			if !slow {
+				time.Sleep(2500 * time.Millisecond)
+			}
+			stop()
+			<-done
+			if st := c.Status()[0]; st.Slow != slow || st.Complete {
+				t.Errorf("after an attempt that was cut short: %+v", st)
+			}
+		})
+	}
+}
+
 // TestAWindowIsTheOneWhenTheSlotIsFree: an installation that waited for a slot into the next window is recorded in that one, and the
 // window it could not be asked in is a gap.
 func TestAWindowIsTheOneWhenTheSlotIsFree(t *testing.T) {

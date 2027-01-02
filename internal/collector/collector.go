@@ -457,6 +457,7 @@ func b2f(b bool) float64 {
 
 // collectOne attempts one window of one installation. What it returns still has to be asked of the child, after the records were sent.
 func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in discovery.Install, ws time.Time, st *InstallState) func(context.Context) {
+	program := ctx // ends when the collector stops
 	ctx, cancel := context.WithTimeout(ctx, c.attemptTimeout())
 	defer cancel()
 	began := time.Now()
@@ -512,7 +513,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		} else {
 			failed(ReasonOpenStack, err)
 		}
-		c.setSlow(st, time.Since(began) >= c.slowAfter(), log)
+		c.setSlow(program, st, time.Since(began) >= c.slowAfter(), log)
 		return nil
 	}
 	c.setMode(ch, st, mode)
@@ -535,11 +536,11 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		} else {
 			failed(ReasonOpenStack, err)
 		}
-		c.setSlow(st, time.Since(began) >= c.slowAfter(), log)
+		c.setSlow(program, st, time.Since(began) >= c.slowAfter(), log)
 		return nil
 	}
 	// Measured up to here: how long showback takes says nothing about the installation.
-	c.setSlow(st, len(res.Failures) > 0 && time.Since(began) >= c.slowAfter(), log)
+	c.setSlow(program, st, len(res.Failures) > 0 && time.Since(began) >= c.slowAfter(), log)
 	c.mu.Lock()
 	st.Forbidden, st.Projects = res.Forbidden, res.Projects
 	c.mu.Unlock()
