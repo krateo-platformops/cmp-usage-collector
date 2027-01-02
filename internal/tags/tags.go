@@ -37,9 +37,9 @@ const OwnPrefix = "cmp.krateo.io/"
 const (
 	ReasonReserved  = "reserved"  // the key is the platform's or the collector's
 	ReasonKey       = "key"       // the key does not have the contract's form
-	ReasonValue     = "value"     // the value is too long, not text, or holds a control character
+	ReasonValue     = "value"     // the value is too long (for a label: or empty), not text, or holds a control character
 	ReasonDuplicate = "duplicate" // the resource carries the key more than once
-	ReasonTooMany   = "too_many"  // the record already carries MaxPerRecord tags
+	ReasonTooMany   = "too_many"  // the record already carries as many tags as it may
 )
 
 // Dropped counts the tags left out, by reason.
@@ -139,6 +139,44 @@ func Merge(layers ...map[string]string) (map[string]string, Dropped) {
 			}
 			out[k] = l[k]
 		}
+	}
+	return out, dropped
+}
+
+// KeyList reads a published list of tag keys, separated by commas, blanks or line breaks, in its order and each key once. An entry that is
+// no tag key, or is reserved, is left out.
+func KeyList(raw string) []string {
+	var out []string
+	for _, k := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' }) {
+		if ValidKey(k) && !Reserved[k] && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// FromLabels returns the labels whose key is in keys and that may be sent as tags, at most limit of them: the first ones in the order of
+// keys, so which are sent does not change from one reading to the next. An empty value is no tag. Labels of other keys are not looked at;
+// those of keys that are not sent are counted.
+func FromLabels(labels map[string]string, keys []string, limit int) (map[string]string, Dropped) {
+	out, dropped := map[string]string{}, Dropped{}
+	for _, k := range keys {
+		v, ok := labels[k]
+		if !ok {
+			continue
+		}
+		reason := reasonOf(k, v)
+		switch {
+		case reason == "" && v == "":
+			reason = ReasonValue
+		case reason == "" && len(out) >= limit:
+			reason = ReasonTooMany
+		}
+		if reason != "" {
+			dropped[reason]++
+			continue
+		}
+		out[k] = v
 	}
 	return out, dropped
 }

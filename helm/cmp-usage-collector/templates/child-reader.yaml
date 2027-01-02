@@ -10,6 +10,7 @@ What it may do on the PARENT, and nothing else:
     (the two counts the collector owns; never the conditions);
   - get/list the blueprint record ConfigMaps in childReader.index.namespace;
   - only with childReader.requestDefaults.enabled: get/list limitranges (cluster-wide, read-only: numbers, no secrets);
+  - only with childReader.orderTags.enabled: get on the one ConfigMap that holds the list of tag keys;
   - only with childReader.platformPrograms.selectors: get/list pods and claims (and, unless useFigures is off, pod metrics) in each
     tenant namespace, by generated RoleBindings to one fixed ClusterRole (child-reader-platform-grant.yaml), never cluster-wide;
   - NO Secret here. The credential Secret of each child is granted per tenant namespace, by name,
@@ -98,6 +99,41 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $sa }}-records
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- $keys := .Values.collection.resourceRecords.publishedTagKeys }}
+{{- if $cr.orderTags.enabled }}
+{{- if or (not $keys.name) (not $keys.namespace) }}{{ fail "childReader.orderTags.enabled=true needs collection.resourceRecords.publishedTagKeys.namespace and .name: the ConfigMap that lists the tag keys" }}{{ end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-tag-keys
+  namespace: {{ $keys.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $keys.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-tag-keys
+  namespace: {{ $keys.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+    app.kubernetes.io/component: child-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $sa }}-tag-keys
 subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
@@ -224,6 +260,10 @@ spec:
             {{- if $cr.requestDefaults.enabled }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_REQUEST_DEFAULTS
               value: "true"
+            {{- end }}
+            {{- if $cr.orderTags.enabled }}
+            - name: CMP_USAGE_COLLECTOR_CHILD_READER_ORDER_TAG_KEYS
+              value: {{ printf "%s/%s/%s" $keys.namespace $keys.name $keys.key | quote }}
             {{- end }}
             - name: CMP_USAGE_COLLECTOR_CHILD_READER_PLATFORM_BLUEPRINT
               value: {{ $cr.platformBlueprint | quote }}

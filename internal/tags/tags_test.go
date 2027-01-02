@@ -60,3 +60,21 @@ func TestUnreservedChangesNothingElse(t *testing.T) {
 		t.Fatalf("got %v dropped %v", got, d)
 	}
 }
+
+func TestKeyListKeepsItsOrder(t *testing.T) {
+	got := tags.KeyList("team, cost-center\nowner\tteam bad/key basis ,, a")
+	if !reflect.DeepEqual(got, []string{"team", "cost-center", "owner", "a"}) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestFromLabels(t *testing.T) {
+	labels := map[string]string{"team": "red", "owner": "ada", "env": "", "long": strings.Repeat("x", 64), "basis": "free", "other": "x"}
+	got, left := tags.FromLabels(labels, []string{"absent", "owner", "env", "long", "basis", "team"}, 1)
+	if !reflect.DeepEqual(got, map[string]string{"owner": "ada"}) {
+		t.Errorf("the first of the list, and only it: %v", got)
+	}
+	if want := (tags.Dropped{tags.ReasonValue: 2, tags.ReasonReserved: 1, tags.ReasonTooMany: 1}); !reflect.DeepEqual(left, want) {
+		t.Errorf("left out %v, want %v", left, want)
+	}
+}

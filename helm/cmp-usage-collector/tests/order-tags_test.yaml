@@ -1,0 +1,102 @@
+suite: tags of an order
+templates:
+  - templates/child-reader.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://x
+  collector.enabled: false
+  childReader.enabled: true
+  # Without the blueprint records the only Role is the one this suite is about.
+  childReader.index.enabled: false
+tests:
+  - it: off (the default) adds no right, also where a list is named
+    set:
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    asserts:
+      # ServiceAccount, ClusterRole, ClusterRoleBinding, Deployment
+      - hasDocuments:
+          count: 4
+  - it: off sets no variable
+    set:
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_ORDER_TAG_KEYS
+          any: true
+  - it: on adds one Role and one RoleBinding
+    set:
+      childReader.orderTags.enabled: true
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    asserts:
+      - hasDocuments:
+          count: 6
+  - it: the Role is get on the one ConfigMap, in its namespace
+    set:
+      childReader.orderTags.enabled: true
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [configmaps]
+              resourceNames: [tag-keys]
+              verbs: [get]
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+  - it: the RoleBinding names the reader
+    set:
+      childReader.orderTags.enabled: true
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: krateo-system
+      - equal:
+          path: roleRef.name
+          value: t-cmp-usage-collector-child-reader-tag-keys
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: t-cmp-usage-collector-child-reader
+              namespace: ns-release
+  - it: on names the list to the reader
+    set:
+      childReader.orderTags.enabled: true
+      collection.resourceRecords.publishedTagKeys.namespace: krateo-system
+      collection.resourceRecords.publishedTagKeys.name: tag-keys
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CMP_USAGE_COLLECTOR_CHILD_READER_ORDER_TAG_KEYS
+            value: krateo-system/tag-keys/keys
+  - it: on without a list is refused
+    set:
+      childReader.orderTags.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: needs collection.resourceRecords.publishedTagKeys

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Optional: the labels of an order as tags on its costs** (`childReader.orderTags.enabled`, off by default). For every order (composition) inside a customer's platform, the labels whose key is on the list `collection.resourceRecords.publishedTagKeys` names go on its compute and storage records and on its ledger entries (the order itself and its external resources), at most 16 per order, the first ones in the order of the list. Compute has a changed tag from the next window on; for external resources the whole hour gets the last tags of that hour. Record ids, quantities and the number of usage records do not change; an entry of the ledger gets a new revision when its tags change.
+- **Tags on ledger entries need showback 0.17.0 or later.** An older one gets the entries without tags, the log says so, and everything else works as before. If showback refuses a tag, the entry is sent without tags: a label never costs an entry.
+- **One right more, only when you switch it on:** the child reader may `get` the one ConfigMap with the list. The render refuses the switch without a list.
+- **Before you roll back with `orderTags` on:** switch it off, wait for the next reading (one minute by default), then roll back. With the setting off (the default) there is nothing to do, and every record is what it was.
 - **The Event that ends a condition on the `Openstack` object says what is over**, for example "All tags are sent again." for `UsageTagsNotSent`. Until now all of them had the same general sentence. Reasons, types and the moment they are written are unchanged.
 
 ## 0.15.0

@@ -325,3 +325,39 @@ func (c *Client) CheckUsageSamples(ctx context.Context) error {
 	}
 	return err
 }
+
+// ResourceTagsFloor is the first showback release that announces resourceTags in GET /v1/capabilities. It is no requirement of the chart:
+// against an older one the collector sends ledger entries without tags.
+const ResourceTagsFloor = "0.17.0"
+
+// ResourceTagsBelowFloorError says showback does not take tags on a ledger entry.
+type ResourceTagsBelowFloorError struct{ Detail string }
+
+func (e *ResourceTagsBelowFloorError) Error() string {
+	return "showback does not take tags on ledger entries (GET /v1/capabilities does not announce resourceTags): " + e.Detail + "; that needs showback " + ResourceTagsFloor + " or later"
+}
+
+// CheckResourceTags asks showback whether a ledger entry may carry tags. nil: it may. *ResourceTagsBelowFloorError: it definitely may
+// not (404, or no resourceTags). Any other error: showback could not be asked. capabilities is the whole answer: another one is another
+// showback, which may take what this one refused.
+func (c *Client) CheckResourceTags(ctx context.Context) (capabilities string, err error) {
+	var raw json.RawMessage
+	err = c.do(ctx, http.MethodGet, "/v1/capabilities", nil, &raw)
+	var perm *PermanentError
+	if errors.As(err, &perm) && perm.Status == http.StatusNotFound {
+		return "", &ResourceTagsBelowFloorError{Detail: "HTTP 404"}
+	}
+	if err != nil {
+		return "", err
+	}
+	var caps struct {
+		ResourceTags bool `json:"resourceTags"`
+	}
+	if err := json.Unmarshal(raw, &caps); err != nil {
+		return "", fmt.Errorf("showback capabilities: unexpected answer: %w", err)
+	}
+	if !caps.ResourceTags {
+		return string(raw), &ResourceTagsBelowFloorError{Detail: "resourceTags is not announced"}
+	}
+	return string(raw), nil
+}

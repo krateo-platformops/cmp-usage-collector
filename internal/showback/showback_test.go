@@ -310,6 +310,36 @@ func TestCheckUsageSamplesTellsBelowFloorFromUnknown(t *testing.T) {
 	}
 }
 
+func TestCheckResourceTagsTellsBelowFloorFromUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		below  bool
+		err    bool
+	}{
+		{"announced", 200, `{"usagePieces":true,"resourceTags":true}`, false, false},
+		{"older showback", 404, `404 page not found`, true, true},
+		{"no field", 200, `{"usagePieces":true,"usagePieceEpoch":true}`, true, true},
+		{"showback down", 503, `starting`, false, true},
+		{"refused", 403, `no`, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		caps, err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).CheckResourceTags(context.Background())
+		srv.Close()
+		if want := map[bool]string{true: c.body}[c.status == 200]; caps != want {
+			t.Errorf("%s: capabilities %q, want %q", c.name, caps, want)
+		}
+		var below *ResourceTagsBelowFloorError
+		if got := errors.As(err, &below); got != c.below || (err != nil) != c.err {
+			t.Errorf("%s: below=%v err=%v, want below=%v err=%v", c.name, got, err, c.below, c.err)
+		}
+	}
+}
+
 func TestPostSamplesShape(t *testing.T) {
 	var path string
 	var body map[string][]map[string]any

@@ -68,7 +68,7 @@ host-pod path. It needs nothing from the substrate that runs the child: only the
    `POST /v1/resources` and diffed against showback's open rows (`GET /v1/resources?tenant=&open=true`):
    the reader keeps no state. A new object opens a row with `started_at` = its creationTimestamp and
    `revision_start` = `max(creationTimestamp, window floor of now)`; a changed `(quantity, unit,
-   attributes, blueprint)` opens a new revision starting now; an object with a `deletionTimestamp` ends
+   attributes, blueprint, tags)` opens a new revision starting now; an object with a `deletionTimestamp` ends
    its row at that timestamp; an open row the snapshot no longer lists ends at the first poll that
    missed it with `ended_estimated: true`. A listed object that already carries a deletionTimestamp never
    opens a row. The compositions themselves are rows of type `composition` (the child's, and the parent
@@ -141,6 +141,29 @@ With the switch on:
 - with the switch off nothing is read, no right is added and every figure, row and tag is what it was.
 
 The rule is Kubernetes' own, checked against a real apiserver: `internal/childreader/kindcheck_test.go` (build tag `kindcheck`, `KUBECONFIG` of a kind cluster) creates LimitRanges (one, default-limit only, request and limit, cpu only, max only, pod-type, none, two in both creation orders with the larger value on either name, two with disjoint resources) and pods (bare, cpu only, memory only, both, zero, limit only, two containers), and compares the requests the apiserver stored with what `DefaultsFromLimitRanges` and `effectiveRequests` compute.
+
+## Tags of an order (`childReader.orderTags.enabled`, off by default)
+
+An order is a composition inside a customer's platform. With the switch on, its labels become tags on what it costs, for the keys of one
+list: the ConfigMap of this cluster that `collection.resourceRecords.publishedTagKeys` names. The reader gets `get` on that one ConfigMap.
+
+- **Which labels.** The label's key is on the list and is a tag key (letters, digits, `.`, `-`, `_`, at most 63), its value is not empty and has at most 63 bytes. A key the platform writes itself (`composition_id`, `basis`, `class` and the others) is never taken from a label. Every other label stays where it is.
+- **At most 16 per order.** With more, the first ones in the order of the list are sent, so which are sent does not change from one reading to the next. Put the keys that matter first. It is one limit for compute and for external resources, so that a tag covers all of an order's costs or none of them.
+- **Compute and storage** (the 5-minute records): a window has the tags the order had when the window was first read. A tag that is added, changed or removed acts from the next window on. If the sampling changes hands inside a window, each part has its own.
+- **External resources and the order's own entry** (the ledger): a change of tags is a new revision, also when nothing else changed. showback rates the ledger by the hour, and **the whole hour gets the last tags of that hour**; a fee for the creation of an order has the first ones.
+- **The list** is read again at every refresh. One that does not exist, or that lacks the named key, holds no tag key: compute has no tags from the next window on, and every open ledger entry loses its tags with one revision; they come back with another one when the list is back. The log says so at first and then once an hour ("the list of tag keys holds no key"), and `child_reader_order_tag_keys` is 0. One that cannot be read leaves the known keys in use; after a start without any, compute is recorded without tags, and ledger entries keep the tags they have. It is counted (`child_reader_refresh_failures_total{what="tag_keys"}`) and logged at first and then once an hour.
+- **showback.** Tags on ledger entries need showback 0.17.0 or later (`resourceTags` in `GET /v1/capabilities`, asked at every refresh). An older one gets its entries without tags, as before; `child_reader_order_tags_on_ledger` is then 0 and the log says so. Compute records carry tags with any showback this chart supports. Costs without a tag are reported from showback 0.16.0 on.
+- **No amount changes.** Record ids, quantities and the number of usage records are the same with the switch off and on. The ledger gets one revision per entry when its tags first appear, and one per change.
+- **Left out.** Labels whose key is on the list but that are not sent are counted by reason in `child_reader_order_tags_left_out_total` and logged per tenant as a number, never with key or value.
+- **A tag never costs an entry.** If showback refuses ledger entries (400) because of a tag, for example a key that a later release reserves, the entries of the orders with those tags are sent once more without tags, and everybody else's as they are. It is counted (reason `refused`) and logged at first and then once an hour. The same tags are tried again when showback's `GET /v1/capabilities` answers differently, or after a restart of the reader; other tags of the order are tried at once. An upgrade of showback that leaves that answer as it was is not noticed: restart the reader then. This covers ledger entries only: showback does not check the tags of usage records (true up to 0.18.1). If a later release refused a usage record because of a tag, its window would be lost; the reader must then send it again without the tags of orders, too.
+- **Before a rollback to 0.15.0 or earlier:** switch it off and wait for the next reading (`childReader.poll`): the open entries then get a revision without tags. An earlier release does not know tags on entries. If you roll back at once, an entry that ends afterwards is written without the tags it had, also for its last hours.
+
+Not covered, because it belongs to no order the reader sees:
+
+- the costs of the AI gateway and manual charges: they come to showback another way;
+- usage that belongs to no order (`_unattributed`);
+- the base costs of a customer's platform itself: its own programs, its disks and its own entry;
+- **an order placed on this cluster, outside a customer's platform.** Here the reader lists one kind only, the customer platforms (`childReader.composition.kind`), and reads orders inside them. An order on this cluster gets no record from it at all, with or without tags.
 
 ## MeterDefinition semantics
 

@@ -58,6 +58,9 @@ type ResourceRevision struct {
 	RevisionStart    time.Time         `json:"revision_start"`
 	EndedAt          *time.Time        `json:"ended_at"`
 	EndedEstimated   bool              `json:"ended_estimated"`
+	// Tags are the tags of the composition. Only a showback that announces resourceTags takes them (CheckResourceTags); the open rows
+	// of an older one never have any.
+	Tags map[string]string `json:"tags,omitempty"`
 }
 
 // Key identifies the resource a revision belongs to.

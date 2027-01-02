@@ -441,6 +441,12 @@ childReader:
   # the amounts from the next window on; windows already written are not changed.
   requestDefaults:
     enabled: false
+  # Tags of an order. On: the labels of a child's compositions go on what they cost, their compute records and their ledger entries,
+  # for the keys listed in the ConfigMap collection.resourceRecords.publishedTagKeys names (required then; the right `get` on that one
+  # ConfigMap is added for the reader, and only then). Tags on ledger entries need showback 0.17.0 or later; an older one gets the
+  # entries without tags. Off (default): no label is read, no right is added, every record is what it was.
+  orderTags:
+    enabled: false
   # Reading the credential Secret named by status.childAccess is granted per tenant, never
   # cluster-wide:
   #   kyverno: a Kyverno GeneratingPolicy generates, in each tenant namespace, a Role allowing `get`

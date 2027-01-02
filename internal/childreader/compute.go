@@ -1,6 +1,7 @@
 package childreader
 
 import (
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -277,7 +278,10 @@ func UsageRecords(c Closed, org, source, tenant string) []showback.UsageRecord {
 			}
 			continue
 		}
-		tags := map[string]string{"basis": r.Basis}
+		// The tags of the order first: what the collector writes itself wins.
+		tags := make(map[string]string, len(r.Tags)+5)
+		maps.Copy(tags, r.Tags)
+		tags["basis"] = r.Basis
 		if r.Defaulted {
 			tags[TagDefaults] = TagDefaultsLimitRange
 		}

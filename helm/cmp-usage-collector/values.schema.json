@@ -838,6 +838,16 @@
             }
           }
         },
+        "orderTags": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Put the labels of a child's compositions on their compute records and ledger entries as tags, for the keys of the list collection.resourceRecords.publishedTagKeys names (docs/child-reader.md). Off by default: no label is read and no right is added.",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
         "requestDefaults": {
           "type": "object",
           "additionalProperties": false,

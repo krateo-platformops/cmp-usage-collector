@@ -497,6 +497,8 @@ func TestEveryFieldOfARowIsInTheIDOrMerged(t *testing.T) {
 		{"Metric (in the id)", []Row{mk(base, MetricCPU, ""), mk(base, MetricMemory, "")}, 2},
 		{"Class (in the id, volumes)", []Row{mk(base, MetricPVC, "fast"), mk(base, MetricPVC, "slow")}, 2},
 		{"Defaulted (not in the id, a tag)", []Row{mk(base, MetricCPU, ""), {Bucket: base, Metric: MetricCPU, Unit: UnitCore, Quantity: 1, Basis: BasisRequests, Defaulted: true}}, 1},
+		{"Tags (not in the id, the same for every row of a composition)", []Row{{Bucket: base, Metric: MetricCPU, Unit: UnitCore, Quantity: 1, Basis: BasisRequests, Tags: map[string]string{"team": "red"}},
+			{Bucket: base, Metric: MetricCPU, Unit: UnitCore, Quantity: 1, Basis: BasisMax, Tags: map[string]string{"team": "red"}}}, 1},
 	}
 	for _, tc := range cases {
 		recs := UsageRecords(Closed{Start: win, End: win.Add(5 * time.Minute), PieceStart: win, PieceEnd: win.Add(5 * time.Minute), Rows: tc.rows}, "org", "host-meter", "alice")

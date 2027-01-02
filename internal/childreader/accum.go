@@ -88,6 +88,9 @@ type window struct {
 	totPVC         float64
 	covered        float64 // seconds of sample cover inside the window
 	sampled        bool
+	// tags are the tags of a composition by its id, as the first sample of the window that saw the composition found them: a change
+	// acts from the next window on.
+	tags map[string]map[string]string
 	// first and last are the first and last instants of the window this process covered: the span of its piece.
 	first, last time.Time
 }
@@ -102,6 +105,8 @@ type Row struct {
 	Basis    string
 	// Defaulted: some container of the bucket had its request from the namespace default (requestDefaults on).
 	Defaulted bool
+	// Tags are the tags of the bucket's composition (order tags on), shared between rows: never written to.
+	Tags map[string]string
 }
 
 // Closed is one closed window, or the piece of it one process sampled.
@@ -140,6 +145,8 @@ type Accumulator struct {
 	// the instant it acquired it: nothing before was this process's to measure (the previous holder covered up to its release), so
 	// the pieces of two holders are disjoint by construction.
 	NotBefore time.Time
+	// Tags are the tags of the child's compositions by id, as the next sample sees them. nil: not known, or not used.
+	Tags map[string]map[string]string
 
 	prev time.Time
 	wins map[time.Time]*window
@@ -218,6 +225,14 @@ func (a *Accumulator) Add(t time.Time, pods []PodObs, pvcs []PVCObs) {
 			a.wins[ws] = w
 		}
 		w.sampled = true
+		for id, t := range a.Tags {
+			if _, seen := w.tags[id]; !seen {
+				if w.tags == nil {
+					w.tags = map[string]map[string]string{}
+				}
+				w.tags[id] = t
+			}
+		}
 		if from := maxTime(c0, ws); w.first.IsZero() || from.Before(w.first) {
 			w.first = from
 		}
@@ -347,6 +362,9 @@ func (a *Accumulator) close(ws, we time.Time, w *window) Closed {
 	}
 	for k, v := range w.pvc {
 		c.Rows = append(c.Rows, Row{Bucket: k.b, Metric: MetricPVC, Unit: UnitGiB, Class: k.class, Quantity: v / win, Basis: BasisRequests})
+	}
+	for i := range c.Rows {
+		c.Rows[i].Tags = w.tags[c.Rows[i].Bucket.CompositionID]
 	}
 	sort.Slice(c.Rows, func(i, j int) bool {
 		x, y := c.Rows[i], c.Rows[j]
