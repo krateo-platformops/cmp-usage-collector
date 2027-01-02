@@ -13,7 +13,7 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{/* The showback ingress NetworkPolicy admits the collector by app.kubernetes.io/name. */}}
+{{/* The showback ingress NetworkPolicy admits by app.kubernetes.io/name and app.kubernetes.io/component. */}}
 {{- define "cmp-usage-collector.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "cmp-usage-collector.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}

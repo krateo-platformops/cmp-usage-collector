@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 
@@ -82,4 +83,23 @@ func TrimForTest(n int) (left, lost, size int) {
 	}
 	c.saveState(context.Background(), store.Key{}, st, logr.Discard())
 	return len(st.loop.win.Held), st.loop.lost, len(m.data)
+}
+
+// SlotsInUse are the billing loop's slots that are taken, normal and slow.
+func SlotsInUse(c *Collector) (normal, slow int) { return len(c.pools().normal), len(c.pools().slow) }
+
+// NewRun is the run of new lanes with n normal slots.
+func NewRun(n int) func(context.Context, string, time.Duration, func(context.Context)) bool {
+	return newLanes(n).run
+}
+
+// DispatchSamples and DispatchHealth start one round of their loop. They wait for nothing; what they return waits for all that was started.
+func DispatchSamples(ctx context.Context, c *Collector, minute time.Time) (wait func()) {
+	c.dispatchSamples(ctx, minute)
+	return c.samplesLanes().running.Wait
+}
+
+func DispatchHealth(ctx context.Context, c *Collector) (wait func()) {
+	c.dispatchHealth(ctx)
+	return c.healthLanes().running.Wait
 }

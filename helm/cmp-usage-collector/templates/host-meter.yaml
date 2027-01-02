@@ -1,7 +1,7 @@
 {{- /*
 The sandbox meter (docs/host-meter.md): a Deployment with its own read-only ServiceAccount. Same
-app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already admits
-it; app.kubernetes.io/component tells the pods apart.
+app.kubernetes.io/name as the collector; app.kubernetes.io/component (host-meter) tells the pods
+apart. showback's ingress NetworkPolicy, where it is on, admits by both labels (docs/usage.md, "Around it").
 
 It meters the sandbox run namespaces the platform creates on the host, and nothing else of the
 host. Reads, all read-only: Namespaces, Pods and PersistentVolumeClaims cluster-wide (a run

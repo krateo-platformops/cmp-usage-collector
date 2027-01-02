@@ -20,8 +20,8 @@ serviceAccount:
   name: cmp-usage-collector
 
 # The showback engine (krateo-platformops/showback) the records are posted to. Required.
-# Its ingress NetworkPolicy must admit this collector's pods (label
-# app.kubernetes.io/name: cmp-usage-collector): see docs/configuration.md.
+# Its ingress NetworkPolicy, where it is on, must admit this release's pods by the labels
+# app.kubernetes.io/name and app.kubernetes.io/component: see docs/usage.md, "Around it".
 #
 # showback authenticates writes with the ServiceAccount token of this release, projected with
 # the audience below (expirationSeconds 3600, rotated by the kubelet; the collector re-reads the
@@ -48,7 +48,7 @@ showback:
 # samples.enabled and samples.retentionDays (showback >= 0.13.2); the process refuses to start against one that does not.
 samples:
   enabled: false
-  # Installations the OpenStack sample loop reads at once.
+  # Installations the OpenStack sample loop reads at once. Those that do not answer have slots of their own.
   concurrency: 4
 
 # What every record is stamped with.
@@ -70,7 +70,25 @@ collection:
   # How often the current window is attempted, for installs that have not completed it.
   # A complete window is not collected again.
   tick: 30s
+  # The time one installation has per attempt. Never more than a third of the window is used.
   perChildTimeout: 90s
+  # How many installations are asked at once. Each is on its own, and one that does not answer is
+  # asked in slots apart from the others after a tenth of its time (4 slots for each of these), so it cannot hold them up.
+  concurrency: 8
+  # Windows in which an OpenStack did not answer are filled afterwards from what it still knows, up to
+  # this far back (at most 744h; 0s: never). See docs/design.md, "Windows filled afterwards".
+  fillMaxAge: 168h
+  # How long the OpenStack installations keep deleted servers before a job archives or purges them, for
+  # example 720h; 1s where the job takes all of them whatever their age. Empty: no such job runs (the
+  # default of OpenStack-Helm). SET THIS WHERE ONE RUNS: a filled window is called complete only if every
+  # server of that time is still listed.
+  deletedServersKept: ""
+  # Alerts (alert-provider), rendered only where the cluster serves the Alert kind: `missed` windows or
+  # more without figures within `interval`; and any window that stays without, or has a minimum only.
+  gapAlert:
+    enabled: true
+    interval: 30m
+    missed: 3
   httpTimeout: 15s
   # Capacity rows (vcpu/ram/storage capacity, priced 0): `tenant` writes them with the child's
   # tenant, resource "<vcluster>/<namespace>/hypervisors|cinder-pools"; `off` drops them.
@@ -191,7 +209,7 @@ health:
   perChildTimeout: 30s
   # Per-operation timeout of each endpoint probe (the emitter's 5s).
   probeTimeout: 5s
-  # Installs evaluated at once.
+  # Installs evaluated at once. Those that do not answer have slots of their own.
   concurrency: 8
   # Components every installation is expected to serve, keyed by catalog type ("a|b": either
   # type satisfies it), valued by the child Service (in the installation's namespace) whose

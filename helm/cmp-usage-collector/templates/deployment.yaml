@@ -68,6 +68,14 @@ spec:
               value: {{ .Values.collection.tick | quote }}
             - name: CMP_USAGE_COLLECTOR_PER_CHILD_TIMEOUT
               value: {{ .Values.collection.perChildTimeout | quote }}
+            - name: CMP_USAGE_COLLECTOR_CONCURRENCY
+              value: {{ .Values.collection.concurrency | quote }}
+            - name: CMP_USAGE_COLLECTOR_FILL_MAX_AGE
+              value: {{ .Values.collection.fillMaxAge | quote }}
+            {{- with .Values.collection.deletedServersKept }}
+            - name: CMP_USAGE_COLLECTOR_DELETED_SERVERS_KEPT
+              value: {{ . | quote }}
+            {{- end }}
             - name: CMP_USAGE_COLLECTOR_HTTP_TIMEOUT
               value: {{ .Values.collection.httpTimeout | quote }}
             - name: CMP_USAGE_COLLECTOR_CAPACITY

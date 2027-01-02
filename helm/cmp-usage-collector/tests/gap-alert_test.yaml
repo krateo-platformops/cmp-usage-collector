@@ -1,0 +1,55 @@
+suite: the alerts on usage windows without figures
+templates:
+  - templates/gap-alert.yaml
+release:
+  name: t
+  namespace: ns-release
+set:
+  showback.url: http://showback.krateo-system.svc.cluster.local:8080
+tests:
+  - it: both are on where the Alert kind is served
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 2
+      - matchRegex:
+          path: spec.where
+          pattern: cmp\.usage\.window_missed
+        documentIndex: 0
+      - equal:
+          path: spec.threshold
+          value: 3
+        documentIndex: 0
+      - matchRegex:
+          path: spec.where
+          pattern: cmp\.usage\.window_gap
+        documentIndex: 1
+      - equal:
+          path: spec.threshold
+          value: 1
+        documentIndex: 1
+  - it: switched off
+    set:
+      collection.gapAlert.enabled: false
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: not rendered where the Alert kind is not served
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: not rendered without the collector
+    set:
+      collector.enabled: false
+      hostMeter.enabled: true
+    capabilities:
+      apiVersions:
+        - observability.krateo.io/v1alpha1
+    asserts:
+      - hasDocuments:
+          count: 0

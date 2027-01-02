@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +50,10 @@ func webProject() openstacktest.Project {
 type rrig struct {
 	*rig
 	logs *strings.Builder
+	// The holders of the Lease before the present process, and the Lease; noLease: there is no leader election.
+	turns   int64
+	lease   string
+	noLease bool
 }
 
 // newRR is a rig with one OpenStack (alice's); on switches the records per resource.
@@ -59,10 +64,20 @@ func newRR(t *testing.T, on bool) *rrig {
 		t.Fatal(err)
 	}
 	r.alice.Projects = []openstacktest.Project{{ID: "a-admin", Name: "admin"}, webProject()}
-	x := &rrig{rig: r, logs: &strings.Builder{}}
+	x := &rrig{rig: r, logs: &strings.Builder{}, lease: "lease"}
 	r.col.Log = funcr.New(func(p, a string) { fmt.Fprintln(x.logs, p, a) }, funcr.Options{Verbosity: 5})
+	x.col.Turn = x.turnNow()
 	x.set(on)
 	return x
+}
+
+// turnNow is the turn of a process that takes the Lease now.
+func (x *rrig) turnNow() func(context.Context) (collector.Turn, error) {
+	if x.noLease {
+		return nil
+	}
+	t := collector.Turn{Lease: x.lease, N: x.turns}
+	return func(context.Context) (collector.Turn, error) { return t, nil }
 }
 
 func (x *rrig) set(on bool) {
@@ -71,8 +86,9 @@ func (x *rrig) set(on bool) {
 
 // restart is a new process with the same settings and the same stored state.
 func (x *rrig) restart() {
+	x.turns++
 	c := x.col
-	x.col = &collector.Collector{Cfg: c.Cfg, Cache: c.Cache, Host: c.Host, Child: c.Child, Readers: c.Readers, Windows: c.Windows, Sink: c.Sink,
+	x.col = &collector.Collector{Cfg: c.Cfg, Cache: c.Cache, Host: c.Host, Child: c.Child, Readers: c.Readers, Windows: c.Windows, Sink: c.Sink, Turn: x.turnNow(),
 		HTTP: c.HTTP, Log: c.Log, Metrics: collector.NewMetrics(prometheus.NewRegistry()), Now: c.Now}
 }
 
@@ -169,6 +185,16 @@ func TestOffTheRowsAreTheOldRowsPlusTheInstance(t *testing.T) {
 		t.Fatalf("switched off, the resources were listed %d times", n)
 	}
 	var l corev1.SecretList
+	if err := x.host.List(context.Background(), &l, client.InNamespace("cmp-usage-readers")); err != nil || len(l.Items) != 1 {
+		t.Fatalf("%d windows objects were written, want the one with the last measurement (%v)", len(l.Items), err)
+	}
+	if got := x.windows(t); strings.Contains(got, `"held"`) || strings.Contains(got, `"done"`) {
+		t.Fatalf("switched off, something of single resources is stored: %s", got)
+	}
+	// Without the filling of past windows nothing is stored at all.
+	x = newRR(t, false)
+	x.col.Cfg.FillMaxAge = 0
+	x.tick()
 	if err := x.host.List(context.Background(), &l, client.InNamespace("cmp-usage-readers")); err != nil || len(l.Items) != 0 {
 		t.Fatalf("switched off and nothing held, %d windows objects were written (%v)", len(l.Items), err)
 	}
@@ -365,6 +391,7 @@ func (x *rrig) at(id, metric string, window time.Time) *showback.UsageRecord {
 
 func TestHeldTooLongIsSentWholeAndReported(t *testing.T) {
 	x := newRR(t, true)
+	x.col.Cfg.FillMaxAge = 0 // the day skipped below is no subject here
 	first, _ := collector.Window(x.now, 5*time.Minute)
 	x.alice.SetFail("/nova/v2.1/servers", http.StatusInternalServerError)
 	x.tick()
@@ -913,27 +940,29 @@ func TestOffAnUnreadableInstanceDelaysNothing(t *testing.T) {
 	}
 }
 
-func TestOffNoChildIsAskedBeforeEveryRecordIsSent(t *testing.T) {
+// Each installation is on its own: its child is asked after its records, and TestAHangingChildDelaysNoRecordOfAnother holds for the rest.
+func TestOffNoChildIsAskedBeforeItsRecordsAreSent(t *testing.T) {
 	r := newRig(t, collector.CapacityOff, nil)
 	r.child.instErr["alice"], r.child.instErr["tenant-bob"] = errUnreachable, errUnreachable
 	r.col.Tick(context.Background()) // first contact opens the children for the credential, as ever
 	r.nextWindow()
-	opens := 0
-	r.child.onOpen = func() {
-		opens++
-		n := 0
-		for _, rec := range r.sb.records("") {
+	var opens atomic.Int32
+	want := map[string]int{"alice": 15, "bob": 10} // three and two projects
+	r.child.onOpenOf = func(ns string) {
+		opens.Add(1)
+		tenant, n := strings.TrimPrefix(ns, "tenant-"), 0
+		for _, rec := range r.sb.records(tenant) {
 			if rec.WindowStart.Format("15:04") == "10:05" {
 				n++
 			}
 		}
-		if n != 25 { // five projects of two tenants
-			t.Errorf("a child was opened when %d of 25 records were sent", n)
+		if n != want[tenant] {
+			t.Errorf("the child of %s was opened when %d of its %d records were sent", tenant, n, want[tenant])
 		}
 	}
 	r.col.Tick(context.Background())
-	if opens != 2 {
-		t.Fatalf("control: %d children opened, want 2", opens)
+	if opens.Load() != 2 {
+		t.Fatalf("control: %d children opened, want 2", opens.Load())
 	}
 }
 
@@ -953,10 +982,12 @@ func TestOffAnUnreadableWindowStoreStopsNothing(t *testing.T) {
 	x.nextWindow()
 	x.tick()
 	x.mustSum(t, "10:00", "10:05")
-	if v := testutil.ToFloat64(x.col.Metrics.WindowStoreErrors.WithLabelValues("alice", "alice", "acme")); v != 1 || !x.state("alice").Complete {
+	if v := testutil.ToFloat64(x.col.Metrics.WindowStoreErrors.WithLabelValues("alice", "alice", "acme")); v != 2 || !x.state("alice").Complete { // one reading, one writing
 		t.Fatalf("errors counted: %v, %+v", v, x.state("alice"))
 	}
 	x.set(true) // with records per resource nothing is sent blindly, in no window
+	x.restart() // as every change of the setting does: what the process before knew is gone
+	x.col.Windows = &brokenWindows{}
 	x.nextWindow()
 	x.tick()
 	x.mustSum(t, "10:00", "10:05")
@@ -1030,7 +1061,21 @@ func TestOffTheRecordsAreThoseOfTheEarlierReleaseButForTheInstance(t *testing.T)
 		}
 		return out
 	}
+	// With the filling of past windows a project's record carries one tag more, and nothing else is different.
 	x := newRR(t, false)
+	x.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = odd })
+	x.earlierRelease(t)
+	was := bytesOf(x)
+	x.tick()
+	for id, b := range bytesOf(x) {
+		plain := strings.Replace(b, `,"cmp.krateo.io/project-row":"true"`, "", 1) // never the first tag: cmp.krateo.io/child sorts before it
+		if plain == b || plain != was[id] {
+			t.Errorf("record changed\n was %s\n  is %s", was[id], b)
+		}
+	}
+	// Switched off, every byte is what it was.
+	x = newRR(t, false)
+	x.col.Cfg.FillMaxAge = 0
 	x.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = odd })
 	x.earlierRelease(t)
 	before := bytesOf(x)

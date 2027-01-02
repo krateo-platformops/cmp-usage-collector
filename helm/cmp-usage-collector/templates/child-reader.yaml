@@ -1,7 +1,9 @@
 {{- /*
 The child reader (docs/child-reader.md): a Deployment with its own ServiceAccount. Same
-app.kubernetes.io/name as the collector, so showback's ingress NetworkPolicy peer already admits
-it; app.kubernetes.io/component tells the pods apart.
+app.kubernetes.io/name as the collector; app.kubernetes.io/component (child-reader) tells the pods
+apart. showback's ingress NetworkPolicy, where it is on, admits by both labels: showback 0.18.3 and
+earlier do not have child-reader among their default peers, so it has to stand in showback's
+networkPolicy.ingress.extraPeers (docs/usage.md, "Around it").
 
 What it may do on the PARENT, and nothing else:
   - list/watch the compositions that publish status.childAccess (one kind, cluster-wide, every

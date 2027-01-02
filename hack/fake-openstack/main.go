@@ -17,11 +17,13 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/krateo-platformops/cmp-usage-collector/internal/openstack/openstacktest"
@@ -50,8 +52,9 @@ func (p project) fake() openstacktest.Project {
 }
 
 // control changes the fake while it serves, for the proofs (port 8081, never one of the child's Services): POST /fail?prefix=&code=
-// (0 clears it) and POST /project with one project, which replaces the one with its id.
-func control(f *openstacktest.Fake) http.Handler {
+// (0 clears it), POST /hang?on=true (every request stays without an answer until its caller gives up), POST /remove?id= (a project is gone)
+// and POST /project with one project, which replaces the one with its id.
+func control(f *openstacktest.Fake, hang *atomic.Bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /fail", func(w http.ResponseWriter, r *http.Request) {
 		code, err := strconv.Atoi(r.URL.Query().Get("code"))
@@ -61,6 +64,8 @@ func control(f *openstacktest.Fake) http.Handler {
 		}
 		f.SetFail(r.URL.Query().Get("prefix"), code)
 	})
+	mux.HandleFunc("POST /hang", func(_ http.ResponseWriter, r *http.Request) { hang.Store(r.URL.Query().Get("on") == "true") })
+	mux.HandleFunc("POST /remove", func(_ http.ResponseWriter, r *http.Request) { f.RemoveProject(r.URL.Query().Get("id")) })
 	mux.HandleFunc("POST /project", func(w http.ResponseWriter, r *http.Request) {
 		var p project
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
@@ -118,8 +123,18 @@ func main() {
 	}
 	f.Log = log.New(os.Stdout, "", log.LstdFlags)
 	log.Printf("fake openstack: %d projects, %d domains, admin %q", len(f.Projects), len(f.Domains), os.Getenv("OS_USERNAME"))
-	ctl := &http.Server{Addr: ":8081", Handler: control(f), ReadHeaderTimeout: 10 * time.Second,
+	var hang atomic.Bool
+	ctl := &http.Server{Addr: ":8081", Handler: control(f, &hang), ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { log.Fatal(ctl.ListenAndServe()) }()
-	log.Fatal(http.ListenAndServe(":8080", f))
+	// No write timeout: a hanging answer is what the stand-in is for.
+	api := &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			_, _ = io.Copy(io.Discard, r.Body) // only then the server notices that the caller is gone
+			<-r.Context().Done()
+			return
+		}
+		f.ServeHTTP(w, r)
+	})}
+	log.Fatal(api.ListenAndServe())
 }

@@ -79,7 +79,7 @@ type childFake struct {
 
 	instances map[string][]child.Instance // by host namespace; missing: one made-up instance
 	instErr   map[string]error
-	onOpen    func()
+	onOpenOf  func(hostNS string) // called without the lock, so it may wait
 	eventErr  error
 	events    []child.Event
 }
@@ -118,11 +118,14 @@ type sess struct {
 
 func (c *childFake) Open(_ context.Context, ch discovery.Child) (child.Session, error) {
 	c.mu.Lock()
+	on := c.onOpenOf
+	c.mu.Unlock()
+	if on != nil {
+		on(ch.HostNamespace)
+	}
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.opens++
-	if c.onOpen != nil {
-		c.onOpen()
-	}
 	if err := c.openErr[ch.HostNamespace]; err != nil {
 		return nil, err
 	}
@@ -247,6 +250,10 @@ type sb struct {
 	byID     map[string]showback.UsageRecord
 	received int
 	down     bool
+	refuse   int           // answer with this status and store nothing
+	lose     bool          // store the records and answer as if that had failed
+	loseFrom int           // the same, from this request on (1 is the next one)
+	hang     chan struct{} // when set, answer nothing until it is closed
 	samples  []showback.SampleRow
 }
 
@@ -254,9 +261,20 @@ func newShowback() *sb {
 	s := &sb{byID: map[string]showback.UsageRecord{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
+		hang := s.hang
+		s.mu.Unlock()
+		if hang != nil {
+			<-hang
+			return
+		}
+		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		if s.refuse != 0 {
+			http.Error(w, "refused", s.refuse)
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
@@ -280,6 +298,16 @@ func newShowback() *sb {
 		for _, rec := range recs {
 			s.byID[rec.RecordID] = rec
 			s.received++
+		}
+		if s.loseFrom > 1 {
+			s.loseFrom--
+		} else if s.loseFrom == 1 {
+			http.Error(w, "the answer is lost", http.StatusInternalServerError)
+			return
+		}
+		if s.lose {
+			http.Error(w, "the answer is lost", http.StatusInternalServerError)
+			return
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -372,7 +400,7 @@ func newRig(t *testing.T, capacity string, integ *integrity.Config) *rig {
 	r := &rig{alice: a, bob: b, sb: s, child: cf, readers: rf, host: k, now: time.Date(2026, 11, 1, 10, 1, 0, 0, time.UTC)}
 	r.col = &collector.Collector{
 		Cfg: collector.Config{Org: "default", Blueprint: "openstack", Source: "cmp-usage-collector",
-			Interval: 5 * time.Minute, Tick: 30 * time.Second, PerChildTimeout: 10 * time.Second, Capacity: capacity,
+			Interval: 5 * time.Minute, Tick: 30 * time.Second, PerChildTimeout: 10 * time.Second, FillMaxAge: 7 * 24 * time.Hour, Capacity: capacity,
 			Discovery: discovery.Options{KeystoneService: "keystone-api"},
 			Reader: collector.ReaderConfig{Username: "krateo-usage-reader", DomainID: "default", Role: "reader",
 				OpenRCSecret: "keystone-keystone-admin", RotationPeriod: 24 * time.Hour},
@@ -499,7 +527,9 @@ func TestRotation(t *testing.T) {
 // opens the child (never reads its kubeconfig). Bootstrap and rotation do, once each.
 func TestRoutineCollectionNeverReadsTheKubeconfig(t *testing.T) {
 	r := newRig(t, collector.CapacityTenant, nil)
-	// Nothing to report on the instance: writing an Event opens the child too (TestOneEventPerConditionAndChange).
+	// Nothing to report on the instance: writing an Event opens the child too (TestOneEventPerConditionAndChange). The day skipped below
+	// would be a gap to report.
+	r.col.Cfg.FillMaxAge = 0
 	r.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = []string{"env:prod"} })
 	r.col.Tick(context.Background())
 	if n := r.child.openCount(); n != 2 { // first contact: alice and bob bootstrap
@@ -750,4 +780,17 @@ func TestIntegrityFlagsUnderReportingAfterConsecutiveWindows(t *testing.T) {
 	if flag("bob", "tenant-bob", "bobvc", "vcpu_underreported") != 0 {
 		t.Fatal("flag did not clear once the report became plausible")
 	}
+}
+
+// count is how many records were received, sent again ones included.
+func (s *sb) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.received
+}
+
+func (s *sb) setHang(c chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hang = c
 }

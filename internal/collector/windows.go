@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"sort"
 	"time"
 
@@ -40,10 +42,13 @@ type ResourceRecordsConfig struct {
 type PublishedKeys struct{ Namespace, Name, Key string }
 
 const (
-	// holdFor is how long a window waits for its tags or its instance. Only records per resource ever wait.
+	// holdFor is how long a window waits for its tags or its instance. Only records per resource ever wait for those. What showback did not
+	// take waits until it does.
 	holdFor = 24 * time.Hour
 	// maxDecoded bounds what is unpacked from the stored windows. maxStored (below) bounds what is stored: a Secret holds 1 MiB.
 	maxDecoded = 32 << 20
+	// storeTime bounds the storing of windows after an attempt whose own time is over.
+	storeTime = 10 * time.Second
 	// storedSpare is kept free for what is noted next to the held parts.
 	storedSpare = 1 << 10
 	// flushPerAttempt bounds the late records sent in one attempt, flushBatch those of one request.
@@ -58,6 +63,8 @@ type heldPart struct {
 	Project    string    `json:"p"`
 	Service    string    `json:"s"`
 	Quantities []float64 `json:"q"` // in the order of metricsOf(Service)
+	// Maybe are the resources whose rows were sent without a clear answer: showback may hold them. See blank.
+	Maybe []string `json:"m,omitempty"`
 }
 
 func (h heldPart) key() openstack.PartKey {
@@ -78,6 +85,18 @@ type windowState struct {
 	Held     []heldPart        `json:"held,omitempty"`
 	Reported map[string]string `json:"reported,omitempty"`
 	Whole    *WholeParts       `json:"whole,omitempty"`
+	// Listed is the last window the projects were listed in, ListedAt when; Seen is the last measurement of every part; Gaps are windows
+	// to fill (gaps.go).
+	Listed   int64               `json:"listed,omitempty"`
+	ListedAt int64               `json:"listedAt,omitempty"`
+	Seen     map[string]seenPart `json:"seen,omitempty"`
+	Gaps     []gapPart           `json:"gaps,omitempty"`
+	// Ended are parts that are no longer there and whose end is not sent yet.
+	Ended []endPart `json:"ended,omitempty"`
+	// Turn is whose those five are (turn.go).
+	Turn *Turn `json:"turn,omitempty"`
+
+	began int64 // the first window noted when nothing was known before
 }
 
 // WholeParts are the held parts that were sent whole because the tags of their resources could not be read in time.
@@ -103,7 +122,7 @@ func (w *WholeParts) add(window time.Time) *WholeParts {
 }
 
 func (w *windowState) empty() bool {
-	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil
+	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil && w.Listed == 0 && len(w.Gaps) == 0 && len(w.Ended) == 0
 }
 
 // encodeState packs the state; fits is false when it is more than may be stored, or than would be unpacked again.
@@ -140,6 +159,16 @@ func decodeState(data []byte) (*windowState, error) {
 			return nil, errors.New("a held part does not have its service's quantities")
 		}
 	}
+	for _, e := range w.Ended {
+		if len(metricsOf(e.Service)) == 0 {
+			return nil, errors.New("an ended part has no known service")
+		}
+	}
+	for _, g := range w.Gaps {
+		if n := len(metricsOf(g.Service)); n == 0 || len(g.Before.Q) != n || len(g.After.Q) != n {
+			return nil, errors.New("a gap does not have its service's quantities")
+		}
+	}
 	return w, nil
 }
 
@@ -164,6 +193,10 @@ func (c *Collector) loadState(ctx context.Context, k store.Key, st *InstallState
 	if st.loop.dirty {
 		return nil
 	}
+	mine, err := c.turn(ctx)
+	if err != nil {
+		return err
+	}
 	data, rev, err := c.Windows.LoadWindows(ctx, k)
 	if err != nil {
 		return err
@@ -175,7 +208,13 @@ func (c *Collector) loadState(ctx context.Context, k store.Key, st *InstallState
 		st.loop.lost++
 		w = &windowState{}
 	}
+	took := w.Turn == nil || *w.Turn != mine
+	c.trust(st, w, mine, log)
 	st.loop.win, st.loop.rev, st.loop.stored, st.loop.read = w, rev, data, true
+	if took && rev != "" {
+		// Now, and not with the next measurement: if this process ends before that, the one after it must not find the turn of the one before.
+		c.saveState(ctx, k, st, log)
+	}
 	return nil
 }
 
@@ -193,11 +232,19 @@ func overflow(w *windowState) (int, error) {
 
 // saveState writes the stored windows when they changed. A failure keeps them in memory for the next attempt; when another process wrote
 // them meanwhile, that process measured the same windows and its content stands.
-func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState, log logr.Logger) {
+func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState, log logr.Logger) (stored bool) {
 	if st.loop.win.empty() && st.loop.rev == "" {
 		st.loop.dirty = false
-		return
+		return true
 	}
+	mine, err := c.turn(ctx)
+	if err != nil {
+		st.loop.dirty = true
+		c.Metrics.WindowStoreErrors.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster).Inc()
+		log.Error(err, "the windows could not be stored; kept in memory until the next attempt")
+		return false
+	}
+	st.loop.win.Turn = &mine
 	data, fits, err := encodeState(st.loop.win)
 	for err == nil && !fits && len(st.loop.win.Held) > 0 {
 		n := len(st.loop.win.Held)/10 + 1 // the oldest first
@@ -207,15 +254,38 @@ func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState
 	}
 	if err != nil {
 		log.Error(err, "the windows to store do not encode")
-		return
+		return false
 	}
 	if !st.loop.dirty && bytes.Equal(data, st.loop.stored) {
-		return
+		return true
 	}
 	rev, err := c.Windows.SaveWindows(ctx, k, data, st.loop.rev)
 	switch {
 	case err == nil:
 		st.loop.rev, st.loop.stored, st.loop.dirty = rev, data, false
+	case errors.Is(err, store.ErrConflict) && !st.loop.read:
+		// What is stored was never read here, so it is not about the same windows: both are kept.
+		old, rev, lerr := c.Windows.LoadWindows(ctx, k)
+		before, derr := decodeState(old)
+		if lerr != nil || derr != nil {
+			st.loop.dirty = true
+			log.Error(errors.Join(lerr, derr), "the windows stored by an earlier process could not be read; kept in memory until the next attempt")
+			break
+		}
+		st.loop.win.Held = addHeld(before.Held, st.loop.win.Held)
+		if st.loop.win.Done == nil {
+			st.loop.win.Done = before.Done
+		}
+		if st.loop.win.Reported == nil {
+			st.loop.win.Reported = before.Reported
+		}
+		if st.loop.win.Whole == nil {
+			st.loop.win.Whole = before.Whole
+		}
+		c.trust(st, before, mine, log)
+		c.joinSeen(st.loop.win, before)
+		st.loop.rev, st.loop.read, st.loop.dirty = rev, true, true
+		return c.saveState(ctx, k, st, log)
 	case errors.Is(err, store.ErrConflict):
 		st.loop.dirty = false
 		log.Error(err, "the windows were stored by another process; its content is used")
@@ -226,6 +296,7 @@ func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState
 	if err != nil {
 		c.Metrics.WindowStoreErrors.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster).Inc()
 	}
+	return err == nil
 }
 
 type part struct {
@@ -265,6 +336,23 @@ type sender struct {
 	uid     string
 	names   map[string]string            // project id -> name
 	project map[string]map[string]string // project id -> its clean tags
+	dropped tags.Dropped                 // the projects' tags that are left out
+}
+
+func (c *Collector) newSender(ch discovery.Child, inst instance, res openstack.Result) *sender {
+	s := &sender{c: c, ch: ch, uid: inst.uid, names: map[string]string{}, project: map[string]map[string]string{}, dropped: tags.Dropped{}}
+	for id, info := range res.Info {
+		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags, TagFilled, TagProjectRow, TagEnded)
+		if c.Cfg.ResourceRecords.Enabled {
+			var more tags.Dropped
+			clean, d = tags.Clean(info.Tags)
+			clean, more = tags.Merge(clean)
+			d.Add(more)
+		}
+		s.dropped.Add(d)
+		s.names[id], s.project[id] = info.Name, clean
+	}
+	return s
 }
 
 func (s *sender) record(resource, metricName, unit string, q float64, ws time.Time, tags map[string]string) showback.UsageRecord {
@@ -323,7 +411,7 @@ func (s *sender) split(p part, ws time.Time, resources []openstack.Resource) (re
 	}
 	for j, m := range ms {
 		// Always sent, zero included: it replaces a row with the whole total that was sent for this window before.
-		recs = append(recs, s.record(p.key.ProjectID, m.name, m.unit, max(0, p.q[j]-got[j]), ws, s.own(p.key.ProjectID, s.project[p.key.ProjectID])))
+		recs = append(recs, s.projectRow(p.key.ProjectID, m, max(0, p.q[j]-got[j]), ws))
 	}
 	for _, r := range resources {
 		if r.Optional && !optional {
@@ -340,9 +428,73 @@ func (s *sender) split(p part, ws time.Time, resources []openstack.Resource) (re
 func (s *sender) whole(p part, ws time.Time) []showback.UsageRecord {
 	var recs []showback.UsageRecord
 	for j, m := range metricsOf(p.key.Service) {
-		recs = append(recs, s.record(p.key.ProjectID, m.name, m.unit, p.q[j], ws, s.own(p.key.ProjectID, s.project[p.key.ProjectID])))
+		recs = append(recs, s.projectRow(p.key.ProjectID, m, p.q[j], ws))
 	}
 	return recs
+}
+
+// projectRow is a project's own record. There is one per metric in every window that was measured or filled, zero included, so its absence
+// says that the project's service was not measured.
+func (s *sender) projectRow(project string, m metric, q float64, ws time.Time) showback.UsageRecord {
+	r := s.record(project, m.name, m.unit, q, ws, s.own(project, s.project[project]))
+	if s.c.Cfg.FillMaxAge > 0 { // switched off, a record is what it was before
+		r.Tags[TagProjectRow] = "true"
+	}
+	return r
+}
+
+// blank takes back what an unanswered request may have left: a row of zero for every resource in maybe that recs does not carry. Without
+// it such a row would stand next to the project's total, which already contains the resource, and count twice.
+func (s *sender) blank(p openstack.PartKey, ws time.Time, maybe []string, recs []showback.UsageRecord) []showback.UsageRecord {
+	if len(maybe) == 0 {
+		return nil
+	}
+	has := map[string]bool{p.ProjectID: true}
+	for _, r := range recs {
+		has[r.ResourceID] = true
+	}
+	var out []showback.UsageRecord
+	for _, id := range maybe {
+		if has[id] {
+			continue
+		}
+		for _, m := range metricsOf(p.Service) {
+			out = append(out, s.record(id, m.name, m.unit, 0, ws, s.own(p.ProjectID, s.project[p.ProjectID])))
+		}
+	}
+	return out
+}
+
+// resourcesIn are the resources with rows of their own in recs, added to those already known.
+func resourcesIn(project string, recs []showback.UsageRecord, known []string) []string {
+	has := map[string]bool{project: true}
+	out := append([]string{}, known...)
+	for _, id := range known {
+		has[id] = true
+	}
+	for _, r := range recs {
+		if !has[r.ResourceID] {
+			has[r.ResourceID] = true
+			out = append(out, r.ResourceID)
+		}
+	}
+	return out
+}
+
+// keepable: the records were fine, only showback did not take them. A batch it finds wrong would be refused again.
+func keepable(err error) bool {
+	var pe *showback.PermanentError
+	if errors.As(err, &pe) {
+		return pe.Status != http.StatusBadRequest && pe.Status != http.StatusRequestEntityTooLarge && pe.Status != http.StatusUnprocessableEntity
+	}
+	return true
+}
+
+// maybeStored: no answer, or one that does not say whether the records were stored. A refusal and a connection that was never made are clear.
+func maybeStored(err error) bool {
+	var pe *showback.PermanentError
+	var oe *net.OpError
+	return !errors.As(err, &pe) && !(errors.As(err, &oe) && oe.Op == "dial")
 }
 
 // late is a held part that waited too long: the project's total under the project's own record ids, marked as not split.
@@ -366,18 +518,8 @@ type findings struct {
 func (c *Collector) deliver(ctx context.Context, ch discovery.Child, in discovery.Install, ws time.Time, st *InstallState, res openstack.Result, inst instance, log logr.Logger) (int, findings, error) {
 	on := c.Cfg.ResourceRecords.Enabled
 	f := findings{dropped: tags.Dropped{}, unreadable: map[string]bool{}}
-	s := &sender{c: c, ch: ch, uid: inst.uid, names: map[string]string{}, project: map[string]map[string]string{}}
-	for id, info := range res.Info {
-		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags)
-		if on {
-			var more tags.Dropped
-			clean, d = tags.Clean(info.Tags)
-			clean, more = tags.Merge(clean)
-			d.Add(more)
-		}
-		f.dropped.Add(d)
-		s.names[id], s.project[id] = info.Name, clean
-	}
+	s := c.newSender(ch, inst, res)
+	f.dropped.Add(s.dropped)
 
 	pending := map[string]bool{}
 	again := st.loop.win.Done != nil && st.loop.win.Done.Window == ws.Unix()
@@ -397,6 +539,13 @@ func (c *Collector) deliver(ctx context.Context, ch discovery.Child, in discover
 	exceeded := func(service string) {
 		c.Metrics.ListExceedsTotal.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, service).Inc()
 	}
+	earlier := map[openstack.PartKey][]string{} // what an unanswered attempt of this window may have left
+	for _, h := range st.loop.win.Held {
+		if h.Window == ws.Unix() {
+			earlier[h.key()] = h.Maybe
+		}
+	}
+	var measured []heldPart // the parts in records, as they are kept when showback does not take them
 	sent := map[openstack.PartKey]bool{}
 	whole := map[openstack.PartKey]bool{} // parts that stay on the project's row because of the maximum
 	room := c.Cfg.ResourceRecords.MaxPerTenant - c.resourcesOfOthers(ch.Tenant, ch.Key(in))
@@ -423,25 +572,42 @@ func (c *Collector) deliver(ctx context.Context, ch discovery.Child, in discover
 		if again && !pending[partName(p.key)] {
 			continue
 		}
+		var recs []showback.UsageRecord
 		switch {
 		case inst.wait || (on && l.Err != nil):
-			hold = append(hold, heldPart{Window: ws.Unix(), Project: p.key.ProjectID, Service: p.key.Service, Quantities: p.q})
+			hold = append(hold, heldPart{Window: ws.Unix(), Project: p.key.ProjectID, Service: p.key.Service, Quantities: p.q, Maybe: earlier[p.key]})
 			continue
 		case on && !whole[p.key]:
-			recs, ok := s.split(p, ws, l.Resources)
+			split, ok := s.split(p, ws, l.Resources)
 			if !ok {
 				exceeded(p.key.Service)
 			}
-			records = append(records, recs...)
+			recs = split
 		default:
-			records = append(records, s.whole(p, ws)...)
+			recs = s.whole(p, ws)
 		}
+		measured = append(measured, heldPart{Window: ws.Unix(), Project: p.key.ProjectID, Service: p.key.Service, Quantities: p.q, Maybe: resourcesIn(p.key.ProjectID, recs, earlier[p.key])})
+		records = append(append(records, recs...), s.blank(p.key, ws, earlier[p.key], recs)...)
 		sent[p.key] = true
 	}
 	if err := c.Sink.Post(ctx, records); err != nil {
+		if keepable(err) {
+			for i := range measured {
+				if !maybeStored(err) {
+					measured[i].Maybe = earlier[measured[i].key()]
+				}
+			}
+			// Measured is measured: the next window that reaches showback sends these, under the same record ids.
+			st.loop.win.Held = addHeld(st.loop.win.Held, append(hold, measured...))
+			if len(res.Missing) == 0 {
+				st.loop.kept = ws
+			}
+			c.note(st, res, ws, log)
+		}
 		return 0, f, err
 	}
 
+	c.note(st, res, ws, log)
 	// Sent: from here on the window's parts are done, except those that could not be measured.
 	if on || again {
 		d := &doneWindow{Window: ws.Unix(), Resources: f.resources}
@@ -495,7 +661,8 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 	var keep []heldPart
 	var batch []showback.UsageRecord
 	var inBatch []heldPart
-	var lateIn []time.Time // the windows of the marked parts in the batch
+	var perPart [][]showback.UsageRecord // the records of each part in the batch
+	var lateIn []time.Time               // the windows of the marked parts in the batch
 	marked := map[time.Time]int{}
 	full, err := overflow(st.loop.win)
 	if err != nil {
@@ -508,6 +675,11 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 		}
 		if err := c.Sink.Post(ctx, batch); err != nil {
 			log.Error(err, "held windows could not be sent; kept", "records", len(batch))
+			if maybeStored(err) {
+				for i := range inBatch {
+					inBatch[i].Maybe = resourcesIn(inBatch[i].Project, perPart[i], inBatch[i].Maybe)
+				}
+			}
 			keep, stopped = append(keep, inBatch...), true
 		} else {
 			sent += len(batch)
@@ -519,7 +691,7 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 			}
 			c.Metrics.SentWhole.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster).Add(float64(len(lateIn)))
 		}
-		batch, inBatch, lateIn = nil, nil, nil
+		batch, inBatch, lateIn, perPart = nil, nil, nil, nil
 	}
 	for i, h := range st.loop.win.Held {
 		start := time.Unix(h.Window, 0).UTC()
@@ -554,7 +726,8 @@ func (c *Collector) flush(ctx context.Context, ws time.Time, st *InstallState, s
 				exceeded(k.Service)
 			}
 		}
-		batch, inBatch = append(batch, recs...), append(inBatch, h)
+		recs = append(recs, s.blank(k, start, h.Maybe, recs)...)
+		batch, inBatch, perPart = append(batch, recs...), append(inBatch, h), append(perPart, recs)
 		if len(batch) >= flushBatch {
 			post()
 		}
@@ -605,10 +778,11 @@ func (c *Collector) resourceOptions() *openstack.ResourceOptions {
 		o.MetadataKeys[k] = true
 	}
 	if rr.Published != nil {
-		for k := range c.published {
+		known := c.publishedKeys()
+		for k := range known {
 			o.MetadataKeys[k] = true
 		}
-		if c.published == nil {
+		if known == nil {
 			o.KeysErr = fmt.Errorf("the list of tag keys %s/%s could not be read yet", rr.Published.Namespace, rr.Published.Name)
 		}
 	}

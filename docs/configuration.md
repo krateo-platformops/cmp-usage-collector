@@ -21,8 +21,12 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | `record.source` | `SOURCE` | `cmp-usage-collector` | `UsageRecord.source` |
 | `collection.interval` | `INTERVAL` | `5m` | the usage window; **must equal** the OpenStack chart's `serviceContract.usage.interval` (the price list prices one sample per window) |
 | `collection.tick` | `TICK` | `30s` | how often incomplete windows are attempted |
-| `collection.perChildTimeout` | `PER_CHILD_TIMEOUT` | `90s` | bound for one installation's collection |
+| `collection.perChildTimeout` | `PER_CHILD_TIMEOUT` | `90s` | bound for one installation's collection; at most a third of `collection.interval` is used |
+| `collection.concurrency` | `CONCURRENCY` | `8` | installations asked at once (1 to 64); up to four times as many that do not answer are asked beside them ([design.md](design.md#installations-are-asked-independently)) |
 | `collection.httpTimeout` | `HTTP_TIMEOUT` | `15s` | per request (child API, OpenStack, showback) |
+| `collection.fillMaxAge` | `FILL_MAX_AGE` | `168h` | how far back windows without figures are filled ([design.md](design.md#windows-filled-afterwards)); `0s`: never, at most `744h` |
+| `collection.deletedServersKept` | `DELETED_SERVERS_KEPT` | (empty) | how long OpenStack keeps deleted servers before a job archives or purges them; `1s` where it takes all of them whatever their age; empty: no such job. **Set it where one runs**: a filled window is called complete only if every server of that time is still listed |
+| `collection.gapAlert` `{enabled, interval, missed}` | (Alerts) | `true`, `30m`, `3` | the Alerts on windows without figures; rendered only where the cluster serves the Alert kind |
 | `collection.capacity` | `CAPACITY` | `tenant` | capacity rows: `tenant` (stamped with the child's tenant) or `off` |
 | `collection.resourceRecords.enabled` | `RESOURCE_RECORDS` | `false` | one record per server, volume, snapshot and floating IP, with its own tags ([design.md](design.md#tags-instance-and-single-resources)). Before a rollback, see [usage.md](usage.md#records-per-resource) |
 | `collection.resourceRecords.maxPerTenant` | `RESOURCE_RECORDS_MAX` | `300` | most resources of one tenant with records of their own (1 to 5000). Planning figure for showback's store, windows of 5 minutes, usage and rated records together: a project with 300 resources, 100 of them servers, makes 145,440 records and about 15 MB a day, about 6 GB in 13 months; with the setting off a project makes 1,440 records and 0.15 MB a day, about 60 MB in 13 months. Measured with made-up records in completely merged tables; more and longer tags take more |
@@ -64,7 +68,7 @@ environment variables; every variable is also a flag of the binary (`--help`).
 | `health.tick` | `HEALTH_TICK` | `15s` | how often a window not yet written is attempted (and a failed write retried) |
 | `health.perChildTimeout` | `HEALTH_PER_CHILD_TIMEOUT` | `30s` | bound for one installation's evaluation (catalog + probes) |
 | `health.probeTimeout` | `HEALTH_PROBE_TIMEOUT` | `5s` | per-operation timeout of each endpoint probe (the emitter's) |
-| `health.concurrency` | `HEALTH_CONCURRENCY` | `8` | installations evaluated at once |
+| `health.concurrency` | `HEALTH_CONCURRENCY` | `8` | installations evaluated at once; those that do not answer have slots of their own |
 | `health.expectedComponents` | `HEALTH_EXPECTED` (`type[\|type]=marker,…`) | identity=keystone-api, image=glance-api, compute=nova-api, placement=placement-api, network=neutron-server, volumev3\|block-storage=cinder-api, orchestration=heat-api | components expected when the marker Service exists in the installation's namespace (`""`: always); absent from the catalog = `Critical` |
 | `health.clickhouse.url` | `HEALTH_CLICKHOUSE_URL` | `http://krateo-clickstack-clickhouse-clickhouse-headless.krateo-system.svc:8123` | ClickHouse HTTP interface |
 | `health.clickhouse.database` / `table` | `HEALTH_CLICKHOUSE_DATABASE` / `_TABLE` | `default` / `health_records` | plain identifiers |
@@ -176,6 +180,12 @@ auth:
 Without that entry the collector's writes fail with `401`/`403` (a permanent refusal: counted and
 reported, not retried in a loop). Changing `record.source` requires the same change there.
 
+## Slots and memory
+
+`collection.concurrency`, `samples.concurrency` and `health.concurrency` are separate. Each slot allows
+up to four more for installations that do not answer, so the billing loop waits for at most 40 at once by
+default. One that is waited for takes about 58 KiB (measured, upper bound).
+
 ## One-minute samples
 
 `samples.enabled` (collector `CMP_USAGE_COLLECTOR_SAMPLES`, child reader `CMP_USAGE_COLLECTOR_HOST_METER_SAMPLES`, flag `--samples`)
@@ -191,7 +201,7 @@ must still equal the price list's window.
   credential and never reads the admin credential: without a usable reader credential it writes nothing and counts `no_reader`. A read
   that failed for any project writes nothing (`partial`). Capacity is not sampled.
 - Metrics: `child_reader_samples_posted_total`, `child_reader_samples_skipped_total{reason}`, `cmp_usage_collector_samples_posted_total`,
-  `cmp_usage_collector_samples_skipped_total{reason}`.
+  `cmp_usage_collector_samples_skipped_total{reason}` (`late`: not read within its minute).
 - Start-up: a showback that does not (yet) announce `usageSamples` in `GET /v1/capabilities` (older, samples off there, or rolled at the
   same time) does not stop the process. The child reader stays up, not ready (`/readyz` answers 503, `/healthz` keeps answering) and posts
   nothing; the OpenStack collector keeps writing its billing window and only its sample loop and its readiness wait. Both ask again with a

@@ -54,8 +54,8 @@ helm install cmp-usage-collector oci://ghcr.io/krateo-platformops/charts/cmp-usa
 
 showback authenticates writes with a ServiceAccount token: its `auth.writers` must list
 `system:serviceaccount:<release-namespace>:<serviceAccount.name>` with `sources: [cmp-usage-collector]`
-(see docs/configuration.md). showback's ingress NetworkPolicy must admit pods labelled
-`app.kubernetes.io/name: cmp-usage-collector` (see [docs/usage.md](docs/usage.md)).
+(see docs/configuration.md). showback's ingress NetworkPolicy, where it is on, must admit each
+program of this release by its two labels (see [docs/usage.md](docs/usage.md), "Around it").
 
 ## Configure
 

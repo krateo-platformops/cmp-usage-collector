@@ -40,6 +40,7 @@ import (
 const (
 	serviceName  = "cmp-usage-collector"
 	envVarPrefix = "CMP_USAGE_COLLECTOR"
+	leaseName    = "leader-election-cmp-usage-collector"
 )
 
 // build is stamped at link time (-ldflags "-X main.build=...").
@@ -57,6 +58,9 @@ func main() {
 	source := flag.String("source", env.String(e("SOURCE"), serviceName), "UsageRecord.source.")
 	interval := flag.Duration("interval", env.Duration(e("INTERVAL"), 5*time.Minute), "Usage window; must equal the OpenStack chart's serviceContract.usage.interval the price list is built on.")
 	tick := flag.Duration("tick", env.Duration(e("TICK"), 30*time.Second), "How often the current window is attempted for installs that have not completed it.")
+	fillMaxAge := flag.Duration("fill-max-age", env.Duration(e("FILL_MAX_AGE"), 7*24*time.Hour), "How far back windows without figures are filled from what OpenStack still knows (0: never).")
+	deletedKept := flag.Duration("deleted-servers-kept", env.Duration(e("DELETED_SERVERS_KEPT"), 0), "How long the OpenStack installations keep deleted servers before they purge them (0: forever).")
+	concurrency := flag.Int("concurrency", env.Int(e("CONCURRENCY"), collector.DefaultConcurrency), "How many installs are asked at once; those that do not answer have as many slots of their own.")
 	perChild := flag.Duration("per-child-timeout", env.Duration(e("PER_CHILD_TIMEOUT"), 90*time.Second), "Upper bound for one install's collection.")
 	httpTimeout := flag.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each OpenStack, child API or showback request.")
 	capacity := flag.String("capacity", env.String(e("CAPACITY"), collector.CapacityTenant), "Capacity rows: tenant (stamped with the child's tenant) or off.")
@@ -128,6 +132,15 @@ func main() {
 	// A ticker refuses a period of zero or less (it panics), and a zero timeout ends every collection before it starts.
 	if *tick <= 0 || *perChild <= 0 {
 		fail(fmt.Errorf("tick %s per-child-timeout %s", *tick, *perChild), "tick and per-child-timeout must be positive")
+	}
+	if *concurrency < 1 || *concurrency > 64 {
+		fail(fmt.Errorf("concurrency %d", *concurrency), "concurrency must be 1 to 64")
+	}
+	if *deletedKept < 0 {
+		fail(fmt.Errorf("deleted-servers-kept %s", *deletedKept), "deleted-servers-kept must not be negative")
+	}
+	if *fillMaxAge < 0 || *fillMaxAge > 31*24*time.Hour {
+		fail(fmt.Errorf("fill-max-age %s", *fillMaxAge), "fill-max-age must be 0 to 744h")
 	}
 	if *readerStoreNS == "" {
 		fail(fmt.Errorf("%s_READER_STORE_NAMESPACE is empty", envVarPrefix), "the reader credential store namespace is required")
@@ -217,7 +230,7 @@ func main() {
 	col := &collector.Collector{
 		Cfg: collector.Config{
 			Org: *org, Blueprint: *blueprint, Source: *source, Interval: *interval, Tick: *tick,
-			PerChildTimeout: *perChild, Capacity: *capacity, OpenStackInterface: *iface,
+			PerChildTimeout: *perChild, Concurrency: *concurrency, FillMaxAge: *fillMaxAge, DeletedServersKept: *deletedKept, Capacity: *capacity, OpenStackInterface: *iface,
 			Discovery: discovery.Options{KeystoneService: *keystoneSvc, ChildClusterDomain: *childDomain, HostClusterDomain: *hostDomain},
 			Reader: collector.ReaderConfig{Username: *readerUser, DomainID: *readerDomain, Role: *readerRole,
 				OpenRCSecret: *openrc, RotationPeriod: *rotation},
@@ -242,7 +255,7 @@ func main() {
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		LeaderElection:   *leaderElection,
-		LeaderElectionID: "leader-election-cmp-usage-collector",
+		LeaderElectionID: leaseName,
 		// The process exits right after the manager stops, so releasing the lease on the way out
 		// is safe, and a replacement pod takes over at once instead of after the lease expires.
 		LeaderElectionReleaseOnCancel: true,
@@ -273,6 +286,13 @@ func main() {
 	// The reader credentials, in the parent: uncached named reads, writes straight to the API.
 	secrets := &store.SecretStore{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: *readerStoreNS}
 	col.Readers, col.Windows = secrets, secrets
+	if *leaderElection {
+		host, err := os.Hostname() // the name the manager signs the Lease with
+		if err != nil {
+			fail(err, "hostname")
+		}
+		col.Turn = collector.LeaseTurn(mgr.GetAPIReader(), os.Getenv("POD_NAMESPACE"), leaseName, host)
+	}
 	// Pods, PVCs and pod metrics of one tenant namespace, read once per window: uncached.
 	col.Host = mgr.GetAPIReader()
 	if err := mgr.Add(col); err != nil {

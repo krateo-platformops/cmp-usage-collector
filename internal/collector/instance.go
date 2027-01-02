@@ -40,24 +40,6 @@ var instanceStates = []string{InstanceKnown, InstanceNone, InstanceAmbiguous, In
 // collection.
 const childAsk = 10 * time.Second
 
-// askChildren runs what the tick left for later: it opens children, and no record waits for it. All of it together gets one tick's
-// time; it begins with another installation every window, so a child that hangs cannot keep the others from their turn for good.
-func (c *Collector) askChildren(ctx context.Context, ws time.Time) {
-	todo := c.later
-	c.later = nil
-	ctx, cancel := context.WithTimeout(ctx, c.Cfg.Tick)
-	defer cancel()
-	for i := range todo {
-		if ctx.Err() != nil {
-			c.Log.Info("no time left to ask the children; tried again next window", "left", len(todo)-i)
-			return
-		}
-		one, done := context.WithTimeout(ctx, childAsk)
-		todo[(i+int(ws.Unix()/int64(c.Cfg.Interval/time.Second)))%len(todo)](one)
-		done()
-	}
-}
-
 type instance struct {
 	state string
 	uid   string
@@ -122,12 +104,25 @@ func (c *Collector) refreshPublished(ctx context.Context) {
 	err := c.Host.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &cm)
 	switch {
 	case err == nil:
-		c.published = ParseTagKeys(cm.Data[p.Key])
+		c.setPublished(ParseTagKeys(cm.Data[p.Key]))
 	case apierrors.IsNotFound(err):
-		c.published = map[string]bool{}
+		c.setPublished(map[string]bool{})
 	default:
-		c.Log.Error(err, "the published list of tag keys could not be read", "keptKeys", len(c.published), "known", c.published != nil)
+		c.Log.Error(err, "the published list of tag keys could not be read", "keptKeys", len(c.publishedKeys()), "known", c.publishedKeys() != nil)
 	}
+}
+
+func (c *Collector) setPublished(keys map[string]bool) {
+	c.mu.Lock()
+	c.published = keys
+	c.mu.Unlock()
+}
+
+// publishedKeys are not changed once read: a new list is a new map.
+func (c *Collector) publishedKeys() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.published
 }
 
 // condition is something to report on the instance. mark is empty while it does not hold; otherwise it changes when the content does.
@@ -200,6 +195,18 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 		ended = fmt.Sprintf("Tenant %s: no further usage had to be recorded as a whole. The windows recorded so far: %s.", st.Tenant, windowsText(w))
 	}
 	add("whole", "UsageNotSplit", "UsageSplitAgain", whole, msg, ended)
+	mark2, msg2 := "", ""
+	if g := st.loop.gap; g.to != 0 {
+		mark2 = iso(g.from) + "/" + iso(g.to)
+		msg2 = fmt.Sprintf("Tenant %s: usage between %s and %s could not be measured at the time.", st.Tenant, iso(g.from), iso(g.to))
+		if g.minimum > 0 {
+			msg2 += " For a part of it the least that is certain was recorded afterwards: what was created and deleted in between is not included."
+		}
+		if g.final > 0 {
+			msg2 += " A part of it is not recorded and is missing from the costs."
+		}
+	}
+	add("gap", "UsageGap", "UsageGapEnded", mark2, msg2, fmt.Sprintf("Tenant %s: usage is measured again. What was said about earlier windows stays true.", st.Tenant))
 	add("lost", "UsageNotDelivered", "UsageDeliveredAgain", mark, "Usage that was held is lost and is missing from the costs.",
 		"No further usage was lost. What was lost before stays missing from the costs.")
 	return out
@@ -292,15 +299,22 @@ func (c *Collector) show(ch discovery.Child, st *InstallState, inst instance, f 
 	}
 	c.Metrics.Resources.WithLabelValues(l...).Set(float64(f.resources))
 	c.Metrics.OverLimit.WithLabelValues(l...).Set(float64(f.over))
-	c.Metrics.Held.WithLabelValues(l...).Set(float64(len(st.loop.win.Held)))
+	c.showHeld(ch, st)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st.Instance, st.CompositionID, st.Resources, st.PartsOverLimit, st.HeldParts, st.HeldSince = inst.state, inst.uid, f.resources, f.over, len(st.loop.win.Held), nil
+	st.Instance, st.CompositionID, st.Resources, st.PartsOverLimit = inst.state, inst.uid, f.resources, f.over
 	st.SentWhole = st.loop.win.Whole
 	st.TagsNotSent = map[string]int{}
 	for r, n := range f.dropped {
 		st.TagsNotSent[r] = n
 	}
+}
+
+func (c *Collector) showHeld(ch discovery.Child, st *InstallState) {
+	c.Metrics.Held.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Set(float64(len(st.loop.win.Held)))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st.HeldParts, st.HeldSince = len(st.loop.win.Held), nil
 	if len(st.loop.win.Held) > 0 {
 		t := time.Unix(st.loop.win.Held[0].Window, 0).UTC()
 		st.HeldSince = &t

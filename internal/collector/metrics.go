@@ -14,6 +14,8 @@ type Metrics struct {
 	Failures        *prometheus.CounterVec
 	Records         *prometheus.CounterVec
 	Gaps            *prometheus.CounterVec
+	Filled          *prometheus.CounterVec
+	OpenGaps        *prometheus.GaugeVec
 	LastSuccess     *prometheus.GaugeVec
 	Skipped         *prometheus.CounterVec
 	DiscoveryErrors prometheus.Counter
@@ -69,6 +71,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "cmp_usage_collector_records_posted_total",
 			Help: "Usage records accepted by showback, per child (re-sent records count again; showback deduplicates them).",
 		}, l),
+		Filled: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cmp_usage_collector_windows_filled_total",
+			Help: "Past windows without figures, per project and service: recorded in full (complete), with the least that is certain (minimum), given up (final), or not filled because another process or release may have measured them (unknown).",
+		}, []string{"tenant", "namespace", "vcluster", "how"}),
+		OpenGaps: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cmp_usage_collector_windows_open",
+			Help: "Past windows without figures for at least one project and service that are still to be filled.",
+		}, []string{"tenant", "namespace", "vcluster"}),
 		Gaps: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cmp_usage_collector_window_gaps_total",
 			Help: "Usage windows that ended without a complete collection, per child: missed (nothing written) or partial (some metrics missing).",
@@ -203,7 +213,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, append(l, "reason")),
 	}
 	if reg != nil {
-		reg.MustRegister(m.Collections, m.Failures, m.Records, m.Gaps, m.LastSuccess, m.Skipped, m.DiscoveryErrors,
+		reg.MustRegister(m.Collections, m.Failures, m.Records, m.Gaps, m.Filled, m.OpenGaps, m.LastSuccess, m.Skipped, m.DiscoveryErrors,
 			m.CredentialMode, m.AdminReads, m.KubeconfigReads, m.Bootstraps, m.ReaderCall, m.Forbidden,
 			m.HostSignal, m.Reported, m.IntegrityFlag, m.Implausible, m.IntegrityErrors,
 			m.HealthWrites, m.HealthRows, m.HealthLastWrite, m.HealthGaps, m.HealthStatus, m.HealthCatalog, m.SamplesPosted, m.SamplesSkipped,
