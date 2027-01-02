@@ -207,9 +207,10 @@ all_have_instance() { [ "$(rows "$1")" -gt 0 ] && [ "$(rows "$1" "composition_id
 tag_is() { [ "$(CH "SELECT DISTINCT tags['$4'] FROM $T FINAL WHERE toUnixTimestamp(window_start)=$1 AND resource_id='$2' AND metric='$3'")" = "$5" ]; }
 per_resource() { [ "$(rows "$1" "resource_id='$SRV1'")" = 3 ] && [ "$(rows "$1" "resource_id='$VOL1'")" = 1 ]; }
 # The project records' tags (without the instance, which showback adds to them).
-tags_of() { CH "SELECT tags['cmp.krateo.io/openstack-project'], metric, toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k!='composition_id', tags)), mapValues(mapFilter((k,v) -> k!='composition_id', tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY 1, 2"; }
-# Everything a record says, but for the instance and the moment it was written.
-records_of() { CH "SELECT * EXCEPT (ingested_at, composition_id, tags), toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k!='composition_id', tags)), mapValues(mapFilter((k,v) -> k!='composition_id', tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY record_id FORMAT TSV"; }
+tags_of() { CH "SELECT tags['cmp.krateo.io/openstack-project'], metric, toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags)), mapValues(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY 1, 2"; }
+# Everything a record says, but for the instance, the tag that marks a project's own record (checked apart: project_rows) and the moment it was written.
+records_of() { CH "SELECT * EXCEPT (ingested_at, composition_id, tags), toString(arraySort(arrayZip(mapKeys(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags)), mapValues(mapFilter((k,v) -> k NOT IN ('composition_id','cmp.krateo.io/project-row'), tags))))) FROM $T FINAL WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1 ORDER BY record_id FORMAT TSV"; }
+project_rows() { [ "$(rows "$1" "tags['cmp.krateo.io/project-row']='true'")" = "$2" ]; }
 same_records() { [ -s "$WORK/records-before.txt" ] && diff "$WORK/records-before.txt" <(records_of "$1") >"$WORK/diff-records.txt" 2>&1; }
 same_tags() { [ -s "$WORK/tags-before.txt" ] && diff "$WORK/tags-before.txt" <(tags_of "$1") >"$WORK/diff-tags.txt" 2>&1; }
 spoofed() { [ "$(rows "$1" "tags['composition_id']='spoof'")" -gt 0 ]; }
@@ -241,6 +242,7 @@ early; W1=$(now_window); until_ok 15 sum_is_total "$W1"; N1=$(rows "$W1"); tags_
 check "before the update the window costs 8.9" costs "$W1"
 check "control: $FROM_VERSION sends the odd project tags" grep -q "cost.center.*sp ace.*team/unit" "$WORK/tags-before.txt"
 check "control: $FROM_VERSION lets a project tag stand for composition_id" spoofed "$W1"
+check "control: $FROM_VERSION marks no record as a project's own" project_rows "$W1" 0
 check "updated, setting off" new
 until_ok 25 all_have_instance "$W1"
 same_rows() { [ "$(rows "$1")" = "$2" ]; }
@@ -250,7 +252,10 @@ check "the window of the update: $N1 records before and after" same_rows "$W1" "
 check "the window of the update: every project tag as in $FROM_VERSION" same_tags "$W1"
 planted "$W1"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='cost.center', tags) WHERE 1 SETTINGS mutations_sync=2"
 plant "one tag key dropped" same_tags "$W1"; unplanted
-check "the window of the update: every record as in $FROM_VERSION in all columns but the instance" same_records "$W1"
+check "the window of the update: and one tag more on each, cmp.krateo.io/project-row" project_rows "$W1" "$N1"
+planted "$W1"; CH "ALTER TABLE default.planted UPDATE tags = mapFilter((k,v) -> k!='cmp.krateo.io/project-row', tags) WHERE metric='ram.used' AND resource_id='a2000000000000000000000000000002' SETTINGS mutations_sync=2"
+plant "one record without it" project_rows "$W1" "$N1"; unplanted
+check "the window of the update: every record as in $FROM_VERSION in all columns but the instance and that tag" same_records "$W1"
 sendings() { CH "SELECT countIf(composition_id='$OSUID') = 15 AND countIf(composition_id!='$OSUID') >= 30 FROM showback.usage_records WHERE tenant='alice' AND toUnixTimestamp(window_start)=$1"; }
 check "control: the window was sent by $FROM_VERSION, by the new version, and once more with the instance" test "$(sendings "$W1")" = 1
 check "the window of the update: each id is one rated record" one_each "$W1" 15
