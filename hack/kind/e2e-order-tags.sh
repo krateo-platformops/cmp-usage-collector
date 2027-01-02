@@ -44,18 +44,19 @@ if [ -n "$NODE_SETUP" ]; then for c in $P alice bob; do $NODE_SETUP "$c" && pass
 kind load docker-image "$IMAGE" --name $P >/dev/null 2>&1 && pass "clusters up, image of this tree loaded" || { fail "kind load"; exit 1; }
 
 step "1. the customers' platforms: orders with a program, a Service (the external resource) and labels"
-crd() { # cluster kind plural version
+crd() { # cluster kind plural version [group scope]
+  local g=${5:-composition.krateo.io}
   on "$1" apply -f - >/dev/null <<YAML
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
-metadata: {name: $3.composition.krateo.io}
+metadata: {name: $3.$g}
 spec:
-  group: composition.krateo.io
-  scope: Namespaced
+  group: $g
+  scope: ${6:-Namespaced}
   names: {kind: $2, plural: $3}
   versions: [{name: $4, served: true, storage: true, subresources: {status: {}}, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
 YAML
-  on "$1" wait --for=condition=Established "crd/$3.composition.krateo.io" --timeout=60s >/dev/null
+  on "$1" wait --for=condition=Established "crd/$3.$g" --timeout=60s >/dev/null
 }
 order() { # cluster name labels(yaml flow map)
   printf 'apiVersion: composition.krateo.io/v1-0-0\nkind: WebApp\nmetadata: {name: %s, namespace: apps, labels: %s}\nspec: {}\n' "$2" "$3" | on "$1" apply -f - >/dev/null
@@ -129,6 +130,8 @@ h install showback oci://ghcr.io/krateo-platformops/charts/showback --version "$
   && pass "showback $SHOWBACK_VERSION up" || { fail "showback"; tail -5 "$WORK/showback.txt"; exit 1; }
 PRICES="('compute.cpu',0.1),('compute.memory',0.01),('demo.service',0.5)"
 CH "INSERT INTO showback.price_list (price_list_id,blueprint,metric,unit,unit_price,valid_from) SELECT 'p','*',p.1,'u',p.2,'2020-01-01 00:00:00' FROM (SELECT arrayJoin([$PRICES]) AS p)" && pass "prices loaded" || fail "prices"
+# showback brings this kind only with its compositionShowback part, which is off by default and not needed here.
+crd $P MeterDefinition meterdefinitions v1alpha1 showback.krateo.io Cluster
 k apply -f - >/dev/null <<'YAML' && pass "definition of the external resource" || fail "MeterDefinition"
 apiVersion: showback.krateo.io/v1alpha1
 kind: MeterDefinition
