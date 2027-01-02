@@ -22,6 +22,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -820,6 +821,13 @@ func (f *Fake) SetProject(id string, change func(*Project)) {
 	if p := f.project(id); p != nil {
 		change(p)
 	}
+}
+
+// RemoveProject takes a project away while the fake is serving.
+func (f *Fake) RemoveProject(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Projects = slices.DeleteFunc(slices.Clone(f.Projects), func(p Project) bool { return p.ID == id })
 }
 
 // SetFail injects a failure for a path prefix (0 clears it).

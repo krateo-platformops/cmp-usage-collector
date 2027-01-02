@@ -421,6 +421,13 @@ collector itself was down. The figure of a window is the state at its start.
 - **Nothing counts twice.** The record id is that of the window, so a late record takes the place of an
   earlier one. With a record per resource, the ids about to be sent are stored before the request; if
   its outcome is not known, the next one writes 0 for those it no longer carries.
+- **No record means not measured.** A project has a record of its own per metric in every window that was
+  measured or filled, zero included, with the tag `cmp.krateo.io/project-row: "true"`.
+- **The end is said.** When OpenStack lists its projects and one is gone, or a service has left the
+  catalogue, one last record per metric carries `cmp.krateo.io/ended: "true"` and a zero, in the first
+  window without it. So a deleted project can be told from one that is not being measured. An outage
+  never leads to it, and a later record without the tag means that the project is back. With
+  `fillMaxAge: 0s` nothing is remembered, no end is said, and no record carries the two tags.
 - **No gap before the first measurement**: a new installation, and the first window after an update to
   this version, are where counting begins.
 - **The maximum of resources** holds per project and service here, not for the tenant as a whole: above it

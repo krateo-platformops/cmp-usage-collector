@@ -1046,7 +1046,21 @@ func TestOffTheRecordsAreThoseOfTheEarlierReleaseButForTheInstance(t *testing.T)
 		}
 		return out
 	}
+	// With the filling of past windows a project's record carries one tag more, and nothing else is different.
 	x := newRR(t, false)
+	x.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = odd })
+	x.earlierRelease(t)
+	was := bytesOf(x)
+	x.tick()
+	for id, b := range bytesOf(x) {
+		plain := strings.Replace(b, `,"cmp.krateo.io/project-row":"true"`, "", 1) // never the first tag: cmp.krateo.io/child sorts before it
+		if plain == b || plain != was[id] {
+			t.Errorf("record changed\n was %s\n  is %s", was[id], b)
+		}
+	}
+	// Switched off, every byte is what it was.
+	x = newRR(t, false)
+	x.col.Cfg.FillMaxAge = 0
 	x.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = odd })
 	x.earlierRelease(t)
 	before := bytesOf(x)

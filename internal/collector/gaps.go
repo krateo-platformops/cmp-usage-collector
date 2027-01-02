@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,13 @@ const (
 	FilledComplete = "complete"
 	FilledMinimum  = "minimum"
 	filledFinal    = "final" // not recorded and never will be (metric and log only)
+)
+
+// TagProjectRow marks a project's own record, as against those of its resources. TagEnded marks the last record of a project and service:
+// it is no longer there, so no later window is missing. It carries a zero, and a later record without it means that it is back.
+const (
+	TagProjectRow = "cmp.krateo.io/project-row"
+	TagEnded      = "cmp.krateo.io/ended"
 )
 
 // The markers the Alerts match.
@@ -61,6 +69,13 @@ func (g *gapPart) key() openstack.PartKey {
 	return openstack.PartKey{ProjectID: g.Project, Service: g.Service}
 }
 
+// endPart is a project's service that is gone. Window is the first one without it.
+type endPart struct {
+	Project string `json:"p"`
+	Service string `json:"s"`
+	Window  int64  `json:"w"`
+}
+
 // gapReport is what one window has to say about gaps.
 type gapReport struct {
 	from, to       int64
@@ -82,7 +97,7 @@ func iso(unix int64) string { return time.Unix(unix, 0).UTC().Format(time.RFC333
 func (c *Collector) note(st *InstallState, res openstack.Result, ws time.Time, log logr.Logger) {
 	w, now, step, at := st.loop.win, ws.Unix(), c.step(), st.loop.at.Unix()
 	if c.Cfg.FillMaxAge <= 0 { // switched off: nothing is remembered, and what was is forgotten
-		w.Seen, w.Listed, w.ListedAt, w.Gaps = nil, 0, 0, nil
+		w.Seen, w.Listed, w.ListedAt, w.Gaps, w.Ended = nil, 0, 0, nil, nil
 		return
 	}
 	fresh := w.Listed == 0 // nothing was ever measured here: there is no gap to begin with
@@ -118,16 +133,46 @@ func (c *Collector) note(st *InstallState, res openstack.Result, ws time.Time, l
 			continue
 		}
 		delete(w.Seen, name)
+		project, service, _ := strings.Cut(name, "/")
+		w.Ended = append(w.Ended, endPart{Project: project, Service: service, Window: max(now, last.Window+step)})
 		if from := last.Window + step; from < now {
 			c.giveUp(st, from, now, "the project or its service is no longer there", name, log)
 		}
 	}
+	w.Ended = slices.DeleteFunc(w.Ended, func(e endPart) bool { return had[e.Project+"/"+e.Service] }) // it is back
 	w.Listed, w.ListedAt = now, at
+}
+
+// sendEnded says which projects and services are gone. The record takes the place of none: in its window the part was not measured.
+func (c *Collector) sendEnded(ctx context.Context, st *InstallState, s *sender, ws time.Time, log logr.Logger) {
+	w := st.loop.win
+	var recs []showback.UsageRecord
+	var later []endPart
+	for _, e := range w.Ended {
+		if e.Window > ws.Unix() || len(recs) >= flushBatch {
+			later = append(later, e)
+			continue
+		}
+		k := openstack.PartKey{ProjectID: e.Project, Service: e.Service}
+		for _, r := range s.whole(part{key: k, q: make([]float64, len(metricsOf(e.Service)))}, time.Unix(e.Window, 0).UTC()) {
+			r.Tags[TagEnded] = "true"
+			recs = append(recs, r)
+		}
+	}
+	if len(recs) == 0 {
+		return
+	}
+	if err := c.Sink.Post(ctx, recs); err != nil {
+		log.Error(err, "the end of projects could not be sent; tried again next window", "records", len(recs))
+		return
+	}
+	w.Ended = later
 }
 
 // joinSeen puts together what an earlier process noted (before) and what this one did while it could not read that.
 func (c *Collector) joinSeen(w, before *windowState) {
 	w.Gaps = append(append([]gapPart{}, before.Gaps...), w.Gaps...)
+	w.Ended = append(append([]endPart{}, before.Ended...), w.Ended...)
 	if before.Listed == 0 {
 		return
 	}
@@ -182,6 +227,9 @@ func (c *Collector) fill(ctx context.Context, ch discovery.Child, in discovery.I
 	w.Gaps = open
 	defer c.showGaps(ch, st)
 	s := c.newSender(ch, inst, res)
+	if !inst.wait {
+		c.sendEnded(ctx, st, s, ws, log)
+	}
 	if len(open) == 0 || inst.wait {
 		return
 	}

@@ -91,6 +91,8 @@ type windowState struct {
 	ListedAt int64               `json:"listedAt,omitempty"`
 	Seen     map[string]seenPart `json:"seen,omitempty"`
 	Gaps     []gapPart           `json:"gaps,omitempty"`
+	// Ended are parts that are no longer there and whose end is not sent yet.
+	Ended []endPart `json:"ended,omitempty"`
 
 	began int64 // the first window noted when nothing was known before
 }
@@ -118,7 +120,7 @@ func (w *WholeParts) add(window time.Time) *WholeParts {
 }
 
 func (w *windowState) empty() bool {
-	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil && w.Listed == 0 && len(w.Gaps) == 0
+	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil && w.Listed == 0 && len(w.Gaps) == 0 && len(w.Ended) == 0
 }
 
 // encodeState packs the state; fits is false when it is more than may be stored, or than would be unpacked again.
@@ -153,6 +155,11 @@ func decodeState(data []byte) (*windowState, error) {
 	for _, h := range w.Held {
 		if len(h.Quantities) != len(metricsOf(h.Service)) {
 			return nil, errors.New("a held part does not have its service's quantities")
+		}
+	}
+	for _, e := range w.Ended {
+		if len(metricsOf(e.Service)) == 0 {
+			return nil, errors.New("an ended part has no known service")
 		}
 	}
 	for _, g := range w.Gaps {
@@ -314,7 +321,7 @@ type sender struct {
 func (c *Collector) newSender(ch discovery.Child, inst instance, res openstack.Result) *sender {
 	s := &sender{c: c, ch: ch, uid: inst.uid, names: map[string]string{}, project: map[string]map[string]string{}, dropped: tags.Dropped{}}
 	for id, info := range res.Info {
-		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags, TagFilled)
+		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags, TagFilled, TagProjectRow, TagEnded)
 		if c.Cfg.ResourceRecords.Enabled {
 			var more tags.Dropped
 			clean, d = tags.Clean(info.Tags)
@@ -383,7 +390,7 @@ func (s *sender) split(p part, ws time.Time, resources []openstack.Resource) (re
 	}
 	for j, m := range ms {
 		// Always sent, zero included: it replaces a row with the whole total that was sent for this window before.
-		recs = append(recs, s.record(p.key.ProjectID, m.name, m.unit, max(0, p.q[j]-got[j]), ws, s.own(p.key.ProjectID, s.project[p.key.ProjectID])))
+		recs = append(recs, s.projectRow(p.key.ProjectID, m, max(0, p.q[j]-got[j]), ws))
 	}
 	for _, r := range resources {
 		if r.Optional && !optional {
@@ -400,9 +407,19 @@ func (s *sender) split(p part, ws time.Time, resources []openstack.Resource) (re
 func (s *sender) whole(p part, ws time.Time) []showback.UsageRecord {
 	var recs []showback.UsageRecord
 	for j, m := range metricsOf(p.key.Service) {
-		recs = append(recs, s.record(p.key.ProjectID, m.name, m.unit, p.q[j], ws, s.own(p.key.ProjectID, s.project[p.key.ProjectID])))
+		recs = append(recs, s.projectRow(p.key.ProjectID, m, p.q[j], ws))
 	}
 	return recs
+}
+
+// projectRow is a project's own record. There is one per metric in every window that was measured or filled, zero included, so its absence
+// says that the project's service was not measured.
+func (s *sender) projectRow(project string, m metric, q float64, ws time.Time) showback.UsageRecord {
+	r := s.record(project, m.name, m.unit, q, ws, s.own(project, s.project[project]))
+	if s.c.Cfg.FillMaxAge > 0 { // switched off, a record is what it was before
+		r.Tags[TagProjectRow] = "true"
+	}
+	return r
 }
 
 // blank takes back what an unanswered request may have left: a row of zero for every resource in maybe that recs does not carry. Without

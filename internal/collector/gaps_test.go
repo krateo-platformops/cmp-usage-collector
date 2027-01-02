@@ -3,6 +3,7 @@ package collector_test
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -243,8 +244,8 @@ func TestWhatCannotBeProvenStaysMissingAndIsSaid(t *testing.T) {
 		x.alice.Projects = x.alice.Projects[:1]
 		x.nextWindow()
 		x.tick()
-		if got := x.windowsWith("p-web", "vcpu.used"); got != "10:00" {
-			t.Errorf("windows of a deleted project: %s", got)
+		if got := x.windowsWith("p-web", "vcpu.used"); got != "10:00 10:20" || x.row("p-web", "vcpu.used", "10:20").Tags[collector.TagEnded] != "true" {
+			t.Errorf("windows of a deleted project, the last one saying that it is gone: %s", got)
 		}
 		if st := x.state("alice"); st.WindowsNotRecorded != 9 || st.WindowsOpen != 0 {
 			t.Errorf("%+v", st)
@@ -381,6 +382,82 @@ func TestPurgedServersMakeNoCompleteWindow(t *testing.T) {
 		x.tick()
 		if r := x.row("p-web", "vcpu.used", "10:10"); r == nil || r.Quantity != 7 || r.Tags[collector.TagFilled] != want {
 			t.Errorf("deleted servers kept for %s: %+v, want %s", kept, r, want)
+		}
+	}
+}
+
+// TestTheEndOfAProjectIsSaidOnce: a project that is gone gets one last record that says so, with a zero, in the first window without it.
+// One that only cannot be read gets none, also when OpenStack does not answer at all.
+func TestTheEndOfAProjectIsSaidOnce(t *testing.T) {
+	ended := func(x *rrig) string {
+		var out []string
+		for _, r := range x.sb.records("alice") {
+			if r.Tags[collector.TagEnded] != "" {
+				if r.Quantity != 0 || r.Tags[collector.TagProjectRow] != "true" {
+					t.Errorf("%+v", r)
+				}
+				out = append(out, r.ResourceID+" "+r.Metric+" "+r.WindowStart.Format("15:04"))
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, ", ")
+	}
+	for _, on := range []bool{false, true} {
+		x := newRR(t, on)
+		x.tick()
+		x.alice.SetFail("/cinder", http.StatusServiceUnavailable)
+		x.nextWindow()
+		x.tick()
+		x.alice.SetFail("/keystone", http.StatusServiceUnavailable)
+		x.nextWindow()
+		x.tick()
+		if got := ended(x); got != "" {
+			t.Errorf("%v: an outage was taken for the end: %s", on, got)
+		}
+		x.alice.SetFail("/cinder", 0)
+		x.alice.SetFail("/keystone", 0)
+		x.nextWindow()
+		x.tick() // 10:15, all there
+		web := x.alice.Projects[1]
+		x.alice.Projects = x.alice.Projects[:1]
+		x.nextWindow()
+		x.sb.down = true
+		x.tick() // 10:20, gone, and showback does not take it
+		x.restart()
+		x.sb.down = false
+		x.nextWindow()
+		x.tick()
+		x.nextWindow()
+		x.tick()
+		if got, want := ended(x), "p-web floating_ips.count 10:20, p-web instances.count 10:20, p-web ram.used 10:20, p-web storage.used 10:20, p-web vcpu.used 10:20"; got != want {
+			t.Errorf("%v: %s\nwant %s", on, got, want)
+		}
+		x.alice.Projects = append(x.alice.Projects, web)
+		x.nextWindow()
+		x.tick()
+		if r := x.row("p-web", "vcpu.used", "10:35"); r == nil || r.Tags[collector.TagEnded] != "" {
+			t.Errorf("%v: back again: %+v", on, r)
+		}
+	}
+}
+
+// TestEveryMeasuredPartHasTheProjectsOwnRow: what is not there was not measured.
+func TestEveryMeasuredPartHasTheProjectsOwnRow(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		x := newRR(t, on)
+		x.cut(t, false, nil)
+		n := map[string]int{}
+		for _, r := range x.sb.records("alice") {
+			own := r.ResourceID == "p-web" || r.ResourceID == "a-admin"
+			if own != (r.Tags[collector.TagProjectRow] == "true") {
+				t.Errorf("%v: %+v", on, r)
+			}
+			if own {
+				n[r.ResourceID]++
+			}
+		}
+		if n["p-web"] != 25 || n["a-admin"] != 25 { // five metrics, five windows
+			t.Errorf("%v: %v", on, n)
 		}
 	}
 }
