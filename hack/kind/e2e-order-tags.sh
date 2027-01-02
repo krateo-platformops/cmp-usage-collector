@@ -129,6 +129,9 @@ h install showback oci://ghcr.io/krateo-platformops/charts/showback --version "$
   --set compositionShowback.enabled=true --set compositionShowback.alert.enabled=false \
   --set-json 'auth.writers=[{"user":"system:serviceaccount:'$NS':cmp-usage-collector-child-reader","sources":["host-meter","ledger-reader"]}]' --wait --timeout 10m >"$WORK/showback.txt" 2>&1 \
   && pass "showback $SHOWBACK_VERSION up" || { fail "showback"; tail -5 "$WORK/showback.txt"; exit 1; }
+derives() { [ "$(k -n $NS get deploy showback -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name=='$1')].value}")" = true ]; }
+check "showback makes hourly rows out of ledger entries (compositionShowback.enabled)" derives DERIVE_ENABLED
+plant "a switch that showback does not have" derives DERIVE_NOTHING
 PRICES="('compute.cpu',0.1),('compute.memory',0.01),('demo.service',0.5)"
 CH "INSERT INTO showback.price_list (price_list_id,blueprint,metric,unit,unit_price,valid_from) SELECT 'p','*',p.1,'u',p.2,'2020-01-01 00:00:00' FROM (SELECT arrayJoin([$PRICES]) AS p)" && pass "prices loaded" || fail "prices"
 k apply -f - >/dev/null <<'YAML' && pass "definition of the external resource" || fail "MeterDefinition"
@@ -266,7 +269,12 @@ check "all of this was in one hour" test $(($(date -u +%s) / 3600 * 3600)) = "$H
 
 step "6. the hour of the external resources"
 derived() { [ "$(CH "SELECT count() FROM $U FINAL WHERE source='ledger' AND metric='demo.service' AND toUnixTimestamp(window_start)=$HOUR")" = 4 ]; }
-echo "waiting for the end of the hour and the next derivation"; until_ok 1500 derived; check "one row for each of the four Services in the hour" derived
+# Entries without an hourly row are showback's side, not the reader's. Before the hour has ended that is how it must be.
+only_entries() { [ "$(CH "SELECT (SELECT count() FROM showback.resource_revisions FINAL WHERE metric='demo.service') > 0 AND (SELECT count() FROM $U FINAL WHERE source='ledger' AND metric='demo.service' AND toUnixTimestamp(window_start)=$HOUR) = 0")" = 1 ]; }
+plant "no hourly row, though the ledger has entries" eval '! only_entries'
+echo "waiting for the end of the hour and the next derivation"; until_ok 1500 derived
+only_entries && fail "the ledger has the entries, showback made no hourly row of them: is its compositionShowback.enabled on (DERIVE_ENABLED)?"
+check "one row for each of the four Services in the hour" derived
 hour_is() { CH "SELECT $NAMES AS o, $TAGS, quantity > 0 FROM $U FINAL WHERE source='ledger' AND metric='demo.service' AND toUnixTimestamp(window_start)=$HOUR ORDER BY 1 FORMAT TSV" | same_as "$1"; }
 LAST='a1\tC\t-\t1\na2\t-\tada\t1\na3\t-\t-\t1\nb1\tZ\t-\t1\n'; [ $LEDGER_TAGS = 1 ] || LAST='a1\t-\t-\t1\na2\t-\t-\t1\na3\t-\t-\t1\nb1\t-\t-\t1\n'
 check "the whole hour has the last tags (a showback that takes none: no tags)" hour_is "$LAST"
