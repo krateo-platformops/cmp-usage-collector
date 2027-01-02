@@ -200,6 +200,7 @@ type loopState struct {
 	dirty  bool        // win could not be stored yet
 	read   bool        // the stored windows were read once, so what an earlier process sent is known
 	slot   *slot       // the one this attempt runs in
+	kept   time.Time   // the last window that was measured in full and is held because showback did not take it
 	first  time.Time   // the first window this process collects here
 	lost   int         // parts lost in this window: no room to store them and showback did not take them, or stored content that does not decode
 	whole  *WholeParts // held parts sent whole in this window
@@ -236,9 +237,14 @@ func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.T
 	}
 	st.Tenant = ch.Tenant
 	if !st.Window.Equal(ws) {
-		if !st.Complete {
+		switch held := st.heldIn(st.Window); {
+		case st.Complete:
+		case held > 0 && st.loop.kept.Equal(st.Window):
+			c.Log.Info("usage window measured and kept: showback did not take it", "tenant", st.Tenant, "namespace", st.HostNamespace, "vcluster", st.VCluster,
+				"install", st.Install, "window", st.Window.Format(time.RFC3339), "parts", held, "error", st.LastError)
+		default:
 			kind := "missed"
-			if st.Posted {
+			if st.Posted || held > 0 {
 				kind = "partial"
 			}
 			st.Gaps++
@@ -534,6 +540,12 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		} else {
 			failed(ReasonShowback, err)
 		}
+		// The attempt's time may be what ran out; what was measured is stored all the same.
+		sctx, done := context.WithTimeout(context.WithoutCancel(ctx), storeTime)
+		c.saveState(sctx, readerKey(ch, in), st, log)
+		done()
+		c.countLost(ch, st, lostBefore, log)
+		c.showHeld(ch, st)
 		return nil
 	}
 	c.Metrics.Records.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(records))
@@ -546,13 +558,7 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	c.mu.Unlock()
 
 	c.saveState(ctx, readerKey(ch, in), st, log)
-	if n := st.loop.lost - lostBefore; n > 0 {
-		c.Metrics.NotDelivered.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(n))
-		c.mu.Lock()
-		st.NotDelivered += n
-		c.mu.Unlock()
-		log.Error(errors.New("held usage given up"), "held usage is lost and missing from the costs", "parts", n)
-	}
+	c.countLost(ch, st, lostBefore, log)
 	c.show(ch, st, inst, fnd)
 	conds := c.conditions(st, fnd, len(res.Missing) == 0)
 	later := func(ctx context.Context) {
@@ -599,6 +605,29 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	log.Info("window collected", "records", records, "credential", mode, "projects", res.Projects,
 		"forbidden", strings.Join(res.Forbidden, ","), "absent", strings.Join(res.Absent, ","))
 	return later
+}
+
+// heldIn is how many parts of a window wait to be sent.
+func (st *InstallState) heldIn(window time.Time) int {
+	n := 0
+	for _, h := range st.loop.win.Held {
+		if h.Window == window.Unix() {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *Collector) countLost(ch discovery.Child, st *InstallState, before int, log logr.Logger) {
+	n := st.loop.lost - before
+	if n <= 0 {
+		return
+	}
+	c.Metrics.NotDelivered.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Add(float64(n))
+	c.mu.Lock()
+	st.NotDelivered += n
+	c.mu.Unlock()
+	log.Error(errors.New("held usage given up"), "held usage is lost and missing from the costs", "parts", n)
 }
 
 // crossCheck evaluates the integrity checks once per window per install.

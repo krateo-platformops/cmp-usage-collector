@@ -287,15 +287,22 @@ func (c *Collector) show(ch discovery.Child, st *InstallState, inst instance, f 
 	}
 	c.Metrics.Resources.WithLabelValues(l...).Set(float64(f.resources))
 	c.Metrics.OverLimit.WithLabelValues(l...).Set(float64(f.over))
-	c.Metrics.Held.WithLabelValues(l...).Set(float64(len(st.loop.win.Held)))
+	c.showHeld(ch, st)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st.Instance, st.CompositionID, st.Resources, st.PartsOverLimit, st.HeldParts, st.HeldSince = inst.state, inst.uid, f.resources, f.over, len(st.loop.win.Held), nil
+	st.Instance, st.CompositionID, st.Resources, st.PartsOverLimit = inst.state, inst.uid, f.resources, f.over
 	st.SentWhole = st.loop.win.Whole
 	st.TagsNotSent = map[string]int{}
 	for r, n := range f.dropped {
 		st.TagsNotSent[r] = n
 	}
+}
+
+func (c *Collector) showHeld(ch discovery.Child, st *InstallState) {
+	c.Metrics.Held.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster).Set(float64(len(st.loop.win.Held)))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st.HeldParts, st.HeldSince = len(st.loop.win.Held), nil
 	if len(st.loop.win.Held) > 0 {
 		t := time.Unix(st.loop.win.Held[0].Window, 0).UTC()
 		st.HeldSince = &t

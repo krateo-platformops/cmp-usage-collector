@@ -322,6 +322,12 @@ gauge). A **complete** window is not collected again by the same process. Kind s
 collector inside a window: raw rows for the window double, `FINAL` and the rated daily rollup count
 it once. (The host meter and the child reader post pieces instead: see "Restarts and upgrades".)
 
+**Measured but not taken**: when showback does not take a window, its totals are stored with the other
+waiting parts (Secret `cuc-windows-<id>`) and sent later under the same record ids. If a request got no
+clear answer, showback may hold its rows. With a record per resource the ids sent then are stored too,
+and the next send writes 0 for each one it no longer carries: such a row would otherwise stand next to
+a total that contains the resource.
+
 **Not backfilled**: these metrics are gauges read "now". A window that was not collected while it
 was current cannot be read afterwards; it stays absent and is counted as a gap.
 
@@ -481,8 +487,8 @@ and logged:
 | the waiting totals cannot be read from the parent | with `collection.resourceRecords`: no records this attempt; without: the records are sent, except in the first window of a process, where nobody can say whether the process before sent it resource by resource: retried every tick; counted in `window_store_errors_total` | `window_store_failed` |
 | the instance cannot be read | without `collection.resourceRecords`: the records are sent without it; with it: totals held, sent with the next window that knows it, after 24 hours without it | `instance{state="unknown"}` |
 | tags cannot be read (only with `collection.resourceRecords`) | that part is held, the others are sent | `held_parts` |
-| showback unreachable or 5xx | nothing posted, retried every tick in the window (same ids) | `showback_unreachable` |
-| showback refuses (4xx) | counted, the reason logged with showback's message | `showback_refused` |
+| showback unreachable or 5xx | retried every tick in the window (same ids); the measured totals are stored meanwhile and sent with the first window showback takes again | `showback_unreachable`, `held_parts` |
+| showback refuses (4xx) | counted, the reason logged with showback's message. 400, 413 and 422 say that the records are wrong: they are not kept. Any other refusal (401, 403, 429) is treated like an unreachable showback | `showback_refused` |
 | a window ends incomplete | counted once per window and child: `missed` (nothing posted) or `partial` | `window_gaps_total{kind}` |
 
 The emitter is different here on purpose: it turns a missing field into 0

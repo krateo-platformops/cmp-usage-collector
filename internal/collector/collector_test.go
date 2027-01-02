@@ -250,6 +250,10 @@ type sb struct {
 	byID     map[string]showback.UsageRecord
 	received int
 	down     bool
+	refuse   int           // answer with this status and store nothing
+	lose     bool          // store the records and answer as if that had failed
+	loseFrom int           // the same, from this request on (1 is the next one)
+	hang     chan struct{} // when set, answer nothing until it is closed
 	samples  []showback.SampleRow
 }
 
@@ -257,9 +261,20 @@ func newShowback() *sb {
 	s := &sb{byID: map[string]showback.UsageRecord{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
+		hang := s.hang
+		s.mu.Unlock()
+		if hang != nil {
+			<-hang
+			return
+		}
+		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		if s.refuse != 0 {
+			http.Error(w, "refused", s.refuse)
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
@@ -283,6 +298,16 @@ func newShowback() *sb {
 		for _, rec := range recs {
 			s.byID[rec.RecordID] = rec
 			s.received++
+		}
+		if s.loseFrom > 1 {
+			s.loseFrom--
+		} else if s.loseFrom == 1 {
+			http.Error(w, "the answer is lost", http.StatusInternalServerError)
+			return
+		}
+		if s.lose {
+			http.Error(w, "the answer is lost", http.StatusInternalServerError)
+			return
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -753,4 +778,10 @@ func TestIntegrityFlagsUnderReportingAfterConsecutiveWindows(t *testing.T) {
 	if flag("bob", "tenant-bob", "bobvc", "vcpu_underreported") != 0 {
 		t.Fatal("flag did not clear once the report became plausible")
 	}
+}
+
+func (s *sb) setHang(c chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hang = c
 }
