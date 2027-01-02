@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 
 - **Installations are collected independently of each other.** Each has its own attempt with a deadline of at most a third of the window, `collection.concurrency` (default 8) are asked at once, and one that has not answered after a tenth of its time leaves its slot (`slow` in `/status`).
 - **The same for the one-minute samples and the health rows.** Each installation is read on its own, and health rows are written after two seconds for those that have answered. New reason `late` in `samples_skipped_total`.
