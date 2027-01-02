@@ -57,6 +57,8 @@ func main() {
 	source := flag.String("source", env.String(e("SOURCE"), serviceName), "UsageRecord.source.")
 	interval := flag.Duration("interval", env.Duration(e("INTERVAL"), 5*time.Minute), "Usage window; must equal the OpenStack chart's serviceContract.usage.interval the price list is built on.")
 	tick := flag.Duration("tick", env.Duration(e("TICK"), 30*time.Second), "How often the current window is attempted for installs that have not completed it.")
+	fillMaxAge := flag.Duration("fill-max-age", env.Duration(e("FILL_MAX_AGE"), 7*24*time.Hour), "How far back windows without figures are filled from what OpenStack still knows (0: never).")
+	deletedKept := flag.Duration("deleted-servers-kept", env.Duration(e("DELETED_SERVERS_KEPT"), 0), "How long the OpenStack installations keep deleted servers before they purge them (0: forever).")
 	concurrency := flag.Int("concurrency", env.Int(e("CONCURRENCY"), collector.DefaultConcurrency), "How many installs are asked at once; those that do not answer have as many slots of their own.")
 	perChild := flag.Duration("per-child-timeout", env.Duration(e("PER_CHILD_TIMEOUT"), 90*time.Second), "Upper bound for one install's collection.")
 	httpTimeout := flag.Duration("http-timeout", env.Duration(e("HTTP_TIMEOUT"), 15*time.Second), "Timeout of each OpenStack, child API or showback request.")
@@ -132,6 +134,12 @@ func main() {
 	}
 	if *concurrency < 1 || *concurrency > 64 {
 		fail(fmt.Errorf("concurrency %d", *concurrency), "concurrency must be 1 to 64")
+	}
+	if *deletedKept < 0 {
+		fail(fmt.Errorf("deleted-servers-kept %s", *deletedKept), "deleted-servers-kept must not be negative")
+	}
+	if *fillMaxAge < 0 || *fillMaxAge > 31*24*time.Hour {
+		fail(fmt.Errorf("fill-max-age %s", *fillMaxAge), "fill-max-age must be 0 to 744h")
 	}
 	if *readerStoreNS == "" {
 		fail(fmt.Errorf("%s_READER_STORE_NAMESPACE is empty", envVarPrefix), "the reader credential store namespace is required")
@@ -221,7 +229,7 @@ func main() {
 	col := &collector.Collector{
 		Cfg: collector.Config{
 			Org: *org, Blueprint: *blueprint, Source: *source, Interval: *interval, Tick: *tick,
-			PerChildTimeout: *perChild, Concurrency: *concurrency, Capacity: *capacity, OpenStackInterface: *iface,
+			PerChildTimeout: *perChild, Concurrency: *concurrency, FillMaxAge: *fillMaxAge, DeletedServersKept: *deletedKept, Capacity: *capacity, OpenStackInterface: *iface,
 			Discovery: discovery.Options{KeystoneService: *keystoneSvc, ChildClusterDomain: *childDomain, HostClusterDomain: *hostDomain},
 			Reader: collector.ReaderConfig{Username: *readerUser, DomainID: *readerDomain, Role: *readerRole,
 				OpenRCSecret: *openrc, RotationPeriod: *rotation},

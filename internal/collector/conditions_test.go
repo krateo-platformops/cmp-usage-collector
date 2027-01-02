@@ -10,6 +10,7 @@ func TestTheEndOfEachConditionNamesWhatIsOver(t *testing.T) {
 	w := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	both := map[string]string{
 		"UsageSplitAgain":     "Tenant alice: no further usage had to be recorded as a whole. The windows recorded so far: 2026-11-01T10:00:00Z.",
+		"UsageGapEnded":       "Tenant alice: usage is measured again. What was said about earlier windows stays true.",
 		"UsageDeliveredAgain": "No further usage was lost. What was lost before stays missing from the costs.",
 	}
 	for on, want := range map[bool]map[string]string{

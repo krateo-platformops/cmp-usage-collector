@@ -122,7 +122,11 @@ kubectl -n krateo-system get --raw /api/v1/namespaces/krateo-system/services/cmp
 ```
 
 - `cmp_usage_collector_window_gaps_total{kind="missed"}`: windows with no record for a child.
-  Alert on it: those windows are missing from the tenant's costs.
+  They are filled once OpenStack answers again. The Alert `<release>-windows-missed` counts them.
+- `cmp_usage_collector_windows_open`: past windows still to be filled.
+- `cmp_usage_collector_windows_filled_total{how=…}`: past windows per project and service, recorded in
+  full (`complete`), with the least that is certain (`minimum`), or given up (`final`: missing from the
+  costs). The Alert `<release>-windows-gap` fires on the last two.
 - `cmp_usage_collector_failures_total{reason=…}`: why (see [api.md](api.md)).
 - `cmp_usage_collector_last_success_timestamp_seconds`: staleness per child.
 - `cmp_usage_collector_credential_mode{mode="reader"}` should be 1 for every child in steady

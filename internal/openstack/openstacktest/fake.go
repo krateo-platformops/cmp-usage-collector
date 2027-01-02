@@ -52,7 +52,15 @@ type Server struct {
 	Metadata   map[string]string
 	Tags       []string
 	Created    string // default 2026-01-01T00:00:00Z
+	Updated    string // default: Created
+	// Deleted servers are shown only to who asks for changes, with the time they ended (empty for one that never ran).
+	Deleted    bool
+	Terminated string
+	Actions    []Action
 }
+
+// Action is one entry of a server's list of actions.
+type Action struct{ Name, Start string }
 
 // Volume is one Cinder volume or snapshot.
 type Volume struct {
@@ -60,6 +68,7 @@ type Volume struct {
 	Size     int
 	Metadata map[string]string
 	Created  string // default 2026-01-01T00:00:00.000000
+	Updated  string // default null
 }
 
 // FloatingIPItem is one Neutron floating IP.
@@ -632,12 +641,17 @@ func (f *Fake) nova(w http.ResponseWriter, r *http.Request, c ctx) {
 		}
 		pr := f.project(c.tok.projectID)
 		var ids []string
+		var servers []Server
+		since := r.URL.Query().Get("changes-since")
 		for _, s := range pr.Servers {
-			ids = append(ids, s.ID)
+			if (since == "" && s.Deleted) || (since != "" && or(s.Updated, or(s.Created, "2026-01-01T00:00:00Z")) < since) {
+				continue
+			}
+			servers, ids = append(servers, s), append(ids, s.ID)
 		}
 		from, to, more := page(r, ids, f.pageMax())
 		out := []map[string]any{}
-		for _, s := range pr.Servers[from:to] {
+		for _, s := range servers[from:to] {
 			md, tg := s.Metadata, s.Tags
 			if md == nil {
 				md = map[string]string{}
@@ -646,13 +660,41 @@ func (f *Fake) nova(w http.ResponseWriter, r *http.Request, c ctx) {
 				tg = []string{}
 			}
 			e := map[string]any{"id": s.ID, "name": SecretName + "-" + s.ID, "created": or(s.Created, "2026-01-01T00:00:00Z"), "metadata": md,
-				"flavor": map[string]any{"id": "f1"}}
+				"flavor": map[string]any{"id": "f1"}, "updated": or(s.Updated, or(s.Created, "2026-01-01T00:00:00Z")), "status": "ACTIVE", "OS-SRV-USG:terminated_at": nil}
+			if s.Deleted {
+				e["status"] = "DELETED"
+				if s.Terminated != "" {
+					e["OS-SRV-USG:terminated_at"] = s.Terminated
+				}
+			}
 			if !f.OldCompute && r.Header.Get("OpenStack-API-Version") == "compute 2.47" {
 				e["tags"], e["flavor"] = tg, map[string]any{"original_name": "m1", "vcpus": s.VCPUs, "ram": s.RAM, "disk": 1}
 			}
 			out = append(out, e)
 		}
 		writeJSON(w, map[string]any{"servers": out, "servers_links": nextLink(more)})
+	default:
+		id, ok := strings.CutSuffix(strings.TrimPrefix(p, "/servers/"), "/os-instance-actions")
+		if !ok {
+			http.Error(w, "not found: "+p, http.StatusNotFound)
+			return
+		}
+		// os_compute_api:os-instance-actions:list: PROJECT_READER_OR_ADMIN; deleted servers since 2.21.
+		if !c.reader() {
+			forbidden(w, "os_compute_api:os-instance-actions:list")
+			return
+		}
+		for _, s := range f.project(c.tok.projectID).Servers {
+			if s.ID == id {
+				l := []map[string]any{}
+				for _, a := range s.Actions {
+					l = append(l, map[string]any{"action": a.Name, "start_time": a.Start, "instance_uuid": id})
+				}
+				writeJSON(w, map[string]any{"instanceActions": l})
+				return
+			}
+		}
+		http.Error(w, "no such server", http.StatusNotFound)
 	case "/os-hypervisors/statistics":
 		// os_compute_api:os-hypervisors:statistics: context_is_admin.
 		if !c.admin() {
@@ -660,8 +702,6 @@ func (f *Fake) nova(w http.ResponseWriter, r *http.Request, c ctx) {
 			return
 		}
 		writeJSON(w, map[string]any{"hypervisor_statistics": map[string]any{"vcpus": f.VCPUs, "memory_mb": f.MemoryMB, "count": 1}})
-	default:
-		http.Error(w, "not found: "+p, http.StatusNotFound)
 	}
 }
 
@@ -709,7 +749,11 @@ func (f *Fake) cinder(w http.ResponseWriter, r *http.Request, c ctx) {
 			if md == nil {
 				md = map[string]string{}
 			}
-			out = append(out, map[string]any{"id": v.ID, "name": SecretName + "-" + v.ID, "size": v.Size, "metadata": md, "created_at": or(v.Created, "2026-01-01T00:00:00.000000")})
+			e := map[string]any{"id": v.ID, "name": SecretName + "-" + v.ID, "size": v.Size, "metadata": md, "created_at": or(v.Created, "2026-01-01T00:00:00.000000"), "updated_at": nil}
+			if v.Updated != "" {
+				e["updated_at"] = v.Updated
+			}
+			out = append(out, e)
 		}
 		writeJSON(w, map[string]any{kind: out, kind + "_links": nextLink(more)})
 	case sub == "scheduler-stats/get_pools":

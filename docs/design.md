@@ -328,8 +328,8 @@ clear answer, showback may hold its rows. With a record per resource the ids sen
 and the next send writes 0 for each one it no longer carries: such a row would otherwise stand next to
 a total that contains the resource.
 
-**Not backfilled**: these metrics are gauges read "now". A window that was not collected while it
-was current cannot be read afterwards; it stays absent and is counted as a gap.
+**Windows filled afterwards**: a window that was not collected while it was current is counted as a gap
+and filled once OpenStack answers again, as far as it can be proven ("Windows filled afterwards").
 
 **Restarts and upgrades**: a window is written `grace` after it ends, so at any moment the running
 process holds the window in progress. A rollout must therefore neither stop the sampling nor lose
@@ -398,6 +398,45 @@ window to complete, waits for none of them and leaves alone those still being co
 - Installations of one tenant send one after the other, because they share `maxPerTenant`.
 - What is asked of a child after its records were sent (the instance, Events) has slots of its own
   and at most 10 seconds; without a free slot it is asked in the next window.
+
+## Windows filled afterwards
+
+The totals are read "now", so a window in which OpenStack did not answer has no measurement. For each
+project and service the last measurement is kept (Secret `cuc-windows-<id>`: ids and quantities). When
+the service is measured again and windows lie in between, they are filled from what OpenStack still
+knows, after the current window was sent. This holds over a restart and for the time in which the
+collector itself was down. The figure of a window is the state at its start.
+
+| Service | What is read | Recorded as |
+|---|---|---|
+| compute | the servers, those deleted since the gap began included, and the actions of those that changed | `complete` when every server is known for the whole gap **and** they add up to the totals measured before and after it; otherwise `minimum` |
+| volumes, snapshots | those that exist: created before the window and unchanged since | `minimum` |
+| floating IPs | those that exist: created before the window | `minimum` |
+
+- **Marked**: every such record carries the tag `cmp.krateo.io/filled` with one of the two words.
+- **A minimum can be too low, never too high.** Block storage and network do not show a project what it
+  deleted. What was deleted, enlarged, resized or moved is left out of the windows before that.
+- **Nothing is made up.** What cannot be proven gets no record: a project that is gone, windows older
+  than `collection.fillMaxAge` (7 days). Lists that cannot be read are asked for again every window.
+- **Nothing counts twice.** The record id is that of the window, so a late record takes the place of an
+  earlier one. With a record per resource, the ids about to be sent are stored before the request; if
+  its outcome is not known, the next one writes 0 for those it no longer carries.
+- **No gap before the first measurement**: a new installation, and the first window after an update to
+  this version, are where counting begins.
+- **The maximum of resources** holds per project and service here, not for the tenant as a whole: above it
+  a window's figures stay on the project's row.
+- **A server counts from its creation until it is deleted**, whatever its status, as in OpenStack's own
+  totals.
+- **Where a job archives or purges deleted servers, say so** (`collection.deletedServersKept`). Both
+  (`nova-manage db archive_deleted_rows`, with or without `--purge`) take them out of Nova's list, and the
+  totals before and after don't show a server that lived only inside the gap. This matters where
+  deleted servers are removed sooner than a gap lasts: with the setting, a gap that reaches further back than
+  they are kept is recorded as `minimum`. A job that takes all of them whatever their
+  age keeps them for no certain time: set `1s`, and every filled window is a minimum. Empty means that no
+  such job runs, which is the default of OpenStack-Helm.
+- **Limits**: at most 20,000 records are sent per attempt; a long gap takes several windows.
+- **Rights**: the same reader. The server list with `changes-since` and a server's actions are open to
+  a project reader under the default policies (nova `policies/servers.py`, `instance_actions.py`).
 
 ## Tags, instance and single resources
 
@@ -489,7 +528,7 @@ and logged:
 | tags cannot be read (only with `collection.resourceRecords`) | that part is held, the others are sent | `held_parts` |
 | showback unreachable or 5xx | retried every tick in the window (same ids); the measured totals are stored meanwhile and sent with the first window showback takes again | `showback_unreachable`, `held_parts` |
 | showback refuses (4xx) | counted, the reason logged with showback's message. 400, 413 and 422 say that the records are wrong: they are not kept. Any other refusal (401, 403, 429) is treated like an unreachable showback | `showback_refused` |
-| a window ends incomplete | counted once per window and child: `missed` (nothing posted) or `partial` | `window_gaps_total{kind}` |
+| a window ends incomplete | counted once per window and child: `missed` (nothing posted) or `partial`; filled later as far as it can be proven | `window_gaps_total{kind}`, `windows_open`, `windows_filled_total{how}` |
 
 The emitter is different here on purpose: it turns a missing field into 0
 (`contract-emitter.py:205-207`, `ab.get(..., 0)`) and a failed call into a WARN line with no rows.

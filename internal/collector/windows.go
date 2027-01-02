@@ -85,6 +85,14 @@ type windowState struct {
 	Held     []heldPart        `json:"held,omitempty"`
 	Reported map[string]string `json:"reported,omitempty"`
 	Whole    *WholeParts       `json:"whole,omitempty"`
+	// Listed is the last window the projects were listed in, ListedAt when; Seen is the last measurement of every part; Gaps are windows
+	// to fill (gaps.go).
+	Listed   int64               `json:"listed,omitempty"`
+	ListedAt int64               `json:"listedAt,omitempty"`
+	Seen     map[string]seenPart `json:"seen,omitempty"`
+	Gaps     []gapPart           `json:"gaps,omitempty"`
+
+	began int64 // the first window noted when nothing was known before
 }
 
 // WholeParts are the held parts that were sent whole because the tags of their resources could not be read in time.
@@ -110,7 +118,7 @@ func (w *WholeParts) add(window time.Time) *WholeParts {
 }
 
 func (w *windowState) empty() bool {
-	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil
+	return w.Done == nil && len(w.Held) == 0 && len(w.Reported) == 0 && w.Whole == nil && w.Listed == 0 && len(w.Gaps) == 0
 }
 
 // encodeState packs the state; fits is false when it is more than may be stored, or than would be unpacked again.
@@ -145,6 +153,11 @@ func decodeState(data []byte) (*windowState, error) {
 	for _, h := range w.Held {
 		if len(h.Quantities) != len(metricsOf(h.Service)) {
 			return nil, errors.New("a held part does not have its service's quantities")
+		}
+	}
+	for _, g := range w.Gaps {
+		if n := len(metricsOf(g.Service)); n == 0 || len(g.Before.Q) != n || len(g.After.Q) != n {
+			return nil, errors.New("a gap does not have its service's quantities")
 		}
 	}
 	return w, nil
@@ -242,6 +255,7 @@ func (c *Collector) saveState(ctx context.Context, k store.Key, st *InstallState
 		if st.loop.win.Whole == nil {
 			st.loop.win.Whole = before.Whole
 		}
+		c.joinSeen(st.loop.win, before)
 		st.loop.rev, st.loop.read, st.loop.dirty = rev, true, true
 		return c.saveState(ctx, k, st, log)
 	case errors.Is(err, store.ErrConflict):
@@ -294,6 +308,23 @@ type sender struct {
 	uid     string
 	names   map[string]string            // project id -> name
 	project map[string]map[string]string // project id -> its clean tags
+	dropped tags.Dropped                 // the projects' tags that are left out
+}
+
+func (c *Collector) newSender(ch discovery.Child, inst instance, res openstack.Result) *sender {
+	s := &sender{c: c, ch: ch, uid: inst.uid, names: map[string]string{}, project: map[string]map[string]string{}, dropped: tags.Dropped{}}
+	for id, info := range res.Info {
+		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags, TagFilled)
+		if c.Cfg.ResourceRecords.Enabled {
+			var more tags.Dropped
+			clean, d = tags.Clean(info.Tags)
+			clean, more = tags.Merge(clean)
+			d.Add(more)
+		}
+		s.dropped.Add(d)
+		s.names[id], s.project[id] = info.Name, clean
+	}
+	return s
 }
 
 func (s *sender) record(resource, metricName, unit string, q float64, ws time.Time, tags map[string]string) showback.UsageRecord {
@@ -449,18 +480,8 @@ type findings struct {
 func (c *Collector) deliver(ctx context.Context, ch discovery.Child, in discovery.Install, ws time.Time, st *InstallState, res openstack.Result, inst instance, log logr.Logger) (int, findings, error) {
 	on := c.Cfg.ResourceRecords.Enabled
 	f := findings{dropped: tags.Dropped{}, unreadable: map[string]bool{}}
-	s := &sender{c: c, ch: ch, uid: inst.uid, names: map[string]string{}, project: map[string]map[string]string{}}
-	for id, info := range res.Info {
-		clean, d := tags.Unreserved(info.Tags, TagChild, TagProject, TagResourceTags)
-		if on {
-			var more tags.Dropped
-			clean, d = tags.Clean(info.Tags)
-			clean, more = tags.Merge(clean)
-			d.Add(more)
-		}
-		f.dropped.Add(d)
-		s.names[id], s.project[id] = info.Name, clean
-	}
+	s := c.newSender(ch, inst, res)
+	f.dropped.Add(s.dropped)
 
 	pending := map[string]bool{}
 	again := st.loop.win.Done != nil && st.loop.win.Done.Window == ws.Unix()
@@ -543,10 +564,12 @@ func (c *Collector) deliver(ctx context.Context, ch discovery.Child, in discover
 			if len(res.Missing) == 0 {
 				st.loop.kept = ws
 			}
+			c.note(st, res, ws, log)
 		}
 		return 0, f, err
 	}
 
+	c.note(st, res, ws, log)
 	// Sent: from here on the window's parts are done, except those that could not be measured.
 	if on || again {
 		d := &doneWindow{Window: ws.Unix(), Resources: f.resources}

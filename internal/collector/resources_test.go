@@ -170,6 +170,16 @@ func TestOffTheRowsAreTheOldRowsPlusTheInstance(t *testing.T) {
 		t.Fatalf("switched off, the resources were listed %d times", n)
 	}
 	var l corev1.SecretList
+	if err := x.host.List(context.Background(), &l, client.InNamespace("cmp-usage-readers")); err != nil || len(l.Items) != 1 {
+		t.Fatalf("%d windows objects were written, want the one with the last measurement (%v)", len(l.Items), err)
+	}
+	if got := x.windows(t); strings.Contains(got, `"held"`) || strings.Contains(got, `"done"`) {
+		t.Fatalf("switched off, something of single resources is stored: %s", got)
+	}
+	// Without the filling of past windows nothing is stored at all.
+	x = newRR(t, false)
+	x.col.Cfg.FillMaxAge = 0
+	x.tick()
 	if err := x.host.List(context.Background(), &l, client.InNamespace("cmp-usage-readers")); err != nil || len(l.Items) != 0 {
 		t.Fatalf("switched off and nothing held, %d windows objects were written (%v)", len(l.Items), err)
 	}
@@ -366,6 +376,7 @@ func (x *rrig) at(id, metric string, window time.Time) *showback.UsageRecord {
 
 func TestHeldTooLongIsSentWholeAndReported(t *testing.T) {
 	x := newRR(t, true)
+	x.col.Cfg.FillMaxAge = 0 // the day skipped below is no subject here
 	first, _ := collector.Window(x.now, 5*time.Minute)
 	x.alice.SetFail("/nova/v2.1/servers", http.StatusInternalServerError)
 	x.tick()
@@ -956,10 +967,12 @@ func TestOffAnUnreadableWindowStoreStopsNothing(t *testing.T) {
 	x.nextWindow()
 	x.tick()
 	x.mustSum(t, "10:00", "10:05")
-	if v := testutil.ToFloat64(x.col.Metrics.WindowStoreErrors.WithLabelValues("alice", "alice", "acme")); v != 1 || !x.state("alice").Complete {
+	if v := testutil.ToFloat64(x.col.Metrics.WindowStoreErrors.WithLabelValues("alice", "alice", "acme")); v != 2 || !x.state("alice").Complete { // one reading, one writing
 		t.Fatalf("errors counted: %v, %+v", v, x.state("alice"))
 	}
 	x.set(true) // with records per resource nothing is sent blindly, in no window
+	x.restart() // as every change of the setting does: what the process before knew is gone
+	x.col.Windows = &brokenWindows{}
 	x.nextWindow()
 	x.tick()
 	x.mustSum(t, "10:00", "10:05")

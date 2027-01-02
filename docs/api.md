@@ -39,7 +39,7 @@ One JSON array per installation and attempt, of showback's `UsageRecord`:
 | `resourceId` | Keystone project id, or with `collection.resourceRecords` the id of the server, volume, snapshot or floating IP; capacity: `<vcluster>/<namespace>/hypervisors` or `…/cinder-pools` |
 | `metric`, `unit` | `instances.count` count, `vcpu.used` cores, `ram.used` MiB, `storage.used` GiB, `floating_ips.count` count, `vcpu.capacity` cores, `ram.capacity` MiB, `storage.capacity` GiB |
 | `windowStart`, `windowEnd` | the aligned window |
-| `tags` | the project's Keystone tags split on `:`; on a resource's record its own tags too, split at the first `=`, which win over the project's, and the known metadata keys, which win over a server's tags. Tags that may not be sent are left out ([design.md](design.md#tags-instance-and-single-resources)). Plus `cmp.krateo.io/child` (vcluster) and, per project, `cmp.krateo.io/openstack-project` (project name), and `cmp.krateo.io/resource-tags: not-read` on a total that was not split because the tags of its resources could not be read in time; collector keys win |
+| `tags` | the project's Keystone tags split on `:`; on a resource's record its own tags too, split at the first `=`, which win over the project's, and the known metadata keys, which win over a server's tags. Tags that may not be sent are left out ([design.md](design.md#tags-instance-and-single-resources)). Plus `cmp.krateo.io/child` (vcluster) and, per project, `cmp.krateo.io/openstack-project` (project name), and `cmp.krateo.io/resource-tags: not-read` on a total that was not split because the tags of its resources could not be read in time. `cmp.krateo.io/filled` (`complete` or `minimum`) on every record of a window filled afterwards ([design.md](design.md#windows-filled-afterwards)). Collector keys win |
 
 ## Writes: Events in the child
 
@@ -53,6 +53,7 @@ condition starts, changes or ends. They hold counts and reasons, never a tag's k
 | more resources than `maxPerTenant` | `UsageResourceLimit` | `UsageResourceLimitCleared` |
 | usage kept for 24 hours and then recorded whole on its project; the message names the tenant and the window | `UsageNotSplit` | `UsageSplitAgain` |
 | held usage that is lost | `UsageNotDelivered` | `UsageDeliveredAgain` |
+| windows were not measured and are recorded with a minimum or not at all | `UsageGap` | `UsageGapEnded` |
 
 ## Writes: ClickHouse `cmp.health_records`
 
@@ -114,7 +115,7 @@ ClickHouse user; the table is created with the emitter's DDL when missing
 attempts, lastResult, lastReason, lastError, lastSuccess, records, gaps, credential,
 bootstrapCause, lastBootstrap, readerRotatedAt, readerCalls[], overprivileged[], forbidden[],
 projects, integrityWindow, hostSignals, integrity[], instance, compositionId, resources,
-slow, partsOverLimit, tagsNotSent, heldParts, heldSince, sentWhole {parts, firstWindow, lastWindow}, notDelivered}], "health": {interval, window, written,
+windowsOpen, windowsFilled, windowsMinimum, windowsNotRecorded, slow, partsOverLimit, tagsNotSent, heldParts, heldSince, sentWhole {parts, firstWindow, lastWindow}, notDelivered}], "health": {interval, window, written,
 attempts, lastResult, lastReason, lastError, lastWrite, rows, gaps, tenants: [{tenant, service,
 installs[], components[{component, status, reason}]}]}}`. No credential. `integrity[]` carries,
 per check, the host value, the reported value and the limit it was compared with.

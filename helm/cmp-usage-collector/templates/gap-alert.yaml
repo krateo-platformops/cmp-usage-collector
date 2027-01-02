@@ -1,0 +1,41 @@
+{{- /*
+The platform Alerts on usage windows without figures (alert-provider, HyperDX log alerts). The collector writes one line with the marker
+"cmp.usage.window_missed" for every window of an installation that ended incomplete, and one with "cmp.usage.window_gap" for every gap
+that stays without figures (how=final) or got the least that is certain (how=minimum).
+*/ -}}
+{{- if and .Values.collector.enabled .Values.collection.gapAlert.enabled (.Capabilities.APIVersions.Has "observability.krateo.io/v1alpha1") }}
+{{- $a := .Values.collection.gapAlert }}
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-windows-missed
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+spec:
+  displayName: "OpenStack usage is not being measured"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND Body LIKE '%cmp.usage.window_missed%'
+  interval: {{ $a.interval }}
+  threshold: {{ int $a.missed }}
+  thresholdType: above
+  description: {{ printf "%d or more usage windows of OpenStack installations ended without all figures in %s. The log line names the tenant and the reason (also /status: lastReason). They are filled once the installation answers again, as far as that can be proven." (int $a.missed) $a.interval | quote }}
+---
+apiVersion: observability.krateo.io/v1alpha1
+kind: Alert
+metadata:
+  name: {{ include "cmp-usage-collector.fullname" . }}-windows-gap
+  namespace: {{ .Values.alert.namespace }}
+  labels:
+    {{- include "cmp-usage-collector.labels" . | nindent 4 }}
+spec:
+  displayName: "OpenStack usage of past windows is incomplete"
+  where: >-
+    ServiceName = '{{ .Values.alert.serviceName }}'
+    AND Body LIKE '%cmp.usage.window_gap%'
+  interval: {{ $a.interval }}
+  threshold: 1
+  thresholdType: above
+  description: "Past usage windows were recorded with the least that is certain (how=minimum) or stay without figures (how=final), so a tenant's costs can be too low. The log line names the tenant, the windows and the project and service."
+{{- end }}

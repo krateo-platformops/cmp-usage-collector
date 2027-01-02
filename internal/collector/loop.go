@@ -51,7 +51,7 @@ func (c *Collector) slowAfter() time.Duration { return c.attemptTimeout() / firs
 func (c *Collector) Start(ctx context.Context) error {
 	c.Log.Info("collector started", "interval", c.Cfg.Interval.String(), "tick", c.Cfg.Tick.String(), "org", c.Cfg.Org,
 		"capacity", c.Cfg.Capacity, "reader", c.Cfg.Reader.Username, "rotation", c.Cfg.Reader.RotationPeriod.String(), "integrity", c.Cfg.Integrity != nil,
-		"concurrency", cap(c.pools().normal), "attemptTimeout", c.attemptTimeout().String())
+		"concurrency", cap(c.pools().normal), "attemptTimeout", c.attemptTimeout().String(), "fillMaxAge", c.Cfg.FillMaxAge.String(), "deletedServersKept", c.Cfg.DeletedServersKept.String())
 	if c.attemptTimeout() < c.Cfg.PerChildTimeout {
 		c.Log.Info("the time for one installation is shortened to a third of the window", "configured", c.Cfg.PerChildTimeout.String(), "used", c.attemptTimeout().String())
 	}

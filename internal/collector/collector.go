@@ -83,6 +83,10 @@ type Config struct {
 	Health *HealthConfig
 	// Instance is the kind of the blueprint instance an installation belongs to, in the child.
 	Instance schema.GroupResource
+	// FillMaxAge is how far back a window without figures is filled (0: never).
+	FillMaxAge time.Duration
+	// DeletedServersKept is how long the OpenStack installations keep deleted servers before they purge them (0: forever).
+	DeletedServersKept time.Duration
 	// ResourceRecords is one record per server, volume, snapshot and floating IP.
 	ResourceRecords ResourceRecordsConfig
 	// Samples is the one-minute utilization emission (nil = off); it runs as its own loop (SamplesRunnable).
@@ -185,6 +189,12 @@ type InstallState struct {
 	HeldSince    *time.Time     `json:"heldSince,omitempty"`
 	SentWhole    *WholeParts    `json:"sentWhole,omitempty"`
 	NotDelivered int            `json:"notDelivered"`
+	// Windows without figures, per project and service: still to be filled; filled since the process started, of those with a minimum only;
+	// and given up.
+	WindowsOpen        int `json:"windowsOpen"`
+	WindowsFilled      int `json:"windowsFilled"`
+	WindowsMinimum     int `json:"windowsMinimum"`
+	WindowsNotRecorded int `json:"windowsNotRecorded"`
 
 	// Slow: the last attempt took long and did not complete, so the installation is asked in slots of its own.
 	Slow bool `json:"slow"`
@@ -200,6 +210,8 @@ type loopState struct {
 	dirty  bool        // win could not be stored yet
 	read   bool        // the stored windows were read once, so what an earlier process sent is known
 	slot   *slot       // the one this attempt runs in
+	at     time.Time   // when the installation was asked
+	gap    gapReport   // what became of gaps in this window
 	kept   time.Time   // the last window that was measured in full and is held because showback did not take it
 	first  time.Time   // the first window this process collects here
 	lost   int         // parts lost in this window: no room to store them and showback did not take them, or stored content that does not decode
@@ -249,10 +261,10 @@ func (c *Collector) stateFor(ch discovery.Child, in discovery.Install, ws time.T
 			}
 			st.Gaps++
 			c.Metrics.Gaps.WithLabelValues(st.Tenant, st.HostNamespace, st.VCluster, kind).Inc()
-			c.Log.Info("usage window ended incomplete", "tenant", st.Tenant, "namespace", st.HostNamespace, "vcluster", st.VCluster,
+			c.Log.Info(markMissed+": usage window ended incomplete", "tenant", st.Tenant, "namespace", st.HostNamespace, "vcluster", st.VCluster,
 				"install", st.Install, "window", st.Window.Format(time.RFC3339), "gap", kind, "reason", st.LastReason, "error", st.LastError)
 		}
-		st.Window, st.Complete, st.Posted, st.Attempts, st.loop.lost, st.loop.whole = ws, false, false, 0, 0, nil
+		st.Window, st.Complete, st.Posted, st.Attempts, st.loop.lost, st.loop.whole, st.loop.gap = ws, false, false, 0, 0, nil, gapReport{}
 	}
 	return st
 }
@@ -508,8 +520,9 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 		inst.wait = false // the totals go out when they always did; a record whose instance is unknown carries none
 	}
 
+	st.loop.at = c.now()
+	defer func() { creds.Password = "" }()
 	res, err := osc.Collect(asked, creds)
-	creds.Password = ""
 	answered()
 	if err != nil {
 		if errors.Is(err, openstack.ErrInvalidCredential) {
@@ -557,7 +570,11 @@ func (c *Collector) collectOne(ctx context.Context, ch discovery.Child, in disco
 	}
 	c.mu.Unlock()
 
-	c.saveState(ctx, readerKey(ch, in), st, log)
+	// Filling needs the stored windows: without them nobody knows what an earlier process sent, or what this one did.
+	if c.saveState(ctx, readerKey(ch, in), st, log) && st.loop.read {
+		c.fill(ctx, ch, in, ws, st, osc, creds, inst, res, log)
+		c.saveState(ctx, readerKey(ch, in), st, log)
+	}
 	c.countLost(ch, st, lostBefore, log)
 	c.show(ch, st, inst, fnd)
 	conds := c.conditions(st, fnd, len(res.Missing) == 0)

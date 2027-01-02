@@ -120,6 +120,33 @@
           "maximum": 64,
           "description": "Installations asked at once; those that do not answer have as many slots of their own."
         },
+        "fillMaxAge": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m|h)$",
+          "description": "How far back windows without figures are filled. 0s: never."
+        },
+        "deletedServersKept": {
+          "type": "string",
+          "pattern": "^([0-9]+(s|m|h))?$",
+          "description": "How long OpenStack keeps deleted servers before a job archives or purges them. Empty: no such job runs."
+        },
+        "gapAlert": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "interval": {
+              "type": "string",
+              "enum": ["15m", "30m", "1h", "6h", "12h", "1d"]
+            },
+            "missed": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "httpTimeout": {
           "type": "string",
           "pattern": "^[0-9]+(s|m)$"

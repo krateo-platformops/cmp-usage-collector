@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krateo-platformops/cmp-usage-collector/internal/collector"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/openstack/openstacktest"
 	"github.com/krateo-platformops/cmp-usage-collector/internal/store"
 )
@@ -70,9 +71,12 @@ func TestAWindowMeasuredInPartIsStillAGap(t *testing.T) {
 	if got := x.total("vcpu.used", "10:05"); got != 7 {
 		t.Errorf("the measured part of 10:05 is not there: %v", got)
 	}
-	// What was never measured is not recorded as if it had been.
-	if r := x.row("p-web", "storage.used", "10:05"); r != nil {
+	// What was never measured is not recorded as if it had been: only the least that is certain, and marked so.
+	if r := x.row("p-web", "storage.used", "10:05"); r == nil || r.Tags[collector.TagFilled] != collector.FilledMinimum {
 		t.Errorf("storage of 10:05: %+v", r)
+	}
+	if r := x.row("p-web", "vcpu.used", "10:05"); r == nil || r.Tags[collector.TagFilled] != "" {
+		t.Errorf("control: compute of 10:05 was measured: %+v", r)
 	}
 	if st := x.state("alice"); st.Gaps != 1 {
 		t.Errorf("%+v", st)
@@ -213,6 +217,9 @@ func TestWhatWasMeasuredIsStoredThoughTheTimeIsOver(t *testing.T) {
 	x.nextWindow()
 	x.tick()
 	x.mustSum(t, "10:00", "10:05", "10:10")
+	if r := x.row("p-web", "vcpu.used", "10:05"); r.Tags[collector.TagFilled] != "" {
+		t.Errorf("what was measured was not stored: the window had to be filled: %+v", r)
+	}
 }
 
 // timedWindows refuses what comes after the end of its time, as a real API server's client does.
@@ -268,7 +275,23 @@ func TestWindowsOfTwoProcessesAreBothSent(t *testing.T) {
 	x.sb.down = false
 	x.nextWindow()
 	x.tick()
-	x.mustSum(t, "10:00", "10:05", "10:15", "10:20", "10:25") // 10:10 was not measured
+	// 10:10 was not measured and is filled afterwards, every row of it marked. The others are what was measured.
+	got, want := x.sums(), x.want("10:00", "10:05", "10:15", "10:20", "10:25")
+	for k, v := range got {
+		if !strings.HasSuffix(k, " 10:10") && want[k] != v {
+			t.Errorf("%s: %v, want %v", k, v, want[k])
+		}
+	}
+	for k := range want {
+		if _, ok := got[k]; !ok {
+			t.Errorf("%s is missing", k)
+		}
+	}
+	for _, r := range x.sb.records("alice") {
+		if late := r.WindowStart.Format("15:04") == "10:10"; late != (r.Tags[collector.TagFilled] != "") {
+			t.Errorf("marked wrongly: %+v", r)
+		}
+	}
 	if !strings.Contains(x.logs.String(), "usage window ended incomplete") || x.state("alice").Gaps != 1 {
 		t.Errorf("10:10 must be a gap: %+v", x.state("alice"))
 	}

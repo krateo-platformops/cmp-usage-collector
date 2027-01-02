@@ -195,6 +195,18 @@ func (c *Collector) conditions(st *InstallState, f findings, all bool) []conditi
 		ended = fmt.Sprintf("Tenant %s: no further usage had to be recorded as a whole. The windows recorded so far: %s.", st.Tenant, windowsText(w))
 	}
 	add("whole", "UsageNotSplit", "UsageSplitAgain", whole, msg, ended)
+	mark2, msg2 := "", ""
+	if g := st.loop.gap; g.to != 0 {
+		mark2 = iso(g.from) + "/" + iso(g.to)
+		msg2 = fmt.Sprintf("Tenant %s: usage between %s and %s could not be measured at the time.", st.Tenant, iso(g.from), iso(g.to))
+		if g.minimum > 0 {
+			msg2 += " For a part of it the least that is certain was recorded afterwards: what was created and deleted in between is not included."
+		}
+		if g.final > 0 {
+			msg2 += " A part of it is not recorded and is missing from the costs."
+		}
+	}
+	add("gap", "UsageGap", "UsageGapEnded", mark2, msg2, fmt.Sprintf("Tenant %s: usage is measured again. What was said about earlier windows stays true.", st.Tenant))
 	add("lost", "UsageNotDelivered", "UsageDeliveredAgain", mark, "Usage that was held is lost and is missing from the costs.",
 		"No further usage was lost. What was lost before stays missing from the costs.")
 	return out

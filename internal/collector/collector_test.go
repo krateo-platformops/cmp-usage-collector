@@ -400,7 +400,7 @@ func newRig(t *testing.T, capacity string, integ *integrity.Config) *rig {
 	r := &rig{alice: a, bob: b, sb: s, child: cf, readers: rf, host: k, now: time.Date(2026, 11, 1, 10, 1, 0, 0, time.UTC)}
 	r.col = &collector.Collector{
 		Cfg: collector.Config{Org: "default", Blueprint: "openstack", Source: "cmp-usage-collector",
-			Interval: 5 * time.Minute, Tick: 30 * time.Second, PerChildTimeout: 10 * time.Second, Capacity: capacity,
+			Interval: 5 * time.Minute, Tick: 30 * time.Second, PerChildTimeout: 10 * time.Second, FillMaxAge: 7 * 24 * time.Hour, Capacity: capacity,
 			Discovery: discovery.Options{KeystoneService: "keystone-api"},
 			Reader: collector.ReaderConfig{Username: "krateo-usage-reader", DomainID: "default", Role: "reader",
 				OpenRCSecret: "keystone-keystone-admin", RotationPeriod: 24 * time.Hour},
@@ -527,7 +527,9 @@ func TestRotation(t *testing.T) {
 // opens the child (never reads its kubeconfig). Bootstrap and rotation do, once each.
 func TestRoutineCollectionNeverReadsTheKubeconfig(t *testing.T) {
 	r := newRig(t, collector.CapacityTenant, nil)
-	// Nothing to report on the instance: writing an Event opens the child too (TestOneEventPerConditionAndChange).
+	// Nothing to report on the instance: writing an Event opens the child too (TestOneEventPerConditionAndChange). The day skipped below
+	// would be a gap to report.
+	r.col.Cfg.FillMaxAge = 0
 	r.alice.SetProject("p-web", func(p *openstacktest.Project) { p.Tags = []string{"env:prod"} })
 	r.col.Tick(context.Background())
 	if n := r.child.openCount(); n != 2 { // first contact: alice and bob bootstrap
@@ -778,6 +780,13 @@ func TestIntegrityFlagsUnderReportingAfterConsecutiveWindows(t *testing.T) {
 	if flag("bob", "tenant-bob", "bobvc", "vcpu_underreported") != 0 {
 		t.Fatal("flag did not clear once the report became plausible")
 	}
+}
+
+// count is how many records were received, sent again ones included.
+func (s *sb) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.received
 }
 
 func (s *sb) setHang(c chan struct{}) {
