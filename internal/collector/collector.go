@@ -113,6 +113,14 @@ type Collector struct {
 	mu     sync.Mutex
 	state  map[string]*InstallState
 	health HealthState
+	// The health loop's present window and its tenants' last health (health.go).
+	healthNow   *healthRound
+	healthLast  map[string]TenantHealth
+	healthWrite sync.Mutex // held while rows are written and while a window ends
+	healthOnce  sync.Once
+	healthSlots *lanes
+	samplesOnce sync.Once
+	samples     *lanes
 	// resources is, per tenant and installation, how many resources have rows of their own.
 	resources map[string]map[string]int
 	// published are the tag keys of the published list; nil until it was read once.

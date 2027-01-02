@@ -117,17 +117,35 @@ func (l *SamplesLoop) Start(ctx context.Context) error {
 			// The pass of a minute starts once the minute has begun, and runs once.
 			if m := now.UTC().Truncate(cfg.Interval); m.After(last) {
 				last = m
-				c.SamplesTick(ctx, m)
+				c.dispatchSamples(ctx, m)
 			}
 		}
 	}
 }
 
-// SamplesTick reads every installation and posts the minute's samples.
+// SamplesTick is one minute of the loop, waited for.
 func (c *Collector) SamplesTick(ctx context.Context, minute time.Time) {
-	conc := 4
-	if c.Cfg.Samples != nil && c.Cfg.Samples.Concurrency > 0 {
-		conc = c.Cfg.Samples.Concurrency
+	c.dispatchSamples(ctx, minute)
+	c.samplesLanes().running.Wait()
+}
+
+func (c *Collector) samplesLanes() *lanes {
+	c.samplesOnce.Do(func() {
+		n := 4
+		if c.Cfg.Samples != nil && c.Cfg.Samples.Concurrency > 0 {
+			n = c.Cfg.Samples.Concurrency
+		}
+		c.samples = newLanes(n)
+	})
+	return c.samples
+}
+
+// dispatchSamples starts the minute's reading of every installation and waits for none (lanes.go). A minute is over before the next one
+// begins: a figure read later is not this minute's.
+func (c *Collector) dispatchSamples(ctx context.Context, minute time.Time) {
+	interval := time.Minute
+	if c.Cfg.Samples != nil && c.Cfg.Samples.Interval > 0 {
+		interval = c.Cfg.Samples.Interval
 	}
 	children, _, err := discovery.Discover(ctx, c.Cache, c.Cfg.Discovery)
 	if err != nil {
@@ -135,69 +153,84 @@ func (c *Collector) SamplesTick(ctx context.Context, minute time.Time) {
 		c.Metrics.DiscoveryErrors.Inc()
 		return
 	}
-	sem := make(chan struct{}, conc)
-	var wg sync.WaitGroup
+	l := c.samplesLanes()
 	for _, ch := range children {
 		for _, in := range ch.Installs {
-			sem <- struct{}{}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				c.sampleOne(ctx, ch, in, minute)
-			}()
+			key := ch.Key(in)
+			if !l.start(key, func() {
+				mctx, cancel := context.WithTimeout(ctx, interval*9/10)
+				defer cancel()
+				var s sampled
+				ok := l.run(mctx, key, min(c.Cfg.PerChildTimeout, interval/3), func(ctx context.Context) { s = c.readSample(ctx, ch, in, minute) })
+				switch {
+				case ctx.Err() != nil: // shutting down
+				case !ok:
+					c.skipSample(ch, "late")
+				default:
+					c.sendSample(ctx, ch, in, minute, s)
+				}
+			}) {
+				c.skipSample(ch, "late")
+			}
 		}
 	}
-	wg.Wait()
 }
 
 func (c *Collector) skipSample(ch discovery.Child, reason string) {
 	c.Metrics.SamplesSkipped.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, reason).Inc()
 }
 
-func (c *Collector) sampleOne(ctx context.Context, ch discovery.Child, in discovery.Install, minute time.Time) {
-	ctx, cancel := context.WithTimeout(ctx, c.Cfg.PerChildTimeout)
-	defer cancel()
-	log := c.Log.WithValues("tenant", ch.Tenant, "vcluster", ch.VCluster, "install", in.Namespace, "minute", minute.Format(time.RFC3339))
+// sampled is what one reading gave: rows, or why there are none.
+type sampled struct {
+	rows []showback.SampleRow
+	skip string
+	err  error  // logged
+	what string // the line for err
+}
 
+func (c *Collector) readSample(ctx context.Context, ch discovery.Child, in discovery.Install, minute time.Time) sampled {
 	data, _, err := c.Readers.Get(ctx, readerKey(ch, in))
 	if errors.Is(err, store.ErrMissing) {
-		c.skipSample(ch, "no_reader")
-		return
+		return sampled{skip: "no_reader"}
 	}
 	if err != nil {
-		c.skipSample(ch, "failed")
-		log.Error(err, "reader credential unreadable; no sample")
-		return
+		return sampled{skip: "failed", err: err, what: "reader credential unreadable; no sample"}
 	}
 	cr, perr := openstack.CredentialsFromOpenRC(data)
 	cr.UserDomainID = strings.TrimSpace(string(data[readerSecretDomainID]))
 	clear(data)
 	if perr != nil {
-		c.skipSample(ch, "invalid_credential")
-		return
+		return sampled{skip: "invalid_credential"}
 	}
 	osc := &openstack.Client{HTTP: c.HTTP, Map: ch.Mapper(), Interface: c.Cfg.OpenStackInterface, SkipCapacity: true}
 	res, err := osc.Collect(ctx, cr)
 	cr.Password = ""
-	if err != nil {
-		if errors.Is(err, openstack.ErrInvalidCredential) {
-			c.skipSample(ch, "invalid_credential")
-		} else {
-			c.skipSample(ch, "failed")
-			log.Error(err, "OpenStack read failed; no sample")
+	switch {
+	case errors.Is(err, openstack.ErrInvalidCredential):
+		return sampled{skip: "invalid_credential"}
+	case err != nil:
+		return sampled{skip: "failed", err: err, what: "OpenStack read failed; no sample"}
+	case len(res.Failures) > 0:
+		return sampled{skip: "partial"}
+	}
+	return sampled{rows: c.sampleRows(ch, minute, res.Samples)}
+}
+
+func (c *Collector) sendSample(ctx context.Context, ch discovery.Child, in discovery.Install, minute time.Time, s sampled) {
+	log := c.Log.WithValues("tenant", ch.Tenant, "vcluster", ch.VCluster, "install", in.Namespace, "minute", minute.Format(time.RFC3339))
+	if s.skip != "" {
+		c.skipSample(ch, s.skip)
+		if s.err != nil {
+			log.Error(s.err, s.what)
 		}
 		return
 	}
-	if len(res.Failures) > 0 {
-		c.skipSample(ch, "partial")
+	if len(s.rows) == 0 {
 		return
 	}
-	rows := c.sampleRows(ch, minute, res.Samples)
-	if len(rows) == 0 {
-		return
-	}
-	if err := c.Sink.PostSamples(ctx, rows); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, c.Cfg.PerChildTimeout)
+	defer cancel()
+	if err := c.Sink.PostSamples(ctx, s.rows); err != nil {
 		var pe *showback.PermanentError
 		if errors.As(err, &pe) {
 			c.skipSample(ch, "refused")
@@ -207,7 +240,7 @@ func (c *Collector) sampleOne(ctx context.Context, ch discovery.Child, in discov
 		log.Error(err, "samples not posted")
 		return
 	}
-	c.Metrics.SamplesPosted.Add(float64(len(rows)))
+	c.Metrics.SamplesPosted.Add(float64(len(s.rows)))
 }
 
 // sampleRows is the tenant's sum, over the installation's projects, of each metric the projects use. Capacity rows are left out.

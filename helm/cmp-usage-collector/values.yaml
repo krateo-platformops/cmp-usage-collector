@@ -48,7 +48,7 @@ showback:
 # samples.enabled and samples.retentionDays (showback >= 0.13.2); the process refuses to start against one that does not.
 samples:
   enabled: false
-  # Installations the OpenStack sample loop reads at once.
+  # Installations the OpenStack sample loop reads at once. Those that do not answer have slots of their own.
   concurrency: 4
 
 # What every record is stamped with.
@@ -195,7 +195,7 @@ health:
   perChildTimeout: 30s
   # Per-operation timeout of each endpoint probe (the emitter's 5s).
   probeTimeout: 5s
-  # Installs evaluated at once.
+  # Installs evaluated at once. Those that do not answer have slots of their own.
   concurrency: 8
   # Components every installation is expected to serve, keyed by catalog type ("a|b": either
   # type satisfies it), valued by the child Service (in the installation's namespace) whose

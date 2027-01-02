@@ -384,6 +384,11 @@ window to complete, waits for none of them and leaves alone those still being co
   hanging installations, and it stays below the window of 5 minutes up to about 260.
 - **Slow ones share the slow slots.** More than four times `concurrency` of them can cost each other a
   window, never one of the others.
+- **The samples and the health rows work the same way**, each with slots of its own
+  (`samples.concurrency`, `health.concurrency`). A sample that is not read within its minute is left out
+  (`samples_skipped_total{reason="late"}`). Health rows are written as soon as everybody has answered,
+  and after 2 seconds for those who have; the others follow.
+- **What a slot costs:** see [configuration.md](configuration.md#slots-and-memory).
 - Installations of one tenant send one after the other, because they share `maxPerTenant`.
 - What is asked of a child after its records were sent (the instance, Events) has slots of its own
   and at most 10 seconds; without a free slot it is asked in the next window.

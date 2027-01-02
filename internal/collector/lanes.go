@@ -18,6 +18,10 @@ import (
 type lanes struct {
 	normal, slow chan struct{}
 	running      sync.WaitGroup
+
+	mu     sync.Mutex
+	busy   map[string]bool
+	slowly map[string]bool // used by run; the billing loop keeps this in the installation's state
 }
 
 const (
@@ -31,7 +35,7 @@ const (
 var errHandedBack = errors.New("no answer within the first deadline, and no slow slot is free")
 
 func newLanes(n int) *lanes {
-	return &lanes{normal: make(chan struct{}, n), slow: make(chan struct{}, n*slowPerNormal)}
+	return &lanes{normal: make(chan struct{}, n), slow: make(chan struct{}, n*slowPerNormal), busy: map[string]bool{}, slowly: map[string]bool{}}
 }
 
 // slot is a place in one of the two lanes. It belongs to one goroutine.
@@ -91,4 +95,59 @@ func (s *slot) reading(ctx context.Context, after time.Duration) (context.Contex
 			cancel(nil)
 		})
 	}
+}
+
+func handedBack(ctx context.Context) bool { return errors.Is(context.Cause(ctx), errHandedBack) }
+
+// run calls f in a slot, and once more in a slow one if the slot had to be handed back. It reports whether the last call was neither
+// stopped for others nor cut off by ctx; otherwise what f found out says nothing about the installation.
+func (l *lanes) run(ctx context.Context, key string, limit time.Duration, f func(ctx context.Context)) bool {
+	for {
+		l.mu.Lock()
+		slow := l.slowly[key]
+		l.mu.Unlock()
+		s := l.take(ctx, slow)
+		if s == nil {
+			return false
+		}
+		began := time.Now()
+		one, cancel := context.WithTimeout(ctx, limit)
+		asked, answered := s.reading(one, limit/firstDeadline)
+		f(asked)
+		back := handedBack(asked)
+		answered()
+		cancel()
+		s.free()
+		l.mu.Lock()
+		if back || time.Since(began) >= limit/firstDeadline {
+			l.slowly[key] = true
+		} else {
+			delete(l.slowly, key)
+		}
+		l.mu.Unlock()
+		if !back {
+			return ctx.Err() == nil
+		}
+	}
+}
+
+// start runs f in a goroutine of its own unless the one started before for this key is still running.
+func (l *lanes) start(key string, f func()) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.busy[key] {
+		return false
+	}
+	l.busy[key] = true
+	l.running.Add(1)
+	go func() {
+		defer l.running.Done()
+		defer func() {
+			l.mu.Lock()
+			delete(l.busy, key)
+			l.mu.Unlock()
+		}()
+		f()
+	}()
+	return true
 }

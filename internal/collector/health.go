@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -86,17 +87,49 @@ func (h *HealthLoop) Start(ctx context.Context) error {
 		return errors.New("health loop started without its configuration or without a sink for the rows")
 	}
 	c.Log.Info("health emission started", "interval", cfg.Interval.String(), "tick", cfg.Tick.String(), "expected", expectedString(cfg.Expected))
-	c.HealthTick(ctx)
+	defer c.healthLanes().running.Wait()
+	c.dispatchHealth(ctx)
 	t := time.NewTicker(cfg.Tick)
 	defer t.Stop()
+	w := time.NewTicker(healthWriteEvery)
+	defer w.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			c.HealthTick(ctx)
+			c.dispatchHealth(ctx)
+		case <-w.C:
+			if c.healthReady() {
+				c.writeHealth(ctx)
+			}
 		}
 	}
+}
+
+const (
+	healthWriteEvery = 500 * time.Millisecond
+	// healthGather is how long finished tenants wait for the others, so that one insert carries them all when everybody answers.
+	healthGather = 2 * time.Second
+)
+
+// healthRound is one health window: who has to be written, and how far each tenant is.
+type healthRound struct {
+	ws      time.Time
+	tenants map[string]*healthOf
+	since   time.Time // when the oldest rows not yet written were ready
+	failed  bool      // the last write failed: the next one waits for the next tick
+}
+
+type healthOf struct {
+	started, written bool
+	rows             []health.Record
+	health           TenantHealth
+}
+
+func (c *Collector) healthLanes() *lanes {
+	c.healthOnce.Do(func() { c.healthSlots = newLanes(max(c.Cfg.Health.Concurrency, 1)) })
+	return c.healthSlots
 }
 
 func expectedString(es []health.Expected) string {
@@ -107,110 +140,197 @@ func expectedString(es []health.Expected) string {
 	return strings.Join(parts, ",")
 }
 
-// HealthTick writes the current health window once: every installation evaluated, rows
-// consolidated per tenant, one insert. A failed insert is retried on the next tick of the same
-// window; a window that ends unwritten is counted as a gap.
+// HealthTick is one round of the loop, waited for: it evaluates the tenants the current window has no rows of yet and writes them.
 func (c *Collector) HealthTick(ctx context.Context) {
-	cfg := c.Cfg.Health
-	now := c.now()
-	ws, _ := Window(now, cfg.Interval)
+	c.dispatchHealth(ctx)
+	c.healthLanes().running.Wait()
+	c.writeHealth(ctx)
+}
 
+// healthFailed records an attempt that wrote nothing.
+func (c *Collector) healthFailed(ws time.Time, reason string, err error, rows int) {
 	c.mu.Lock()
 	hs := &c.health
-	hs.Interval = cfg.Interval.String()
-	if !hs.Window.Equal(ws) {
-		if !hs.Window.IsZero() && !hs.Written {
+	hs.Attempts++
+	hs.LastResult, hs.LastReason, hs.LastError = "failed", reason, err.Error()
+	c.mu.Unlock()
+	c.Metrics.HealthWrites.WithLabelValues("failed", reason).Inc()
+	// The fixed marker is what the platform Alert counts (templates/alert.yaml).
+	c.Log.Error(err, fmt.Sprintf("%s reason=%s window=%s rows=%d", healthWriteMarker, reason, ws.Format(time.RFC3339), rows))
+}
+
+// healthRoundAt returns the round of window ws. A window that ends with a tenant unwritten is counted as a gap.
+func (c *Collector) healthRoundAt(ws time.Time) *healthRound {
+	c.mu.Lock()
+	same := c.healthNow != nil && c.healthNow.ws.Equal(ws)
+	c.mu.Unlock()
+	if !same {
+		c.healthWrite.Lock() // a write in flight still belongs to the window before
+		defer c.healthWrite.Unlock()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hs := &c.health
+	hs.Interval = c.Cfg.Health.Interval.String()
+	if r := c.healthNow; !same {
+		if r != nil && !hs.Written {
 			hs.Gaps++
 			c.Metrics.HealthGaps.Inc()
 			why := hs.LastError
 			if why == "" {
 				why = "no attempt completed in the window"
 			}
-			c.Log.Error(errors.New(why), "health window ended without a write", "window", hs.Window.Format(time.RFC3339), "reason", hs.LastReason)
+			var missing []string
+			for t, h := range r.tenants {
+				if !h.written {
+					missing = append(missing, t)
+				}
+			}
+			sort.Strings(missing)
+			c.Log.Error(errors.New(why), "health window ended without a write", "window", r.ws.Format(time.RFC3339), "reason", hs.LastReason, "tenants", strings.Join(missing, ","))
 		}
-		hs.Window, hs.Written, hs.Attempts = ws, false, 0
+		hs.Window, hs.Written, hs.Attempts, hs.Rows = ws, false, 0, 0
+		c.healthNow = &healthRound{ws: ws, tenants: map[string]*healthOf{}}
 	}
-	written := hs.Written
+	c.healthNow.failed = false
+	return c.healthNow
+}
+
+// dispatchHealth starts the evaluation of every tenant the current window has no rows of, and waits for none (lanes.go). A tenant's
+// installations make one set of rows, so they are evaluated together; a tenant never waits for another.
+func (c *Collector) dispatchHealth(ctx context.Context) {
+	cfg := c.Cfg.Health
+	now := c.now()
+	ws, end := Window(now, cfg.Interval)
+	r := c.healthRoundAt(ws)
+	c.mu.Lock()
+	written := c.health.Written
 	c.mu.Unlock()
 	if written {
 		return
 	}
-
-	failed := func(reason string, err error, rows int) {
-		c.mu.Lock()
-		hs.Attempts++
-		hs.LastResult, hs.LastReason, hs.LastError = "failed", reason, err.Error()
-		c.mu.Unlock()
-		c.Metrics.HealthWrites.WithLabelValues("failed", reason).Inc()
-		// The fixed marker is what the platform Alert counts (templates/alert.yaml).
-		c.Log.Error(err, fmt.Sprintf("%s reason=%s window=%s rows=%d", healthWriteMarker, reason, ws.Format(time.RFC3339), rows))
-	}
-
 	children, _, err := discovery.Discover(ctx, c.Cache, c.Cfg.Discovery)
 	if err != nil {
-		failed(ReasonHealthDiscovery, err, 0)
+		c.healthFailed(ws, ReasonHealthDiscovery, err, 0)
 		return
 	}
-
 	type job struct {
 		ch discovery.Child
 		in discovery.Install
 	}
-	var jobs []job
+	byTenant := map[string][]job{}
 	for _, ch := range children {
 		for _, in := range ch.Installs {
-			jobs = append(jobs, job{ch, in})
+			byTenant[ch.Tenant] = append(byTenant[ch.Tenant], job{ch, in})
 		}
 	}
-	if len(jobs) == 0 {
-		c.mu.Lock()
-		hs.Written, hs.LastResult, hs.LastReason, hs.LastError, hs.Rows, hs.Tenants = true, "nothing_to_write", "", "", 0, nil
-		c.mu.Unlock()
-		return
+	var todo []string
+	c.mu.Lock()
+	for t := range r.tenants {
+		if len(byTenant[t]) == 0 {
+			delete(r.tenants, t) // gone since the window began
+		}
 	}
-
-	conc := cfg.Concurrency
-	if conc < 1 {
-		conc = 1
-	}
-	sem := make(chan struct{}, conc)
-	srcs := make([]health.Source, len(jobs))
-	var wg sync.WaitGroup
-	for i, j := range jobs {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			srcs[i] = c.evaluateInstall(ctx, j.ch, j.in)
-		}()
-	}
-	wg.Wait()
-
-	byTenant := map[string][]health.Source{}
-	for i, j := range jobs {
-		byTenant[j.ch.Tenant] = append(byTenant[j.ch.Tenant], srcs[i])
-	}
-	tenants := make([]string, 0, len(byTenant))
 	for t := range byTenant {
-		tenants = append(tenants, t)
-	}
-	sort.Strings(tenants)
-	var rows []health.Record
-	var th []TenantHealth
-	for _, t := range tenants {
-		comps := health.MergeTenant(byTenant[t])
-		rows = append(rows, health.Rows(c.Cfg.Org, t, c.Cfg.Blueprint, ws, now, comps)...)
-		var labels []string
-		for _, s := range byTenant[t] {
-			labels = append(labels, s.Label)
+		if r.tenants[t] == nil {
+			r.tenants[t] = &healthOf{}
 		}
-		sort.Strings(labels)
-		th = append(th, TenantHealth{Tenant: t, Service: comps[len(comps)-1].Status, Installs: labels, Components: comps})
+		if !r.tenants[t].started {
+			todo = append(todo, t)
+		}
 	}
+	if len(byTenant) == 0 {
+		hs := &c.health
+		hs.Written, hs.LastResult, hs.LastReason, hs.LastError, hs.Rows, hs.Tenants = true, "nothing_to_write", "", "", 0, nil
+		c.healthLast = nil
+	}
+	c.mu.Unlock()
+	sort.Strings(todo)
 
-	if ctx.Err() != nil {
-		return // shutting down: the probes were cut short and the window is not reported as failed
+	l := c.healthLanes()
+	limit := min(cfg.PerChildTimeout, cfg.Interval/2)
+	for _, t := range todo {
+		jobs := byTenant[t]
+		h := r.tenants[t]
+		started := l.start(t, func() {
+			wctx, cancel := context.WithTimeout(ctx, end.Sub(now))
+			defer cancel()
+			srcs := make([]health.Source, len(jobs))
+			whole := make([]bool, len(jobs))
+			var wg sync.WaitGroup
+			for i, j := range jobs {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					whole[i] = l.run(wctx, j.ch.Key(j.in), limit, func(ctx context.Context) { srcs[i] = c.evaluateInstall(ctx, j.ch, j.in) })
+				}()
+			}
+			wg.Wait()
+			for _, ok := range whole {
+				if !ok {
+					return // shutting down, or the window is over: what was cut short says nothing about the installation
+				}
+			}
+			comps := health.MergeTenant(srcs)
+			var labels []string
+			for _, s := range srcs {
+				labels = append(labels, s.Label)
+			}
+			sort.Strings(labels)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			h.rows = health.Rows(c.Cfg.Org, t, c.Cfg.Blueprint, ws, now, comps)
+			h.health = TenantHealth{Tenant: t, Service: comps[len(comps)-1].Status, Installs: labels, Components: comps}
+			if r.since.IsZero() {
+				r.since = time.Now()
+			}
+		})
+		if started {
+			c.mu.Lock()
+			h.started = true
+			c.mu.Unlock()
+		}
+	}
+}
+
+// healthReady says whether finished tenants should be written now: everybody has finished, or they have waited long enough.
+func (c *Collector) healthReady() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.healthNow
+	if r == nil || r.failed || r.since.IsZero() {
+		return false
+	}
+	for _, h := range r.tenants {
+		if !h.written && h.rows == nil {
+			return time.Since(r.since) >= healthGather
+		}
+	}
+	return true
+}
+
+// writeHealth writes the rows of every tenant that has finished, in one insert. What could not be written is tried again with the next
+// tick of the same window.
+func (c *Collector) writeHealth(ctx context.Context) {
+	c.healthWrite.Lock()
+	defer c.healthWrite.Unlock()
+	c.mu.Lock()
+	r := c.healthNow
+	var names []string
+	for t, h := range r.tenants {
+		if h.rows != nil && !h.written {
+			names = append(names, t)
+		}
+	}
+	sort.Strings(names)
+	var rows []health.Record
+	for _, t := range names {
+		rows = append(rows, r.tenants[t].rows...)
+	}
+	r.since = time.Time{}
+	c.mu.Unlock()
+	if len(rows) == 0 || ctx.Err() != nil {
+		return
 	}
 	if err := c.HealthSink.Write(ctx, rows); err != nil {
 		reason := health.ReasonCHUnreachable
@@ -218,14 +338,37 @@ func (c *Collector) HealthTick(ctx context.Context) {
 		if errors.As(err, &we) {
 			reason = we.Reason
 		}
-		failed(reason, err, len(rows))
+		c.mu.Lock()
+		r.failed, r.since = true, time.Now()
+		c.mu.Unlock()
+		c.healthFailed(r.ws, reason, err, len(rows))
 		return
 	}
 
+	now := c.now()
 	c.mu.Lock()
+	hs := &c.health
+	last := map[string]TenantHealth{}
+	all := true
+	for t, h := range r.tenants { // a tenant not written yet keeps its last known health
+		if prev, ok := c.healthLast[t]; ok {
+			last[t] = prev
+		}
+		if h.rows != nil && slices.Contains(names, t) {
+			h.written, last[t] = true, h.health
+		}
+		all = all && h.written
+	}
+	c.healthLast = last
+	th := make([]TenantHealth, 0, len(last))
+	for _, h := range last {
+		th = append(th, h)
+	}
+	sort.Slice(th, func(i, j int) bool { return th[i].Tenant < th[j].Tenant })
 	hs.Attempts++
-	hs.Written, hs.LastResult, hs.LastReason, hs.LastError = true, "success", "", ""
-	hs.LastWrite, hs.Rows, hs.Tenants = now, len(rows), th
+	hs.Written, hs.LastResult, hs.LastReason, hs.LastError = all, "success", "", ""
+	hs.LastWrite, hs.Tenants = now, th
+	hs.Rows += len(rows)
 	c.mu.Unlock()
 	c.Metrics.HealthWrites.WithLabelValues("success", "").Inc()
 	c.Metrics.HealthRows.Add(float64(len(rows)))
@@ -236,15 +379,13 @@ func (c *Collector) HealthTick(ctx context.Context) {
 			c.Metrics.HealthStatus.With(prometheus.Labels{"tenant": t.Tenant, "component": comp.Name, "status": comp.Status}).Set(1)
 		}
 	}
-	c.Log.V(1).Info("health window written", "window", ws.Format(time.RFC3339), "rows", len(rows), "tenants", len(th))
+	c.Log.V(1).Info("health window written", "window", r.ws.Format(time.RFC3339), "rows", len(rows), "tenants", len(names), "all", all)
 }
 
 // evaluateInstall reads one installation's catalog with the READER credential (never the
 // admin one, never bootstrapping it: that is the usage loop's job) and probes it.
 func (c *Collector) evaluateInstall(ctx context.Context, ch discovery.Child, in discovery.Install) health.Source {
 	cfg := c.Cfg.Health
-	ctx, cancel := context.WithTimeout(ctx, cfg.PerChildTimeout)
-	defer cancel()
 	src := health.Source{Label: ch.VCluster + "/" + in.Namespace}
 	input := health.Input{Interface: c.Cfg.OpenStackInterface}
 	if input.Interface == "" {
@@ -256,6 +397,9 @@ func (c *Collector) evaluateInstall(ctx context.Context, ch discovery.Child, in 
 		}
 	}
 	unavailable := func(reason, msg string) {
+		if handedBack(ctx) {
+			return // it is evaluated again
+		}
 		input.CatalogErr = msg
 		c.Metrics.HealthCatalog.WithLabelValues(ch.Tenant, ch.HostNamespace, ch.VCluster, reason).Inc()
 		c.Log.Info("health: catalog unavailable", "tenant", ch.Tenant, "namespace", ch.HostNamespace, "vcluster", ch.VCluster,
